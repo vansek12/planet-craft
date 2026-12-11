@@ -1,0 +1,206 @@
+use crate::versions::{LogFn, PreparedVersion};
+use anyhow::{Context, Result};
+use std::{collections::HashMap, path::Path, process::Stdio};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::oneshot,
+};
+use uuid::Uuid;
+
+#[derive(serde::Deserialize, Default, Clone)]
+pub struct AuthPayload {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub authlib_path: String,
+}
+
+#[derive(serde::Deserialize, Default, Clone)]
+pub struct LaunchOptions {
+    #[serde(default)]
+    pub jvm_args: String,
+    #[serde(default)]
+    pub win_width: Option<u32>,
+    #[serde(default)]
+    pub win_height: Option<u32>,
+    #[serde(default)]
+    pub server_address: String,
+}
+
+fn is_legacy_mc_for_quickplay(id: &str) -> bool {
+    let base = id.split('-').next().unwrap_or(id);
+    let mut parts = base.split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(20);
+    major == 1 && minor < 20
+}
+
+pub async fn launch_game(
+    version: &PreparedVersion,
+    username: &str,
+    java_path: &Path,
+    memory_mb: u32,
+    opts: &LaunchOptions,
+    auth: &AuthPayload,
+    on_log: LogFn,
+    kill_rx: oneshot::Receiver<()>,
+) -> Result<()> {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let classpath = version
+        .classpath
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(sep);
+
+    let offline_uuid = Uuid::new_v3(&Uuid::NAMESPACE_DNS, username.as_bytes())
+        .hyphenated()
+        .to_string();
+
+    let mut vars = HashMap::new();
+    vars.insert("${natives_directory}", version.natives_dir.to_string_lossy().into_owned());
+    vars.insert("${launcher_name}", "mc-launcher".to_string());
+    vars.insert("${launcher_version}", "0.1.0".to_string());
+    vars.insert("${classpath}", classpath);
+    vars.insert("${auth_player_name}", username.to_string());
+    vars.insert("${version_name}", version.id.clone());
+    vars.insert("${game_directory}", version.game_dir.to_string_lossy().into_owned());
+    vars.insert("${assets_root}", version.assets_dir.to_string_lossy().into_owned());
+    vars.insert("${assets_index_name}", version.asset_index_id.clone());
+    let is_elyby = auth.kind == "elyby" && !auth.access_token.is_empty();
+    let eff_uuid = if is_elyby && !auth.uuid.is_empty() { auth.uuid.clone() } else { offline_uuid };
+    let eff_token = if is_elyby { auth.access_token.clone() } else { "0".to_string() };
+    let eff_user_type = if is_elyby { "mojang".to_string() } else { "legacy".to_string() };
+    vars.insert("${auth_uuid}", eff_uuid);
+    vars.insert("${auth_access_token}", eff_token);
+    vars.insert("${user_type}", eff_user_type);
+    vars.insert("${version_type}", "release".to_string());
+    vars.insert("${clientid}", "0".to_string());
+    vars.insert("${auth_xuid}", "0".to_string());
+    vars.insert("${auth_session}", "0".to_string());
+    vars.insert("${user_properties}", "{}".to_string());
+    vars.insert("${profile_name}", username.to_string());
+    vars.insert("${game_assets}", version.game_assets_dir.to_string_lossy().into_owned());
+    vars.insert("${library_directory}", version.libraries_dir.to_string_lossy().into_owned());
+    vars.insert("${classpath_separator}", sep.to_string());
+
+    let memory_mb = memory_mb.clamp(512, 65536);
+    let mut jvm_args = vec![
+        format!("-Xms{}M", (memory_mb / 4).max(512)),
+        format!("-Xmx{memory_mb}M"),
+        "-XX:+UseG1GC".to_string(),
+        "-Dfile.encoding=UTF-8".to_string(),
+    ];
+    if is_elyby && !auth.authlib_path.is_empty() {
+        jvm_args.push(format!("-javaagent:{}=ely.by", auth.authlib_path));
+    }
+    for t in &version.jvm_templates {
+        jvm_args.push(replace_vars(t, &vars));
+    }
+    for extra in opts.jvm_args.split_whitespace() {
+        jvm_args.push(extra.to_string());
+    }
+
+    let mut game_args: Vec<String> = version
+        .game_templates
+        .iter()
+        .map(|t| replace_vars(t, &vars))
+        .collect();
+    if let (Some(w), Some(h)) = (opts.win_width, opts.win_height) {
+        if w > 0 && h > 0 {
+            game_args.push("--width".to_string());
+            game_args.push(w.to_string());
+            game_args.push("--height".to_string());
+            game_args.push(h.to_string());
+        }
+    }
+    let srv = opts.server_address.trim();
+    if !srv.is_empty() {
+        if is_legacy_mc_for_quickplay(&version.id) {
+            let (host, port) = srv.rsplit_once(':').unwrap_or((srv, "25565"));
+            game_args.push("--server".to_string());
+            game_args.push(host.to_string());
+            game_args.push("--port".to_string());
+            game_args.push(port.to_string());
+        } else {
+            game_args.push("--quickPlayMultiplayer".to_string());
+            game_args.push(srv.to_string());
+        }
+    }
+
+    on_log(format!(
+        "Запуск {} под ником {username} (ОЗУ: {memory_mb} МБ)...",
+        version.id
+    ));
+
+    let mut cmd = Command::new(java_path);
+    cmd.args(&jvm_args)
+        .arg(&version.main_class)
+        .args(&game_args)
+        .current_dir(&version.game_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "Не удалось запустить Java ({}). Проверьте путь к Java в настройках",
+            java_path.display()
+        )
+    })?;
+
+    let stdout = child.stdout.take().context("Нет stdout")?;
+    let stderr = child.stderr.take().context("Нет stderr")?;
+
+    let log_out = on_log.clone();
+    let out_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log_out(line);
+        }
+    });
+
+    let log_err = on_log.clone();
+    let err_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            log_err(line);
+        }
+    });
+
+    // Если отправитель сброшен без сигнала — просто ждём завершения игры.
+    let kill_fut = async move {
+        if kill_rx.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(kill_fut);
+
+    let status = tokio::select! {
+        s = child.wait() => s?,
+        _ = &mut kill_fut => {
+            on_log("Остановка игры...".to_string());
+            let _ = child.kill().await;
+            child.wait().await?
+        }
+    };
+    let _ = tokio::join!(out_task, err_task);
+    on_log(format!("Игра завершилась со статусом: {status}"));
+
+    Ok(())
+}
+
+fn replace_vars(input: &str, vars: &HashMap<&str, String>) -> String {
+    let mut result = input.to_string();
+    for (k, v) in vars {
+        result = result.replace(k, v);
+    }
+    result
+}

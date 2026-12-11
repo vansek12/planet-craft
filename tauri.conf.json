@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Planet Craft",
+  "version": "0.1.0",
+  "identifier": "com.planetcraft.launcher",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "frontend/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Planet Craft",
+        "width": 1280,
+        "height": 800,
+        "resizable": true,
+        "decorations": false,
+        "backgroundColor": "#16181c"
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}

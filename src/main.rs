@@ -1,0 +1,1097 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod catalog;
+mod java;
+mod runner;
+mod versions;
+
+use anyhow::Context;
+use directories::BaseDirs;
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::oneshot;
+use versions::{LogFn, ProgressFn};
+
+struct AppState {
+    client: reqwest::Client,
+    base_dir: PathBuf,
+    running: Mutex<HashMap<String, oneshot::Sender<()>>>,
+}
+
+#[derive(Serialize, Clone)]
+struct ProgressPayload {
+    stage: String,
+    done: usize,
+    total: usize,
+}
+
+#[derive(Serialize, Clone)]
+struct StatePayload {
+    id: String,
+    running: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct LogPayload {
+    id: String,
+    line: String,
+}
+
+/// Допускаем только простые имена (id сборки), без путей.
+fn safe_segment(input: &str) -> Result<String, String> {
+    let ok = !input.is_empty()
+        && input.len() <= 64
+        && input
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(input.to_string())
+    } else {
+        Err("Недопустимый идентификатор сборки".to_string())
+    }
+}
+
+/// Безопасно присоединяет относительный путь к базовой папке (без `..` и абсолютных путей).
+fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(rel);
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => return Err("Недопустимый путь".to_string()),
+        }
+    }
+    Ok(base.join(rel_path))
+}
+
+fn safe_file_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        Err("Недопустимое имя файла".to_string())
+    } else {
+        Ok(name)
+    }
+}
+
+#[tauri::command]
+fn load_launcher_data(state: State<'_, AppState>) -> Result<String, String> {
+    let path = state.base_dir.join("launcher_data.json");
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_launcher_data(state: State<'_, AppState>, json: String) -> Result<(), String> {
+    std::fs::create_dir_all(&state.base_dir).map_err(|e| e.to_string())?;
+    let path = state.base_dir.join("launcher_data.json");
+    let tmp = state.base_dir.join("launcher_data.json.tmp");
+    std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                return true;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // FILE_ATTRIBUTE_REPARSE_POINT = 0x0400 (covers Windows Junctions)
+                if m.file_attributes() & 0x0400 != 0 {
+                    return true;
+                }
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+fn setup_shared_game_data(base_dir: &Path, game_dir: &Path, shared: bool) -> anyhow::Result<()> {
+    let inst_saves = game_dir.join("saves");
+    let shared_saves = base_dir.join("saves");
+
+    if shared {
+        std::fs::create_dir_all(&shared_saves)?;
+
+        if inst_saves.exists() && !is_reparse_or_symlink(&inst_saves) {
+            if let Ok(entries) = std::fs::read_dir(&inst_saves) {
+                for entry in entries.flatten() {
+                    let src = entry.path();
+                    let dst = shared_saves.join(entry.file_name());
+                    if !dst.exists() {
+                        let _ = std::fs::rename(&src, &dst);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&inst_saves);
+        }
+
+        if !inst_saves.exists() && !is_reparse_or_symlink(&inst_saves) {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let link_target: PathBuf = inst_saves.components().collect();
+                let real_target: PathBuf = shared_saves.components().collect();
+                let status = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link_target)
+                    .arg(&real_target)
+                    .creation_flags(0x0800_0000)
+                    .status()?;
+                if !status.success() {
+                    anyhow::bail!("Не удалось создать junction для saves");
+                }
+            }
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&shared_saves, &inst_saves)?;
+            }
+        }
+
+        for name in ["options.txt", "servers.dat"] {
+            let shared_file = base_dir.join(name);
+            let inst_file = game_dir.join(name);
+            if !shared_file.exists() && inst_file.exists() {
+                let _ = std::fs::rename(&inst_file, &shared_file);
+            }
+            if !shared_file.exists() {
+                let _ = std::fs::File::create(&shared_file);
+            }
+            if shared_file.exists() {
+                if inst_file.exists() {
+                    let _ = std::fs::remove_file(&inst_file);
+                }
+                let _ = std::fs::hard_link(&shared_file, &inst_file);
+            }
+        }
+    } else if is_reparse_or_symlink(&inst_saves) {
+        let _ = std::fs::remove_dir(&inst_saves);
+        let _ = std::fs::create_dir_all(&inst_saves);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn launch_instance(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    spec: String,
+    username: String,
+    instance_id: String,
+    memory_mb: u32,
+    java_path: String,
+    shared_data: Option<bool>,
+    launch_opts: Option<runner::LaunchOptions>,
+    auth: Option<runner::AuthPayload>,
+) -> Result<(), String> {
+    let id = safe_segment(&instance_id)?;
+    let client = state.client.clone();
+    let base_dir = state.base_dir.clone();
+    let game_dir = base_dir.join("instances").join(&id);
+
+    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(&id) {
+            return Err("Эта сборка уже запущена".to_string());
+        }
+        running.insert(id.clone(), kill_tx);
+    }
+    let _ = app.emit("mc-state", StatePayload { id: id.clone(), running: true });
+
+    let log_fn: LogFn = {
+        let app = app.clone();
+        let lid = id.clone();
+        Arc::new(move |line| {
+            let _ = app.emit("mc-log", LogPayload { id: lid.clone(), line });
+        })
+    };
+    let progress_fn: ProgressFn = {
+        let app = app.clone();
+        Arc::new(move |stage, done, total| {
+            let _ = app.emit(
+                "mc-progress",
+                ProgressPayload { stage: stage.to_string(), done, total },
+            );
+        })
+    };
+
+    let result: anyhow::Result<()> = async {
+        tokio::fs::create_dir_all(&game_dir).await?;
+        if let Err(e) = setup_shared_game_data(&base_dir, &game_dir, shared_data.unwrap_or(true)) {
+            log_fn(format!("Предупреждение (общие миры/настройки): {e:#}"));
+        }
+        log_fn(format!("Подготовка сборки ({spec})..."));
+        let prepared =
+            versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn)
+                .await?;
+
+        let java_exe: PathBuf = if !java_path.trim().is_empty() {
+            PathBuf::from(java_path.trim())
+        } else {
+            match java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn)
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    log_fn(format!("Не удалось получить Java от Mojang ({e:#}), пробую системную..."));
+                    PathBuf::from("java")
+                }
+            }
+        };
+
+        let _ = app.emit(
+            "mc-progress",
+            ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
+        );
+        let _ = app.emit("mc-status", format!("Запущено: {spec}"));
+        let opts = launch_opts.unwrap_or_default();
+        let mut auth_cfg = auth.unwrap_or_default();
+        if auth_cfg.kind == "elyby" && !auth_cfg.access_token.is_empty() {
+            log_fn("Проверка authlib-injector для Ely.by...".to_string());
+            let al_path = ensure_authlib_injector(&client, &base_dir).await?;
+            auth_cfg.authlib_path = al_path.to_string_lossy().into_owned();
+        }
+        runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
+            .await
+    }
+    .await;
+
+    if let Ok(mut running) = state.running.lock() {
+        running.remove(&id);
+    }
+    let _ = app.emit("mc-state", StatePayload { id: id.clone(), running: false });
+    let _ = app.emit(
+        "mc-progress",
+        ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
+    );
+    let _ = app.emit("mc-status", "");
+
+    result.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn stop_instance(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
+    let id = safe_segment(&instance_id)?;
+    let sender = state
+        .running
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&id);
+    if let Some(tx) = sender {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_mods(
+    state: State<'_, AppState>,
+    query: String,
+    facets: String,
+    index: String,
+    limit: usize,
+    offset: usize,
+) -> Result<catalog::SearchResponse, String> {
+    catalog::search_projects(&state.client, query.trim(), &facets, &index, limit, offset)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_mod(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    slug: String,
+    spec: String,
+    folder: String,
+    use_loader: bool,
+    task_key: Option<String>,
+) -> Result<catalog::InstallResult, String> {
+    let target_dir = safe_join(&state.base_dir, &folder)?;
+    catalog::install_mod(&app, &state.client, &slug, &spec, &target_dir, use_loader, task_key.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn get_project_detail(
+    state: State<'_, AppState>,
+    slug: String,
+) -> Result<catalog::ProjectDetail, String> {
+    catalog::get_project(&state.client, &slug)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn get_project_versions(
+    state: State<'_, AppState>,
+    slug: String,
+) -> Result<Vec<catalog::ProjectVersionDetail>, String> {
+    catalog::get_project_versions(&state.client, &slug)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_modpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    slug: String,
+    instance_id: String,
+    version_id: Option<String>,
+) -> Result<catalog::ModpackInstallResult, String> {
+    let id = safe_segment(&instance_id)?;
+    let instance_dir = state.base_dir.join("instances").join(id);
+    catalog::install_modpack(&app, &state.client, &slug, &instance_dir, version_id.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+
+#[tauri::command]
+async fn install_modpack_bytes(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    bytes: Vec<u8>,
+    instance_id: String,
+) -> Result<catalog::ModpackInstallResult, String> {
+    let id = safe_segment(&instance_id)?;
+    let instance_dir = state.base_dir.join("instances").join(id);
+    catalog::install_modpack_from_bytes(&app, &state.client, bytes, &instance_dir)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn install_mod_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    filename: String,
+    sha1: String,
+    folder: String,
+    dependencies: Vec<String>,
+    spec: String,
+    use_loader: bool,
+    title: String,
+    task_key: Option<String>,
+) -> Result<catalog::InstallResult, String> {
+    let target_dir = safe_join(&state.base_dir, &folder)?;
+    catalog::install_mod_file(&app, &state.client, &url, &filename, &sha1, &target_dir, task_key.as_deref())
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    let mut titles = vec![title];
+    for dep in dependencies {
+        if let Ok(r) =
+            catalog::install_mod(&app, &state.client, &dep, &spec, &target_dir, use_loader, task_key.as_deref()).await
+        {
+            for t in r.titles {
+                if !titles.contains(&t) {
+                    titles.push(t);
+                }
+            }
+        }
+    }
+    Ok(catalog::InstallResult {
+        message: format!("Установлено: {}", titles.join(" + ")),
+        file: filename,
+        titles,
+    })
+}
+
+#[tauri::command]
+async fn get_tags(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<serde_json::Value, String> {
+    catalog::get_tags(&state.client, &kind)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn get_mc_versions(
+    state: State<'_, AppState>,
+    loader: String,
+) -> Result<Vec<versions::McVersion>, String> {
+    versions::list_versions(&state.client, &loader)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn scan_installed_content(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<catalog::ScanResult, String> {
+    let id = safe_segment(&instance_id)?;
+    let instance_dir = state.base_dir.join("instances").join(id);
+    catalog::scan_installed_content(&state.client, &instance_dir)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn check_content_updates(
+    state: State<'_, AppState>,
+    instance_id: String,
+    spec: String,
+) -> Result<catalog::UpdateCheckResult, String> {
+    let id = safe_segment(&instance_id)?;
+    let instance_dir = state.base_dir.join("instances").join(id);
+    catalog::check_content_updates(&state.client, &instance_dir, &spec)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn apply_content_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    update: catalog::ContentUpdate,
+) -> Result<String, String> {
+    let id = safe_segment(&instance_id)?;
+    let instance_dir = state.base_dir.join("instances").join(id);
+    catalog::apply_content_update(&app, &state.client, &instance_dir, &update)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn list_content(
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<Vec<catalog::ContentEntry>, String> {
+    let dir = safe_join(&state.base_dir, &folder)?;
+    catalog::list_content(&dir).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn toggle_content(
+    state: State<'_, AppState>,
+    folder: String,
+    file_name: String,
+) -> Result<(), String> {
+    let name = safe_file_name(&file_name)?;
+    let dir = safe_join(&state.base_dir, &folder)?;
+    let from = dir.join(name);
+    let to = if let Some(stripped) = name.strip_suffix(".disabled") {
+        dir.join(stripped)
+    } else {
+        dir.join(format!("{name}.disabled"))
+    };
+    std::fs::rename(from, to).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_content(
+    state: State<'_, AppState>,
+    folder: String,
+    file_name: String,
+) -> Result<(), String> {
+    let name = safe_file_name(&file_name)?;
+    let dir = safe_join(&state.base_dir, &folder)?;
+    std::fs::remove_file(dir.join(name)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_instance_dir(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
+    let id = safe_segment(&instance_id)?;
+    let dir = state.base_dir.join("instances").join(id);
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_folder(state: State<'_, AppState>, folder: String) -> Result<(), String> {
+    let dir = if folder.is_empty() {
+        state.base_dir.clone()
+    } else {
+        safe_join(&state.base_dir, &folder)?
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+
+    #[cfg(target_os = "windows")]
+    let target: PathBuf = dir.components().collect();
+    #[cfg(not(target_os = "windows"))]
+    let target = dir;
+
+    std::process::Command::new(opener)
+        .arg(&target)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let ok = (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() < 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>');
+    if !ok {
+        return Err("Недопустимая ссылка".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+
+    std::process::Command::new(opener)
+        .arg(&url)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+
+fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) -> std::io::Result<usize> {
+    if !src.is_dir() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dst)?;
+    let mut count = 0usize;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if skip_names.iter().any(|s| *s == name_str.as_ref()) {
+            continue;
+        }
+        let s_path = entry.path();
+        let d_path = dst.join(&name);
+        if s_path.is_dir() {
+            count += copy_dir_filtered(&s_path, &d_path, &[])?;
+        } else if s_path.is_file() {
+            std::fs::copy(&s_path, &d_path)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+async fn duplicate_instance(
+    state: State<'_, AppState>,
+    source_id: String,
+    new_id: String,
+) -> Result<(), String> {
+    let src_seg = safe_segment(&source_id)?;
+    let dst_seg = safe_segment(&new_id)?;
+    let src_dir = state.base_dir.join("instances").join(src_seg);
+    let dst_dir = state.base_dir.join("instances").join(dst_seg);
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        copy_dir_filtered(&src_dir, &dst_dir, &["logs", "crash-reports"])?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_instance_from_dir(
+    state: State<'_, AppState>,
+    source_path: String,
+    instance_id: String,
+) -> Result<usize, String> {
+    let dst_seg = safe_segment(&instance_id)?;
+    let src_dir = PathBuf::from(source_path.trim());
+    if !src_dir.is_dir() {
+        return Err("Указанная папка не найдена".to_string());
+    }
+    let dst_dir = state.base_dir.join("instances").join(dst_seg);
+    tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
+        std::fs::create_dir_all(&dst_dir)?;
+        let mut total = 0usize;
+        for sub in ["mods", "resourcepacks", "shaderpacks", "config", "saves"] {
+            let s = src_dir.join(sub);
+            if s.is_dir() {
+                total += copy_dir_filtered(&s, &dst_dir.join(sub), &[])?;
+            }
+        }
+        for fname in ["options.txt", "servers.dat"] {
+            let f = src_dir.join(fname);
+            if f.is_file() {
+                std::fs::copy(&f, dst_dir.join(fname))?;
+                total += 1;
+            }
+        }
+        Ok(total)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_mrpack(
+    state: State<'_, AppState>,
+    instance_id: String,
+    name: String,
+    version: String,
+    loader: String,
+) -> Result<Vec<u8>, String> {
+    let id = safe_segment(&instance_id)?;
+    let inst_dir = state.base_dir.join("instances").join(id);
+    let bytes = catalog::export_mrpack(&state.client, &inst_dir, &name, &version, &loader)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let exports_dir = state.base_dir.join("exports");
+    let _ = tokio::fs::create_dir_all(&exports_dir).await;
+    let safe_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let out_name = if safe_name.is_empty() { "modpack".to_string() } else { safe_name };
+    let _ = tokio::fs::write(exports_dir.join(format!("{out_name}.mrpack")), &bytes).await;
+    Ok(bytes)
+}
+
+#[tauri::command]
+fn get_default_mc_dir(state: State<'_, AppState>) -> String {
+    state.base_dir.to_string_lossy().into_owned()
+}
+
+
+#[derive(Serialize)]
+struct ElybyAuthResult {
+    username: String,
+    uuid: String,
+    access_token: String,
+    client_token: String,
+}
+
+async fn ensure_authlib_injector(client: &reqwest::Client, base_dir: &Path) -> anyhow::Result<PathBuf> {
+    let dest = base_dir.join("cache").join("authlib-injector.jar");
+    if dest.exists() {
+        return Ok(dest);
+    }
+    #[derive(serde::Deserialize)]
+    struct LatestArtifact {
+        download_url: String,
+    }
+    let meta: LatestArtifact = client
+        .get("https://authlib-injector.yushi.moe/artifact/latest.json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    versions::download_checked(client, &meta.download_url, &dest, None).await?;
+    Ok(dest)
+}
+
+#[tauri::command]
+async fn elyby_login(
+    state: State<'_, AppState>,
+    login: String,
+    password: String,
+    totp: Option<String>,
+) -> Result<ElybyAuthResult, String> {
+    let login = login.trim();
+    if login.is_empty() || password.is_empty() {
+        return Err("Введите логин/email и пароль Ely.by".to_string());
+    }
+    let eff_pass = match totp.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(code) => format!("{password}:{code}"),
+        None => password,
+    };
+    let client_token = uuid::Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, login.as_bytes())
+        .simple()
+        .to_string();
+    let body = serde_json::json!({
+        "username": login,
+        "password": eff_pass,
+        "clientToken": client_token,
+        "requestUser": true,
+    });
+    let resp = state
+        .client
+        .post("https://authserver.ely.by/auth/authenticate")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка сети Ely.by: {e}"))?;
+
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Некорректный ответ Ely.by: {e}"))?;
+
+    if !status.is_success() {
+        let msg = val["errorMessage"].as_str().unwrap_or("Ошибка авторизации Ely.by");
+        if msg.to_lowercase().contains("two factor") {
+            return Err("Требуется код 2FA (введите код из приложения в поле 2FA)".to_string());
+        }
+        return Err(msg.to_string());
+    }
+
+    let access_token = val["accessToken"]
+        .as_str()
+        .ok_or_else(|| "В ответе Ely.by нет accessToken".to_string())?
+        .to_string();
+    let profile = &val["selectedProfile"];
+    let username = profile["name"]
+        .as_str()
+        .ok_or_else(|| "В ответе Ely.by нет имени профиля".to_string())?
+        .to_string();
+    let uuid = profile["id"]
+        .as_str()
+        .ok_or_else(|| "В ответе Ely.by нет UUID профиля".to_string())?
+        .to_string();
+
+    Ok(ElybyAuthResult {
+        username,
+        uuid,
+        access_token,
+        client_token: val["clientToken"].as_str().unwrap_or(&client_token).to_string(),
+    })
+}
+
+
+fn encode_base64(data: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        out.push(TBL[b0 >> 2] as char);
+        out.push(TBL[((b0 & 3) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 { TBL[((b1 & 15) << 2) | (b2 >> 6)] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TBL[b2 & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn dir_size_bytes(p: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                total += dir_size_bytes(&path);
+            } else if let Ok(m) = e.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
+#[derive(Serialize)]
+struct WorldEntry {
+    folder: String,
+    size_bytes: u64,
+    modified_ms: u64,
+    icon_url: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ScreenshotEntry {
+    name: String,
+    modified_ms: u64,
+    data_url: String,
+}
+
+#[tauri::command]
+async fn list_worlds(
+    state: State<'_, AppState>,
+    instance_id: String,
+    shared_data: Option<bool>,
+) -> Result<Vec<WorldEntry>, String> {
+    let id = safe_segment(&instance_id)?;
+    let saves_dir = if shared_data.unwrap_or(true) {
+        state.base_dir.join("saves")
+    } else {
+        state.base_dir.join("instances").join(id).join("saves")
+    };
+    tokio::task::spawn_blocking(move || -> Result<Vec<WorldEntry>, String> {
+        let mut out = Vec::new();
+        if !saves_dir.is_dir() {
+            return Ok(out);
+        }
+        let rd = std::fs::read_dir(&saves_dir).map_err(|e| e.to_string())?;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            let modified_ms = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let icon_path = path.join("icon.png");
+            let icon_url = std::fs::read(&icon_path)
+                .ok()
+                .map(|b| format!("data:image/png;base64,{}", encode_base64(&b)));
+            out.push(WorldEntry {
+                folder,
+                size_bytes: dir_size_bytes(&path),
+                modified_ms,
+                icon_url,
+            });
+        }
+        out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn backup_world(
+    state: State<'_, AppState>,
+    instance_id: String,
+    world_folder: String,
+    shared_data: Option<bool>,
+) -> Result<String, String> {
+    let id = safe_segment(&instance_id)?;
+    if world_folder.is_empty() || world_folder.contains('/') || world_folder.contains('\\') || world_folder.contains("..") {
+        return Err("Недопустимое имя мира".to_string());
+    }
+    let saves_dir = if shared_data.unwrap_or(true) {
+        state.base_dir.join("saves")
+    } else {
+        state.base_dir.join("instances").join(id).join("saves")
+    };
+    let world_dir = saves_dir.join(&world_folder);
+    if !world_dir.is_dir() {
+        return Err("Папка мира не найдена".to_string());
+    }
+    let backups_dir = state.base_dir.join("backups");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let safe_w: String = world_folder
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let zip_name = format!("{safe_w}-{ts}.zip");
+    let out_zip = backups_dir.join(&zip_name);
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        std::fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
+        let file = std::fs::File::create(&out_zip).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        fn add_dir(
+            zip: &mut zip::ZipWriter<std::fs::File>,
+            base: &Path,
+            prefix: &str,
+            options: SimpleFileOptions,
+        ) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(base)? {
+                let entry = entry?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+                if path.is_dir() {
+                    add_dir(zip, &path, &rel, options)?;
+                } else if path.is_file() {
+                    zip.start_file(&rel, options).map_err(std::io::Error::other)?;
+                    let data = std::fs::read(&path)?;
+                    zip.write_all(&data)?;
+                }
+            }
+            Ok(())
+        }
+        add_dir(&mut zip, &world_dir, &world_folder, options).map_err(|e| e.to_string())?;
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(zip_name)
+}
+
+#[tauri::command]
+async fn list_screenshots(
+    state: State<'_, AppState>,
+    instance_id: String,
+    shared_data: Option<bool>,
+) -> Result<Vec<ScreenshotEntry>, String> {
+    let id = safe_segment(&instance_id)?;
+    let shots_dir = if shared_data.unwrap_or(true) {
+        state.base_dir.join("screenshots")
+    } else {
+        state.base_dir.join("instances").join(id).join("screenshots")
+    };
+    tokio::task::spawn_blocking(move || -> Result<Vec<ScreenshotEntry>, String> {
+        let mut items: Vec<(u64, String, PathBuf)> = Vec::new();
+        if !shots_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let rd = std::fs::read_dir(&shots_dir).map_err(|e| e.to_string())?;
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.to_lowercase().ends_with(".png") {
+                continue;
+            }
+            let modified_ms = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            items.push((modified_ms, name, path));
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.truncate(24);
+        let mut out = Vec::with_capacity(items.len());
+        for (modified_ms, name, path) in items {
+            if let Ok(bytes) = std::fs::read(&path) {
+                out.push(ScreenshotEntry {
+                    name,
+                    modified_ms,
+                    data_url: format!("data:image/png;base64,{}", encode_base64(&bytes)),
+                });
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_missing_deps(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<Vec<catalog::MissingDep>, String> {
+    let id = safe_segment(&instance_id)?;
+    let inst_dir = state.base_dir.join("instances").join(id);
+    catalog::check_missing_deps(&state.client, &inst_dir)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    let cache_dir = state.base_dir.join("cache");
+    tokio::task::spawn_blocking(move || -> u64 {
+        if !cache_dir.is_dir() {
+            return 0;
+        }
+        let size = dir_size_bytes(&cache_dir);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::create_dir_all(&cache_dir);
+        size
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_java(path: String) -> Result<String, String> {
+    let exe = if path.trim().is_empty() { "java".to_string() } else { path.trim().to_string() };
+    let mut cmd = tokio::process::Command::new(&exe);
+    cmd.arg("-version");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Java не найдена ({exe}): {e}"))?;
+    let text = String::from_utf8_lossy(&out.stderr).to_string()
+        + &String::from_utf8_lossy(&out.stdout);
+    Ok(text.lines().next().unwrap_or("").trim().to_string())
+}
+
+fn main() -> anyhow::Result<()> {
+    let base_dirs = BaseDirs::new().context("Не удалось определить папку AppData")?;
+    let base_dir = base_dirs.data_dir().join(".minecraft");
+
+    let client = reqwest::Client::builder()
+        .user_agent("planet-craft-launcher/0.1.0")
+        .build()?;
+
+    tauri::Builder::default()
+        .manage(AppState {
+            client,
+            base_dir,
+            running: Mutex::new(HashMap::new()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_launcher_data,
+            save_launcher_data,
+            launch_instance,
+            stop_instance,
+            search_mods,
+            install_mod,
+            get_project_detail,
+            get_project_versions,
+            install_modpack,
+            install_modpack_bytes,
+            install_mod_file,
+            get_tags,
+            get_mc_versions,
+            scan_installed_content,
+            check_content_updates,
+            apply_content_update,
+            list_content,
+            toggle_content,
+            remove_content,
+            delete_instance_dir,
+            open_folder,
+            open_url,
+            duplicate_instance,
+            import_instance_from_dir,
+            export_mrpack,
+            get_default_mc_dir,
+            elyby_login,
+            list_worlds,
+            backup_world,
+            list_screenshots,
+            check_missing_deps,
+            clear_cache,
+            check_java
+        ])
+        .run(tauri::generate_context!())
+        .context("Ошибка запуска Tauri")?;
+
+    Ok(())
+}

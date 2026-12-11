@@ -1,0 +1,178 @@
+use crate::versions::{run_downloads, DownloadTask, LogFn, ProgressFn};
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+const ALL_JSON_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+
+#[derive(Deserialize)]
+struct RuntimeManifest {
+    files: HashMap<String, RuntimeFile>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeFile {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    executable: bool,
+    downloads: Option<RuntimeDownloads>,
+    target: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeDownloads {
+    raw: Option<RuntimeRaw>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeRaw {
+    sha1: String,
+    url: String,
+}
+
+fn platform_key() -> Option<&'static str> {
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("windows-x64")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("windows-arm64")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("mac-os-arm64")
+    } else if cfg!(target_os = "macos") {
+        Some("mac-os")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
+fn java_bin(root: &Path) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        root.join("bin").join("java.exe")
+    } else if cfg!(target_os = "macos") {
+        root.join("jre.bundle")
+            .join("Contents")
+            .join("Home")
+            .join("bin")
+            .join("java")
+    } else {
+        root.join("bin").join("java")
+    }
+}
+
+/// Скачивает (при необходимости) официальную Java от Mojang нужной версии
+/// и возвращает путь к исполняемому файлу java.
+pub async fn ensure_runtime(
+    client: &reqwest::Client,
+    base_dir: &Path,
+    component: &str,
+    on_log: &LogFn,
+    on_progress: &ProgressFn,
+) -> Result<PathBuf> {
+    let platform = platform_key().context("Для этой ОС нет готовой Java от Mojang")?;
+    let root = base_dir.join("runtime").join(component).join(platform);
+    let bin = java_bin(&root);
+    let marker = root.join(".ready");
+
+    if bin.exists() && marker.exists() {
+        return Ok(bin);
+    }
+
+    on_log(format!("Загрузка Java ({component})..."));
+    let all: serde_json::Value = client
+        .get(ALL_JSON_URL)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let manifest_url = all
+        .get(platform)
+        .and_then(|p| p.get(component))
+        .and_then(|v| v.get(0))
+        .and_then(|e| e.get("manifest"))
+        .and_then(|m| m.get("url"))
+        .and_then(|u| u.as_str())
+        .with_context(|| format!("Mojang не предоставляет Java {component} для {platform}"))?
+        .to_string();
+
+    let manifest: RuntimeManifest = client
+        .get(&manifest_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    tokio::fs::create_dir_all(&root).await?;
+
+    let mut tasks = Vec::new();
+    let mut executables = Vec::new();
+    let mut links = Vec::new();
+
+    for (rel, file) in &manifest.files {
+        let dest = root.join(rel);
+        match file.kind.as_str() {
+            "directory" => {
+                tokio::fs::create_dir_all(&dest).await?;
+            }
+            "file" => {
+                let Some(raw) = file.downloads.as_ref().and_then(|d| d.raw.as_ref()) else {
+                    continue;
+                };
+                tasks.push(DownloadTask {
+                    url: raw.url.clone(),
+                    path: dest.clone(),
+                    sha1: Some(raw.sha1.clone()),
+                    trust_existing: false,
+                });
+                if file.executable {
+                    executables.push(dest);
+                }
+            }
+            "link" => {
+                if let Some(target) = &file.target {
+                    links.push((dest, target.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    run_downloads(client, tasks, 16, "java", on_progress.clone()).await?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for exe in &executables {
+            if let Ok(meta) = std::fs::metadata(exe) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = std::fs::set_permissions(exe, perms);
+            }
+        }
+        for (link, target) in &links {
+            if let Some(parent) = link.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(link);
+            let _ = std::os::unix::fs::symlink(target, link);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (&executables, &links);
+    }
+
+    if !bin.exists() {
+        bail!("После установки Java не найден файл {}", bin.display());
+    }
+    tokio::fs::write(&marker, b"ok").await?;
+    on_log("Java установлена".to_string());
+    Ok(bin)
+}
