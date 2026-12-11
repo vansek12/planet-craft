@@ -6,7 +6,4 @@
 .DS_Store
 Thumbs.db
 
-/BUILDS
-
-/BUILDS
-*.bat
+/installer/target

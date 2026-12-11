@@ -195,20 +195,33 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 .fade-enter-active, .fade-leave-active { transition: opacity 0.18s ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 
-/* Page transitions */
-.page-enter-active { transition: opacity 0.18s var(--ease-out-expo), transform 0.22s var(--ease-out-expo); }
-.page-leave-active { transition: opacity 0.11s ease, transform 0.11s ease; }
-.page-enter-from { opacity: 0; transform: translateY(8px); }
-.page-leave-to { opacity: 0; transform: translateY(-4px); }
+/* Page transitions (snappy Modrinth-style) */
+.page-enter-active { transition: opacity 0.13s var(--ease-out-expo), transform 0.14s var(--ease-out-expo); }
+.page-leave-active { transition: opacity 0.06s ease, transform 0.06s ease; }
+.page-enter-from { opacity: 0; transform: translateY(6px) scale(0.992); }
+.page-leave-to { opacity: 0; transform: translateY(-3px) scale(0.996); }
 
 /* Modal transitions */
-.modal-enter-active { transition: opacity 0.18s ease; }
-.modal-leave-active { transition: opacity 0.14s ease; }
+.modal-enter-active { transition: opacity 0.12s ease; }
+.modal-leave-active { transition: opacity 0.08s ease; }
 .modal-enter-from, .modal-leave-to { opacity: 0; }
-.modal-enter-active .modal { transition: transform 0.22s var(--ease-out-expo), opacity 0.18s ease; }
-.modal-leave-active .modal { transition: transform 0.14s ease, opacity 0.14s ease; }
-.modal-enter-from .modal { transform: scale(0.95) translateY(8px); opacity: 0; }
-.modal-leave-to .modal { transform: scale(0.97) translateY(4px); opacity: 0; }
+.modal-enter-active .modal { transition: transform 0.16s var(--ease-out-expo), opacity 0.12s ease; }
+.modal-leave-active .modal { transition: transform 0.08s ease, opacity 0.08s ease; }
+.modal-enter-from .modal { transform: scale(0.93) translateY(6px); opacity: 0; }
+.modal-leave-to .modal { transform: scale(0.96) translateY(3px); opacity: 0; }
+
+/* Snappy micro-interactions */
+.fade-enter-active { transition: opacity 0.11s var(--ease-out-expo), transform 0.12s var(--ease-out-expo); }
+.fade-leave-active { transition: opacity 0.06s ease; }
+.fade-enter-from { opacity: 0; transform: translateY(4px); }
+.fade-leave-to { opacity: 0; }
+.toggle:active::after { width: 1.2rem; }
+.toggle.on:active::after { transform: translateX(0.8rem); }
+.tasks-popover { transform-origin: top right; animation: popIn 0.14s var(--ease-out-expo); }
+@keyframes popIn { from { opacity: 0; transform: scale(0.94) translateY(-6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+.nav-btn, .tab, .pill, .inst-card, .hit, .content-row { transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease, transform 0.1s var(--ease-out-expo); }
+.nav-btn:active, .tab:active, .pill:active { transform: scale(0.95); }
+.inst-card:active { transform: scale(0.98); }
 
 /* Toast transitions */
 .toast-enter-active { transition: transform 0.25s var(--ease-out-expo), opacity 0.2s ease; }

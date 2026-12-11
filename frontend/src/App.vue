@@ -150,6 +150,7 @@ async function hydrateFromDisk() {
     }
   } catch { /* ignore */ }
   diskReady = true;
+  setTimeout(() => checkAppUpdate(false), 1800);
   if (!selectedId.value && instances.value[0]) selectedId.value = instances.value[0].id;
   if (!targetId.value) targetId.value = selectedId.value;
   persistToDisk(true);
@@ -498,7 +499,8 @@ async function exportCurrentMrpack(inst) {
     const blob = new Blob([new Uint8Array(bytes)], { type: 'application/x-modrinth-modpack+zip' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${inst.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'modpack'}.mrpack`;
+    const cleanName = inst.name.trim().replace(/[\\/:*?"<>|]/g, '_');
+    a.download = `${cleanName || 'modpack'}.mrpack`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     notify(t('exportedMrpackMsg', { name: inst.name }), 'success');
@@ -1332,6 +1334,34 @@ function removeServer(inst, idx) {
   inst.servers = inst.servers.filter((_, i) => i !== idx);
 }
 
+/* App auto-updater */
+const appUpdate = ref(null);
+const checkingAppUpdate = ref(false);
+const installingAppUpdate = ref(false);
+async function checkAppUpdate(manual = false) {
+  if (!tauri || checkingAppUpdate.value) return;
+  checkingAppUpdate.value = true;
+  try {
+    const info = await invoke('check_app_update');
+    appUpdate.value = info || null;
+    if (manual && !info) notify(t('appUpdateLatest'), 'info');
+  } catch (e) {
+    if (manual) notify(t('appUpdateErr', { e }), 'error');
+  } finally {
+    checkingAppUpdate.value = false;
+  }
+}
+async function installAppUpdate() {
+  if (!tauri || installingAppUpdate.value) return;
+  installingAppUpdate.value = true;
+  try {
+    await invoke('install_app_update');
+  } catch (e) {
+    notify(String(e), 'error');
+    installingAppUpdate.value = false;
+  }
+}
+
 /* Clear cache */
 const clearingCache = ref(false);
 async function doClearCache() {
@@ -1517,6 +1547,14 @@ watch(currentLogText, async () => {
         </div>
       </div>
       <div class="tb-right" style="position:relative">
+        <button v-if="appUpdate" class="tb-task-pill active" :disabled="installingAppUpdate"
+                :title="appUpdate.body || ''" @click="installAppUpdate">
+          <span class="tb-task-main">
+            <RefreshCw v-if="installingAppUpdate" :size="14" class="spin brand-text" />
+            <ArrowUpCircle v-else :size="14" class="brand-text" />
+            <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
+          </span>
+        </button>
         <!-- Split Tasks pill (when tasks exist or busy) -->
         <button v-if="activeTasks.length || issueTasks.length || tasks.length" class="tb-task-pill"
                 :class="{ active: activeTasks.length > 0, issue: !activeTasks.length && issueTasks.length > 0 }"
@@ -2356,6 +2394,11 @@ watch(currentLogText, async () => {
                   <RefreshCw v-if="clearingCache" :size="16" class="spin" />
                   <Trash2 v-else :size="16" />
                   {{ t('clearCacheBtn') }}
+                </button>
+                <button class="btn" :disabled="checkingAppUpdate" @click="checkAppUpdate(true)">
+                  <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
+                  <ArrowUpCircle v-else :size="16" />
+                  {{ t('appUpdateCheckBtn') }}
                 </button>
               </div>
             </div>

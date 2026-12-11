@@ -667,9 +667,12 @@ async fn export_mrpack(
     let exports_dir = state.base_dir.join("exports");
     let _ = tokio::fs::create_dir_all(&exports_dir).await;
     let safe_name: String = name
+        .trim()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .trim_matches('.')
+        .to_string();
     let out_name = if safe_name.is_empty() { "modpack".to_string() } else { safe_name };
     let _ = tokio::fs::write(exports_dir.join(format!("{out_name}.mrpack")), &bytes).await;
     Ok(bytes)
@@ -898,9 +901,12 @@ async fn backup_world(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let safe_w: String = world_folder
+        .trim()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect::<String>()
+        .trim_matches('.')
+        .to_string();
     let zip_name = format!("{safe_w}-{ts}.zip");
     let out_zip = backups_dir.join(&zip_name);
 
@@ -1025,6 +1031,38 @@ async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
     .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+struct AppUpdateInfo {
+    version: String,
+    body: Option<String>,
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<Option<AppUpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await.map_err(|e| e.to_string())? {
+        Some(u) => Ok(Some(AppUpdateInfo {
+            version: u.version.clone(),
+            body: u.body.clone(),
+        })),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    if let Some(u) = updater.check().await.map_err(|e| e.to_string())? {
+        u.download_and_install(|_, _| {}, || {})
+            .await
+            .map_err(|e| e.to_string())?;
+        app.restart();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn check_java(path: String) -> Result<String, String> {
     let exe = if path.trim().is_empty() { "java".to_string() } else { path.trim().to_string() };
@@ -1050,6 +1088,7 @@ fn main() -> anyhow::Result<()> {
         .build()?;
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             client,
             base_dir,
@@ -1088,6 +1127,8 @@ fn main() -> anyhow::Result<()> {
             list_screenshots,
             check_missing_deps,
             clear_cache,
+            check_app_update,
+            install_app_update,
             check_java
         ])
         .run(tauri::generate_context!())
