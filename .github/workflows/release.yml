@@ -26,7 +26,8 @@ jobs:
         uses: swatinem/rust-cache@v2
 
       - name: Install frontend dependencies
-        run: npm --prefix frontend install
+        working-directory: frontend
+        run: npm install
 
       - name: Build and publish release
         uses: tauri-apps/tauri-action@v0
