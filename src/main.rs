@@ -415,6 +415,20 @@ async fn install_mod_file(
 }
 
 #[tauri::command]
+fn save_dropped_file(
+    state: State<'_, AppState>,
+    folder: String,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let target_dir = safe_join(&state.base_dir, &folder)?;
+    let name = safe_file_name(&file_name)?;
+    std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+    std::fs::write(target_dir.join(name), &bytes).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn get_tags(
     state: State<'_, AppState>,
     kind: String,
@@ -1129,6 +1143,7 @@ fn main() -> anyhow::Result<()> {
             clear_cache,
             check_app_update,
             install_app_update,
+            save_dropped_file,
             check_java
         ])
         .run(tauri::generate_context!())

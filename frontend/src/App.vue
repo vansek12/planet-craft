@@ -8,6 +8,7 @@ import {
 } from 'lucide-vue-next';
 import { marked } from 'marked';
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
+import { ICON_BACKGROUNDS, ICON_GLYPHS, renderIconDataUrl, randomIconPreset } from './iconEditor.js';
 
 /* ------------------------------------------------------------------ */
 /* Tauri bridge                                                        */
@@ -179,7 +180,7 @@ function applyRoute(r) {
   route.value = r;
   if (r.name === 'project') loadProject(r.slug);
   if (r.name === 'browse') ensureBrowse();
-  if (r.name === 'instance') { versionDirty.value = false; updatesList.value = []; incompatibleList.value = []; missingDeps.value = []; instTab.value = r.tab || 'content'; const ri = instById(r.id); if (instTab.value === 'content') { refreshContent(); checkUpdates(ri); checkMissingDeps(ri); } if (instTab.value === 'worlds') loadWorldsAndShots(ri); }
+  if (r.name === 'instance') { versionDirty.value = false; updatesList.value = []; incompatibleList.value = []; missingDeps.value = []; instTab.value = r.tab || 'content'; const ri = instById(r.id); if (instTab.value === 'content') { refreshContent(); scanInstalled(ri); checkUpdates(ri); checkMissingDeps(ri); } if (instTab.value === 'worlds') loadWorldsAndShots(ri); }
   nextTick(() => { if (viewportRef.value) viewportRef.value.scrollTop = 0; });
 }
 
@@ -377,12 +378,22 @@ const showCreate = ref(false);
 const createStep = ref('menu');
 const createSearch = ref('');
 const mrpackInputRef = ref(null);
-const newInst = ref({ name: '', loader: 'fabric', version: '1.21.4' });
+const newInst = ref({ name: '', loader: 'fabric', version: '1.21.4', iconUrl: '' });
 const showSnapshots = ref(false);
+const createVerOpen = ref(false);
+const createVerQuery = ref('');
+const createFilteredVers = computed(() => {
+  const q = createVerQuery.value.trim().toLowerCase();
+  const base = releaseVersions.value;
+  return q ? base.filter(v => v.toLowerCase().includes(q)) : base;
+});
 async function openCreate() {
   createStep.value = 'menu';
   createSearch.value = '';
-  newInst.value = { name: '', loader: 'fabric', version: releaseVersions.value[0] || '1.21.4' };
+  createVerOpen.value = false;
+  createVerQuery.value = '';
+  const preset = await randomIconPreset();
+  newInst.value = { name: '', loader: 'fabric', version: releaseVersions.value[0] || '1.21.4', iconUrl: preset.dataUrl };
   showCreate.value = true;
   await onLoaderChange(newInst.value);
 }
@@ -441,6 +452,7 @@ function createInstance() {
     name: newInst.value.name.trim() || t('myInstanceDefault'),
     version: newInst.value.version,
     loader: newInst.value.loader,
+    iconUrl: newInst.value.iconUrl || '',
     created: Date.now(), lastPlayed: null, memoryMb: 0, javaPath: '', installedFiles: {},
   });
   selectedId.value = id;
@@ -452,11 +464,16 @@ function createInstance() {
 /* delete confirm */
 const confirmDelete = ref(null);
 const iconInputRef = ref(null);
+const iconFileTarget = ref(null);
+function pickIconFile(target) {
+  iconFileTarget.value = target || routeInstance.value;
+  iconInputRef.value?.click();
+}
 function onIconSelected(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
-  const inst = routeInstance.value;
-  if (!file || !inst) return;
+  const target = iconFileTarget.value || routeInstance.value;
+  if (!file || !target) return;
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
@@ -466,11 +483,41 @@ function onIconSelected(e) {
       canvas.height = 128;
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0, 128, 128);
-      inst.iconUrl = canvas.toDataURL('image/png');
+      target.iconUrl = canvas.toDataURL('image/png');
     };
     img.src = String(reader.result);
   };
   reader.readAsDataURL(file);
+}
+
+/* Icon Editor modal */
+const iconEditor = ref(null);
+function openIconEditor(target) {
+  iconEditor.value = {
+    target: target || routeInstance.value,
+    bgId: ICON_BACKGROUNDS[Math.floor(Math.random() * ICON_BACKGROUNDS.length)].id,
+    glyphId: ICON_GLYPHS[Math.floor(Math.random() * ICON_GLYPHS.length)].id,
+  };
+}
+const iconEditorBg = computed(() =>
+  ICON_BACKGROUNDS.find(b => b.id === iconEditor.value?.bgId) || ICON_BACKGROUNDS[0]);
+const iconEditorGlyph = computed(() =>
+  ICON_GLYPHS.find(g => g.id === iconEditor.value?.glyphId) || ICON_GLYPHS[0]);
+function randomizeIconEditor() {
+  if (!iconEditor.value) return;
+  iconEditor.value.bgId = ICON_BACKGROUNDS[Math.floor(Math.random() * ICON_BACKGROUNDS.length)].id;
+  iconEditor.value.glyphId = ICON_GLYPHS[Math.floor(Math.random() * ICON_GLYPHS.length)].id;
+}
+async function saveIconEditor() {
+  if (!iconEditor.value?.target) { iconEditor.value = null; return; }
+  const url = await renderIconDataUrl(iconEditor.value.bgId, iconEditor.value.glyphId);
+  iconEditor.value.target.iconUrl = url;
+  iconEditor.value = null;
+}
+async function applyRandomIcon(target) {
+  if (!target) return;
+  const preset = await randomIconPreset();
+  target.iconUrl = preset.dataUrl;
 }
 async function duplicateCurrentInstance(inst) {
   if (!inst) return;
@@ -501,8 +548,10 @@ async function exportCurrentMrpack(inst) {
     a.href = URL.createObjectURL(blob);
     const cleanName = inst.name.trim().replace(/[\\/:*?"<>|]/g, '_');
     a.download = `${cleanName || 'modpack'}.mrpack`;
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     notify(t('exportedMrpackMsg', { name: inst.name }), 'success');
   } catch (e) { notify(e, 'error'); }
 }
@@ -776,6 +825,11 @@ async function searchMods() {
     if (seq === searchSeq) loadingHits.value = false;
   }
 }
+function goBrowsePage(p) {
+  page.value = p;
+  if (viewportRef.value) viewportRef.value.scrollTo({ top: 0, behavior: 'smooth' });
+  searchMods();
+}
 function refilter() { page.value = 0; searchMods(); }
 function toggleIn(arr, v) {
   const list = Array.isArray(arr) ? arr : arr.value;
@@ -804,8 +858,10 @@ function applyInstanceFilters() {
   }
 }
 const scanning = ref(false);
+const scannedInstances = new Set();
 async function scanInstalled(inst = targetInstance.value, showToast = false) {
   if (!inst || scanning.value || !tauri) return;
+  if (!showToast && scannedInstances.has(inst.id)) return;
   scanning.value = true;
   try {
     const res = await invoke('scan_installed_content', { instanceId: inst.id });
@@ -815,6 +871,7 @@ async function scanInstalled(inst = targetInstance.value, showToast = false) {
       if (existing.has(String(file).toLowerCase())) kept[slug] = file;
     }
     inst.installedFiles = { ...kept, ...(res.detected || {}) };
+    scannedInstances.add(inst.id);
     if (showToast) notify(t('scanDone', { n: Object.keys(res.detected || {}).length }), 'success');
   } catch (e) {
     if (showToast) notify(e, 'error');
@@ -929,9 +986,85 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
 
 /* uninstall (with confirmation) */
 const confirmUninstall = ref(null);
+const installModal = ref(null);
+const installVerOpen = ref(false);
+const installVerQuery = ref('');
+const installFilteredVers = computed(() => {
+  const m = installModal.value;
+  if (!m) return [];
+  const base = m.supportedVersions?.length ? m.supportedVersions : releaseVersions.value;
+  const q = installVerQuery.value.trim().toLowerCase();
+  return q ? base.filter(v => v.toLowerCase().includes(q)) : base;
+});
+async function openInstallModal(slug, type = projectType.value, title = slug, iconUrl = '') {
+  const preset = await randomIconPreset();
+  const hasExisting = instances.value.length > 0;
+  const defLoaders = type === 'mod' ? ['fabric', 'forge', 'neoforge', 'quilt'] : ['vanilla', 'fabric', 'forge', 'neoforge', 'quilt'];
+  const baseNum = instances.value.length + 1;
+  installVerOpen.value = false;
+  installVerQuery.value = '';
+  installModal.value = {
+    slug, type, title, iconUrl,
+    mode: hasExisting ? 'existing' : 'new',
+    existingId: targetInstance.value?.id || instances.value[0]?.id || '',
+    name: `New instance (${baseNum})`,
+    loader: targetInstance.value?.loader && targetInstance.value.loader !== 'vanilla' ? targetInstance.value.loader : 'fabric',
+    version: releaseVersions.value[0] || '1.21.4',
+    iconUrlNew: preset.dataUrl,
+    get iconUrl() { return this.iconUrlNew; },
+    set iconUrl(v) { this.iconUrlNew = v; },
+    supportedLoaders: defLoaders,
+    supportedVersions: [],
+  };
+  try {
+    const detail = await invoke('get_project_detail', { slug });
+    const m = installModal.value;
+    if (!m || m.slug !== slug) return;
+    if (Array.isArray(detail.loaders) && detail.loaders.length) {
+      const known = detail.loaders.filter(l => ['fabric', 'forge', 'neoforge', 'quilt', 'vanilla'].includes(l));
+      if (known.length) {
+        m.supportedLoaders = known;
+        if (!known.includes(m.loader)) m.loader = known[0];
+      }
+    }
+    if (Array.isArray(detail.game_versions) && detail.game_versions.length) {
+      const rel = [...detail.game_versions].reverse().filter(v => /^\d+\.\d+(\.\d+)?$/.test(v));
+      if (rel.length) {
+        m.supportedVersions = rel;
+        if (!rel.includes(m.version)) m.version = rel[0];
+      }
+    }
+  } catch { /* fallback to default loaders/versions */ }
+}
+async function confirmInstallModal() {
+  const m = installModal.value;
+  if (!m) return;
+  installModal.value = null;
+  if (m.mode === 'existing') {
+    const inst = instById(m.existingId);
+    if (!inst) return;
+    selectedId.value = inst.id;
+    targetId.value = inst.id;
+    await installProject(m.slug, m.type, m.title, m.iconUrl, inst);
+  } else {
+    const id = newId();
+    const created = {
+      id,
+      name: m.name.trim() || t('myInstanceDefault'),
+      version: m.version,
+      loader: m.loader,
+      iconUrl: m.iconUrlNew || '',
+      created: Date.now(), lastPlayed: null, memoryMb: 0, javaPath: '', installedFiles: {},
+    };
+    instances.value.push(created);
+    selectedId.value = id;
+    targetId.value = id;
+    await installProject(m.slug, m.type, m.title, m.iconUrl, created);
+  }
+}
 function onInstallClick(slug, type, title, iconUrl = '') {
   if (installedSet.value.has(slug)) askUninstall(slug, type, title);
-  else installProject(slug, type, title, iconUrl);
+  else openInstallModal(slug, type, title, iconUrl);
 }
 function askUninstall(slug, type, title) {
   const inst = targetInstance.value;
@@ -1112,6 +1245,89 @@ const updateForFile = (fileName) =>
 const incompatForFile = (fileName) =>
   tabIncompatible.value.find(x => x.file_name === fileName);
 
+function slugForFile(fileName) {
+  const inst = routeInstance.value;
+  if (!inst || !fileName) return '';
+  const clean = fileName.replace(/\.disabled$/, '');
+  const lower = clean.toLowerCase();
+  for (const [slug, f] of Object.entries(inst.installedFiles || {})) {
+    if (String(f).replace(/\.disabled$/, '').toLowerCase() === lower) return slug;
+  }
+  const u = updateForFile(fileName) || updateForFile(clean);
+  if (u?.slug) return u.slug;
+  const inc = incompatForFile(fileName) || incompatForFile(clean);
+  if (inc?.slug) return inc.slug;
+  return '';
+}
+
+const isDraggingFiles = ref(false);
+let dragDepth = 0;
+function onInstanceDragEnter(e) {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  dragDepth++;
+  isDraggingFiles.value = true;
+}
+function onInstanceDragOver(e) {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+}
+function onInstanceDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) isDraggingFiles.value = false;
+}
+async function onInstanceDrop(e) {
+  dragDepth = 0;
+  isDraggingFiles.value = false;
+  const inst = routeInstance.value;
+  if (!inst) return;
+  const files = Array.from(e.dataTransfer?.files || []);
+  if (!files.length) return;
+  let added = 0;
+  for (const file of files) {
+    const low = file.name.toLowerCase();
+    try {
+      if (low.endsWith('.mrpack')) {
+        const buf = await file.arrayBuffer();
+        const res = await withBusy(() => invoke('install_modpack_bytes', {
+          bytes: Array.from(new Uint8Array(buf)),
+          instanceId: inst.id,
+        }));
+        if (res.version) inst.version = res.version;
+        if (res.loader) inst.loader = res.loader;
+        added++;
+      } else if (low.endsWith('.jar')) {
+        const buf = await file.arrayBuffer();
+        await invoke('save_dropped_file', {
+          folder: `instances/${inst.id}/mods`,
+          fileName: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+        });
+        added++;
+      } else if (low.endsWith('.zip')) {
+        const sub = contentKind.value === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks';
+        const buf = await file.arrayBuffer();
+        await invoke('save_dropped_file', {
+          folder: `instances/${inst.id}/${sub}`,
+          fileName: file.name,
+          bytes: Array.from(new Uint8Array(buf)),
+        });
+        added++;
+      } else {
+        notify(t('droppedUnsupportedMsg', { name: file.name }), 'error');
+      }
+    } catch (err) {
+      notify(t('errInstall', { e: err }), 'error');
+    }
+  }
+  if (added > 0) {
+    notify(t('droppedFilesMsg', { n: added }), 'success');
+    await refreshContent();
+    scannedInstances.delete(inst.id);
+    await scanInstalled(inst, false);
+    await checkMissingDeps(inst);
+  }
+}
+
 function cleanVer(v) {
   if (!v) return '';
   let s = v.trim();
@@ -1131,8 +1347,16 @@ function formatUpdateDiff(u, targetMcVer = '') {
   return newC || u.new_version_number;
 }
 
+const updatesCache = new Map();
 async function checkUpdates(inst = routeInstance.value, showToast = false) {
   if (!inst || checkingUpdates.value || !tauri) return;
+  const cacheKey = `${inst.id}:${specOf(inst)}`;
+  const cached = updatesCache.get(cacheKey);
+  if (!showToast && cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    updatesList.value = cached.list;
+    incompatibleList.value = cached.incompat;
+    return;
+  }
   checkingUpdates.value = true;
   try {
     const res = await invoke('check_content_updates', { instanceId: inst.id, spec: specOf(inst) });
@@ -1140,6 +1364,7 @@ async function checkUpdates(inst = routeInstance.value, showToast = false) {
     const incompat = Array.isArray(res) ? [] : (res.incompatible || []);
     updatesList.value = list;
     incompatibleList.value = incompat;
+    updatesCache.set(cacheKey, { ts: Date.now(), list, incompat });
     if (showToast && !list.length && !incompat.length) notify(t('noUpdatesFound'), 'info');
   } catch (e) {
     if (showToast) notify(e, 'error');
@@ -1249,7 +1474,7 @@ async function removeContent(c) {
 function setContentKind(k) { contentKind.value = k; refreshContent(); }
 function setInstTab(tabName) {
   instTab.value = tabName;
-  if (tabName === 'content') { refreshContent(); checkUpdates(routeInstance.value); checkMissingDeps(routeInstance.value); }
+  if (tabName === 'content') { refreshContent(); scanInstalled(routeInstance.value); checkUpdates(routeInstance.value); checkMissingDeps(routeInstance.value); }
   if (tabName === 'worlds' && routeInstance.value) loadWorldsAndShots(routeInstance.value);
   if (tabName === 'options' && routeInstance.value) loadMcVersions(routeInstance.value.loader);
 }
@@ -1547,13 +1772,10 @@ watch(currentLogText, async () => {
         </div>
       </div>
       <div class="tb-right" style="position:relative">
-        <button v-if="appUpdate" class="tb-task-pill active" :disabled="installingAppUpdate"
-                :title="appUpdate.body || ''" @click="installAppUpdate">
-          <span class="tb-task-main">
-            <RefreshCw v-if="installingAppUpdate" :size="14" class="spin brand-text" />
-            <ArrowUpCircle v-else :size="14" class="brand-text" />
-            <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
-          </span>
+        <button v-if="appUpdate" class="tb-update-btn" :disabled="installingAppUpdate"
+                :title="`v${appUpdate.version}${appUpdate.body ? ' — ' + appUpdate.body : ''}`" @click="installAppUpdate">
+          <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
+          <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
         </button>
         <!-- Split Tasks pill (when tasks exist or busy) -->
         <button v-if="activeTasks.length || issueTasks.length || tasks.length" class="tb-task-pill"
@@ -1796,7 +2018,21 @@ watch(currentLogText, async () => {
           </section>
 
           <!-- ---------- INSTANCE ---------- -->
-          <section v-else-if="route.name === 'instance' && routeInstance" :key="'inst-' + routeInstance.id" class="page">
+          <section
+            v-else-if="route.name === 'instance' && routeInstance"
+            :key="'inst-' + routeInstance.id"
+            class="page"
+            @dragenter.prevent="onInstanceDragEnter"
+            @dragover.prevent="onInstanceDragOver"
+            @dragleave="onInstanceDragLeave"
+            @drop.prevent="onInstanceDrop"
+          >
+            <div v-if="isDraggingFiles" class="drop-overlay">
+              <div class="drop-overlay-box">
+                <Upload :size="36" class="brand-text" />
+                <div>{{ t('dropFilesHint') }}</div>
+              </div>
+            </div>
             <div class="inst-header">
               <div class="inst-icon big" :style="{ background: routeInstance.iconUrl ? 'var(--surface-3)' : colorFor(routeInstance.id) }">
                 <img v-if="routeInstance.iconUrl" :src="routeInstance.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
@@ -1886,7 +2122,16 @@ watch(currentLogText, async () => {
                   <div v-for="c in filteredContent" :key="c.file_name" class="content-row" :class="{ disabled: !c.enabled }">
                     <div class="content-ico"><Box :size="20" /></div>
                     <div class="grow" style="min-width:0">
-                      <div class="contrast bold truncate selectable">{{ c.file_name.replace(/\.disabled$/, '') }}</div>
+                      <div
+                        v-if="slugForFile(c.file_name)"
+                        class="contrast bold truncate content-title-link"
+                        :title="t('openModPageHint')"
+                        @click="openProject(slugForFile(c.file_name))"
+                      >
+                        <span class="truncate">{{ c.file_name.replace(/\.disabled$/, '') }}</span>
+                        <ExternalLink :size="13" class="secondary" style="flex-shrink:0" />
+                      </div>
+                      <div v-else class="contrast bold truncate selectable">{{ c.file_name.replace(/\.disabled$/, '') }}</div>
                       <div class="secondary xs truncate">
                         <template v-if="updateForFile(c.file_name)">{{ updateForFile(c.file_name).title }} · </template>
                         <template v-else-if="incompatForFile(c.file_name)">{{ incompatForFile(c.file_name).title }} · </template>{{ fmtSize(c.size) }}
@@ -2012,8 +2257,8 @@ watch(currentLogText, async () => {
                     <img v-if="routeInstance.iconUrl" :src="routeInstance.iconUrl" alt="" class="opt-icon-preview" />
                     <div v-else class="opt-icon-ph" :style="{ background: colorFor(routeInstance.id) }">{{ routeInstance.name.charAt(0).toUpperCase() }}</div>
                     <input v-model="routeInstance.name" class="input grow" />
-                    <input ref="iconInputRef" type="file" accept="image/*" style="display:none" @change="onIconSelected" />
-                    <button class="btn sm" @click="iconInputRef?.click()"><ImageIcon :size="14" /> {{ t('chooseIcon') }}</button>
+                    <button class="btn sm" @click="pickIconFile(routeInstance)"><ImageIcon :size="14" /> {{ t('chooseIcon') }}</button>
+                    <button class="btn sm" @click="openIconEditor(routeInstance)"><Palette :size="14" /> {{ t('iconDecorateBtn') }}</button>
                     <button v-if="routeInstance.iconUrl" class="btn quiet sm" @click="routeInstance.iconUrl = ''">{{ t('resetIcon') }}</button>
                   </div>
                 </div>
@@ -2139,12 +2384,12 @@ watch(currentLogText, async () => {
               </label>
               <div class="grow"></div>
               <div class="pager">
-                <button class="pg" :disabled="page === 0" @click="page--; searchMods()"><ChevronLeft :size="16" /></button>
+                <button class="pg" :disabled="page === 0" @click="goBrowsePage(page - 1)"><ChevronLeft :size="16" /></button>
                 <template v-for="(p, i) in pageItems" :key="i">
                   <span v-if="p === '…'" class="secondary">…</span>
-                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="page = p - 1; searchMods()">{{ p }}</button>
+                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="goBrowsePage(p - 1)">{{ p }}</button>
                 </template>
-                <button class="pg" :disabled="page + 1 >= totalPages" @click="page++; searchMods()"><ChevronRight :size="16" /></button>
+                <button class="pg" :disabled="page + 1 >= totalPages" @click="goBrowsePage(page + 1)"><ChevronRight :size="16" /></button>
               </div>
             </div>
 
@@ -2199,12 +2444,12 @@ watch(currentLogText, async () => {
 
             <div v-if="hits.length" class="row" style="justify-content:center; margin-top:1rem">
               <div class="pager">
-                <button class="pg" :disabled="page === 0" @click="page--; searchMods()"><ChevronLeft :size="16" /></button>
+                <button class="pg" :disabled="page === 0" @click="goBrowsePage(page - 1)"><ChevronLeft :size="16" /></button>
                 <template v-for="(p, i) in pageItems" :key="i">
                   <span v-if="p === '…'" class="secondary">…</span>
-                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="page = p - 1; searchMods()">{{ p }}</button>
+                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="goBrowsePage(p - 1)">{{ p }}</button>
                 </template>
-                <button class="pg" :disabled="page + 1 >= totalPages" @click="page++; searchMods()"><ChevronRight :size="16" /></button>
+                <button class="pg" :disabled="page + 1 >= totalPages" @click="goBrowsePage(page + 1)"><ChevronRight :size="16" /></button>
               </div>
             </div>
           </section>
@@ -2595,6 +2840,159 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
 
+    <input ref="iconInputRef" type="file" accept="image/*" style="display:none" @change="onIconSelected" />
+
+    <!-- ============ Install Project modal ============ -->
+    <Transition name="modal">
+      <div v-if="installModal" class="modal-back" @click.self="installModal = null">
+        <div class="modal" style="width:31rem">
+          <div class="row" style="justify-content:space-between; margin-bottom:1rem">
+            <h2 class="modal-title">{{ t('installProjectTitle') }}</h2>
+            <button class="btn quiet icon sm" @click="installModal = null"><X :size="18" /></button>
+          </div>
+
+          <div class="field">
+            <label>{{ t('instTypeLabel') }}</label>
+            <div class="pill-group">
+              <button class="pill" :class="{ active: installModal.mode === 'existing' }" :disabled="!instances.length" @click="installModal.mode = 'existing'">
+                <Check v-if="installModal.mode === 'existing'" :size="14" /> {{ t('instTypeExisting') }}
+              </button>
+              <button class="pill" :class="{ active: installModal.mode === 'new' }" @click="installModal.mode = 'new'">
+                <Check v-if="installModal.mode === 'new'" :size="14" /> {{ t('instTypeNew') }}
+              </button>
+            </div>
+          </div>
+
+          <template v-if="installModal.mode === 'existing'">
+            <div class="field">
+              <label>{{ t('chooseExistingInst') }}</label>
+              <div class="existing-inst-list">
+                <div v-for="inst in instances" :key="inst.id" class="existing-inst-row" :class="{ active: installModal.existingId === inst.id }" @click="installModal.existingId = inst.id">
+                  <div class="inst-icon sm" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), width:'2.2rem', height:'2.2rem', borderRadius:'0.55rem', display:'grid', placeItems:'center', overflow:'hidden', flexShrink:0 }">
+                    <img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" />
+                    <template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template>
+                  </div>
+                  <div class="grow" style="min-width:0">
+                    <div class="contrast bold truncate">{{ inst.name }}</div>
+                    <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
+                  </div>
+                  <Check v-if="installModal.existingId === inst.id" :size="16" class="brand-text" />
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="inst-icon-picker">
+              <div class="inst-icon-box">
+                <img v-if="installModal.iconUrlNew" :src="installModal.iconUrlNew" alt="" />
+              </div>
+              <div class="col gap-2">
+                <button class="btn sm" @click="pickIconFile(installModal)"><Upload :size="14" /> {{ t('iconFileBtn') }}</button>
+                <button class="btn sm" @click="applyRandomIcon(installModal)"><RefreshCw :size="14" /> {{ t('iconRandomBtn') }}</button>
+                <button class="btn sm" style="border:1px solid var(--color-brand)" @click="openIconEditor(installModal)"><Palette :size="14" /> {{ t('iconDecorateBtn') }}</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>{{ t('nameLabel') }}</label>
+              <input v-model="installModal.name" class="input" :placeholder="t('myInstanceDefault')" />
+            </div>
+            <div class="field">
+              <label>{{ t('loader') }}</label>
+              <div class="pill-group">
+                <button v-for="l in installModal.supportedLoaders" :key="l" class="pill" :class="{ active: installModal.loader === l }" @click="installModal.loader = l">
+                  <Check v-if="installModal.loader === l" :size="14" /> {{ loaderName(l) }}
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label>{{ t('gameVersion') }}</label>
+              <div class="ver-dropdown">
+                <div class="input-icon">
+                  <Search :size="15" />
+                  <input v-model="installVerQuery" class="input" :placeholder="installModal.version || t('searchVersionPh')" @focus="installVerOpen = true" />
+                  <button class="btn quiet icon sm" style="position:absolute; right:0.35rem" @click="installVerOpen = !installVerOpen"><ChevronDown :size="16" /></button>
+                </div>
+                <div v-if="installVerOpen" class="ver-dropdown-list">
+                  <div v-if="!installFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
+                  <button v-for="v in installFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: installModal.version === v }" @click="installModal.version = v; installVerQuery = ''; installVerOpen = false">
+                    <span>{{ v }}</span>
+                    <Check v-if="installModal.version === v" :size="14" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <div class="row" style="justify-content:flex-end; gap:0.6rem; margin-top:1.25rem">
+            <button class="btn" @click="installModal = null"><X :size="16" /> {{ t('cancel') }}</button>
+            <button class="btn brand" @click="confirmInstallModal"><Download :size="16" /> {{ t('install') }}</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- ============ Icon Editor modal ============ -->
+    <Transition name="modal">
+      <div v-if="iconEditor" class="modal-back" style="z-index:1100" @click.self="iconEditor = null">
+        <div class="modal" style="width:44rem; max-width:94vw">
+          <div class="row" style="justify-content:space-between; margin-bottom:1rem">
+            <h2 class="modal-title">{{ t('iconEditorTitle') }}</h2>
+            <button class="btn quiet icon sm" @click="iconEditor = null"><X :size="18" /></button>
+          </div>
+
+          <div class="icon-editor-layout">
+            <div class="icon-editor-left">
+              <div class="icon-editor-preview" :style="{ background: iconEditorBg.css }">
+                <img :src="iconEditorGlyph.src" alt="" />
+              </div>
+              <div class="icon-editor-sizes">
+                <div class="icon-size-box" style="width:2.5rem; height:2.5rem" :style="{ background: iconEditorBg.css }">
+                  <img :src="iconEditorGlyph.src" alt="" />
+                </div>
+                <div class="icon-size-box" style="width:1.75rem; height:1.75rem" :style="{ background: iconEditorBg.css }">
+                  <img :src="iconEditorGlyph.src" alt="" />
+                </div>
+                <div class="icon-size-box" style="width:1.15rem; height:1.15rem; border-radius:0.3rem" :style="{ background: iconEditorBg.css }">
+                  <img :src="iconEditorGlyph.src" alt="" />
+                </div>
+              </div>
+              <button class="btn sm" style="width:100%" @click="randomizeIconEditor"><RefreshCw :size="14" /> {{ t('iconRandomBtn') }}</button>
+            </div>
+
+            <div class="col gap-3" style="min-width:0">
+              <div>
+                <div class="contrast bold small" style="margin-bottom:0.5rem">{{ t('iconBgLabel') }}</div>
+                <div class="icon-bg-strip">
+                  <button v-for="bg in ICON_BACKGROUNDS" :key="bg.id" class="icon-bg-swatch" :class="{ active: iconEditor.bgId === bg.id }" :style="{ background: bg.css }" @click="iconEditor.bgId = bg.id">
+                    <span v-if="iconEditor.bgId === bg.id" class="icon-check-badge"><Check :size="11" /></span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="contrast bold small" style="margin-bottom:0.5rem">{{ t('iconGlyphLabel') }}</div>
+                <div class="icon-glyph-grid">
+                  <button v-for="g in ICON_GLYPHS" :key="g.id" class="icon-glyph-btn" :class="{ active: iconEditor.glyphId === g.id }" @click="iconEditor.glyphId = g.id">
+                    <img :src="g.src" alt="" />
+                    <span v-if="iconEditor.glyphId === g.id" class="icon-check-badge"><Check :size="11" /></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="row space-between" style="margin-top:1.25rem; flex-wrap:wrap; gap:0.75rem">
+            <div class="row gap-2 secondary xs"><Info :size="15" style="color:#4f9cff" /> {{ t('iconEditorHint') }}</div>
+            <div class="row gap-2">
+              <button class="btn" @click="iconEditor = null"><X :size="16" /> {{ t('cancel') }}</button>
+              <button class="btn brand" @click="saveIconEditor"><Check :size="16" /> {{ t('saveIconBtn') }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <!-- ============ Create modal ============ -->
     <Transition name="modal">
       <div v-if="showCreate" class="modal-back" @click.self="showCreate = false">
@@ -2672,6 +3070,17 @@ watch(currentLogText, async () => {
           </template>
 
           <template v-else>
+            <div class="inst-icon-picker">
+              <div class="inst-icon-box" :style="{ background: newInst.iconUrl ? 'var(--surface-3)' : colorFor(newInst.name || 'new') }">
+                <img v-if="newInst.iconUrl" :src="newInst.iconUrl" alt="" />
+                <template v-else>{{ (newInst.name || 'M').charAt(0).toUpperCase() }}</template>
+              </div>
+              <div class="col gap-2">
+                <button class="btn sm" @click="pickIconFile(newInst)"><Upload :size="14" /> {{ t('iconFileBtn') }}</button>
+                <button class="btn sm" @click="applyRandomIcon(newInst)"><RefreshCw :size="14" /> {{ t('iconRandomBtn') }}</button>
+                <button class="btn sm" style="border:1px solid var(--color-brand)" @click="openIconEditor(newInst)"><Palette :size="14" /> {{ t('iconDecorateBtn') }}</button>
+              </div>
+            </div>
             <div class="field"><label>{{ t('nameLabel') }}</label><input v-model="newInst.name" class="input" :placeholder="t('myInstanceDefault')" @keydown.enter="createInstance" /></div>
             <div class="field">
               <label>{{ t('loader') }}</label>
@@ -2681,9 +3090,20 @@ watch(currentLogText, async () => {
             </div>
             <div class="field">
               <label>{{ t('gameVersion') }}</label>
-              <select v-model="newInst.version" class="input">
-                <option v-for="v in releaseVersions" :key="v" :value="v">{{ v }}</option>
-              </select>
+              <div class="ver-dropdown">
+                <div class="input-icon">
+                  <Search :size="15" />
+                  <input v-model="createVerQuery" class="input" :placeholder="newInst.version || t('searchVersionPh')" @focus="createVerOpen = true" />
+                  <button class="btn quiet icon sm" style="position:absolute; right:0.35rem" @click="createVerOpen = !createVerOpen"><ChevronDown :size="16" /></button>
+                </div>
+                <div v-if="createVerOpen" class="ver-dropdown-list">
+                  <div v-if="!createFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
+                  <button v-for="v in createFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: newInst.version === v }" @click="newInst.version = v; createVerQuery = ''; createVerOpen = false">
+                    <span>{{ v }}</span>
+                    <Check v-if="newInst.version === v" :size="14" />
+                  </button>
+                </div>
+              </div>
               <label class="row gap-2 small secondary" style="margin-top:0.5rem; cursor:pointer" @click="showSnapshots = !showSnapshots">
                 <span class="checkbox" :class="{ checked: showSnapshots }"><Check :size="14" /></span> {{ t('showSnapshots') }}
               </label>

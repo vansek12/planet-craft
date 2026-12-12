@@ -13,6 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -29,15 +31,37 @@ jobs:
         working-directory: frontend
         run: npm install
 
+      - name: Prepare release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $body = ""
+          if (Test-Path "RELEASE_NOTES.md") {
+            $body = (Get-Content "RELEASE_NOTES.md" -Raw -Encoding UTF8).Trim()
+          }
+          if (-not $body) {
+            $prevTag = git describe --tags --abbrev=0 "HEAD^" 2>$null
+            if ($prevTag) {
+              $commits = git log "$prevTag..HEAD" --no-merges --pretty=format:"- %s"
+            } else {
+              $commits = git log -n 10 --no-merges --pretty=format:"- %s"
+            }
+            $body = ($commits | Where-Object { $_ -notmatch '^- Release v' }) -join "`n"
+          }
+          if (-not $body) { $body = "Обновление Planet Craft" }
+          $eof = "EOF_" + [guid]::NewGuid().ToString("N")
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "body<<$eof" -Encoding UTF8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $body -Encoding UTF8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $eof -Encoding UTF8
+
       - name: Build and publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "Planet Craft v__VERSION__"
-          releaseBody: "Обновление Planet Craft"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
