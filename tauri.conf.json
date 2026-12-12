@@ -1,52 +1,52 @@
 {
-    "$schema":  "https://schema.tauri.app/config/2",
-    "productName":  "Planet Craft",
-    "version":  "0.2.1",
-    "identifier":  "com.planetcraft.launcher",
-    "build":  {
-                  "beforeBuildCommand":  "npm run build",
-                  "frontendDist":  "frontend/dist"
-              },
-    "app":  {
-                "withGlobalTauri":  true,
-                "windows":  [
-                                {
-                                    "title":  "Planet Craft",
-                                    "width":  1280,
-                                    "height":  800,
-                                    "resizable":  true,
-                                    "decorations":  false,
-                                    "backgroundColor":  "#16181c",
-                                    "dragDropEnabled":  false
-                                }
-                            ]
-            },
-    "bundle":  {
-                   "active":  true,
-                   "targets":  "all",
-                   "icon":  [
-                                "icons/icon.ico"
-                            ],
-                   "createUpdaterArtifacts":  true,
-                   "windows":  {
-                                   "nsis":  {
-                                                "installerIcon":  "icons/icon.ico",
-                                                "headerImage":  "icons/nsis-header.bmp",
-                                                "sidebarImage":  "icons/nsis-sidebar.bmp",
-                                                "languages":  [
-                                                                  "Russian",
-                                                                  "English"
-                                                              ],
-                                                "displayLanguageSelector":  false
-                                            }
-                               }
-               },
-    "plugins":  {
-                    "updater":  {
-                                    "pubkey":  "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczOEYzMDVBRDZEMDAzMkMKUldRc0E5RFdXakNQYzhwNndOM3dLa0ZtOVZmdkJ1TEd2Q2RPbTBkWENINHdqWEdMOVNYKytlWFAK",
-                                    "endpoints":  [
-                                                      "https://github.com/vansek12/planet-craft/releases/latest/download/latest.json"
-                                                  ]
-                                }
-                }
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Planet Craft",
+  "version": "0.2.5",
+  "identifier": "com.planetcraft.launcher",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "frontend/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Planet Craft",
+        "width": 1280,
+        "height": 800,
+        "resizable": true,
+        "decorations": false,
+        "backgroundColor": "#16181c",
+        "dragDropEnabled": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "languages": [
+          "Russian",
+          "English"
+        ],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczOEYzMDVBRDZEMDAzMkMKUldRc0E5RFdXakNQYzhwNndOM3dLa0ZtOVZmdkJ1TEd2Q2RPbTBkWENINHdqWEdMOVNYKytlWFAK",
+      "endpoints": [
+        "https://github.com/vansek12/planet-craft/releases/latest/download/latest.json"
+      ]
+    }
+  }
 }

@@ -16,7 +16,7 @@ export const ICON_BACKGROUNDS = [
 const GLYPH_IDS = [
   'grass', 'craft', 'creeper', 'fox', 'enderchest', 'gapple',
   'book', 'lantern', 'pickaxe', 'sword', 'diamond', 'pearl',
-  'anvil', 'cauldron', 'backpack', 'honey', 'spyglass', 'gear',
+  'orb', 'globe', 'scroll', 'cube', 'anvil', 'spyglass',
 ];
 
 export const ICON_GLYPHS = GLYPH_IDS.map(id => ({ id, src: `/icons/3d/${id}.png` }));
