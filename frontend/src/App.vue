@@ -1618,6 +1618,8 @@ async function testJava(path) {
   try { javaInfo.value = (await invoke('check_java', { path: path || '' })) || 'OK'; }
   catch (e) { javaInfo.value = String(e); }
 }
+const RAM_TICKS = Array.from({ length: 16 }, (_, i) => (i + 1) * 1024);
+const ramPct = (mb) => Math.max(0, Math.min(100, ((Math.min(16384, Math.max(1024, Number(mb) || 4096)) - 1024) / (16384 - 1024)) * 100));
 const memLabel = (mb) => `${(mb / 1024).toFixed(1).replace('.0', '')} ${lang.value === 'ru' ? 'ГБ' : 'GB'}`;
 
 /* ------------------------------------------------------------------ */
@@ -1673,6 +1675,10 @@ async function toggleMax() { await appWin?.toggleMaximize(); }
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
 onMounted(() => {
+  window.addEventListener('planetcraft-error', (e) => {
+    if (e?.detail) notify(String(e.detail), 'error');
+  });
+  window.addEventListener('blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
   hydrateFromDisk();
   window.addEventListener('beforeunload', () => persistToDisk(true));
   tagsPromise = loadTags();
@@ -1901,7 +1907,7 @@ watch(currentLogText, async () => {
         <button
           v-for="inst in instances.slice(0, 6)" :key="inst.id" class="nav-inst"
           :class="{ selected: route.name === 'instance' && route.id === inst.id, running: isRunning(inst.id) }"
-          :style="{ background: colorFor(inst.id) }" :title="inst.name"
+          :style="{ background: inst.iconUrl ? 'transparent' : colorFor(inst.id) }" :title="inst.name"
           @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })"
         ><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></button>
       </div>
@@ -2290,11 +2296,27 @@ watch(currentLogText, async () => {
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('memoryLabel') }}</div>
-                  <div class="row gap-3">
-                    <input type="range" min="1024" max="16384" step="512" class="range grow"
-                           :value="routeInstance.memoryMb || settings.memoryMb"
-                           @input="routeInstance.memoryMb = Number($event.target.value)" />
-                    <span class="contrast bold" style="width:4.5rem; text-align:right">{{ memLabel(routeInstance.memoryMb || settings.memoryMb) }}</span>
+                  <div class="row gap-3" style="align-items:flex-start">
+                    <div class="ram-slider-wrap grow">
+                      <div class="ram-track-box">
+                        <div class="ram-track">
+                          <div class="ram-fill" :style="{ width: ramPct(routeInstance.memoryMb || settings.memoryMb) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: ramPct(routeInstance.memoryMb || settings.memoryMb) + '%' }"></div>
+                        </div>
+                        <input type="range" min="1024" max="16384" step="1024" class="ram-native-input"
+                               :value="Math.round((routeInstance.memoryMb || settings.memoryMb) / 1024) * 1024"
+                               @input="routeInstance.memoryMb = Number($event.target.value)" />
+                      </div>
+                      <div class="ram-ticks">
+                        <button v-for="mb in RAM_TICKS" :key="mb" type="button" class="ram-tick"
+                                :class="{ major: [1024,4096,8192,12288,16384].includes(mb), active: Math.round((routeInstance.memoryMb || settings.memoryMb) / 1024) * 1024 === mb }"
+                                @click="routeInstance.memoryMb = mb">
+                          <span class="ram-tick-line"></span>
+                          <span v-if="[1024,4096,8192,12288,16384].includes(mb)" class="ram-tick-lbl">{{ memLabel(mb) }}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <span class="contrast bold" style="width:4.5rem; text-align:right; padding-top:0.35rem">{{ memLabel(routeInstance.memoryMb || settings.memoryMb) }}</span>
                   </div>
                   <div class="secondary xs" style="margin-top:0.5rem">{{ t('memoryDefaultHint', { mem: memLabel(settings.memoryMb) }) }}</div>
                 </div>
@@ -2599,9 +2621,25 @@ watch(currentLogText, async () => {
             </div>
             <div class="card opt-card">
               <div class="panel-title">{{ t('defaultMemory') }}</div>
-              <div class="row gap-3">
-                <input v-model.number="settings.memoryMb" type="range" min="1024" max="16384" step="512" class="range grow" />
-                <span class="contrast bold" style="width:4.5rem; text-align:right">{{ memLabel(settings.memoryMb) }}</span>
+              <div class="row gap-3" style="align-items:flex-start">
+                <div class="ram-slider-wrap grow">
+                  <div class="ram-track-box">
+                    <div class="ram-track">
+                      <div class="ram-fill" :style="{ width: ramPct(settings.memoryMb) + '%' }"></div>
+                      <div class="ram-thumb" :style="{ left: ramPct(settings.memoryMb) + '%' }"></div>
+                    </div>
+                    <input v-model.number="settings.memoryMb" type="range" min="1024" max="16384" step="1024" class="ram-native-input" />
+                  </div>
+                  <div class="ram-ticks">
+                    <button v-for="mb in RAM_TICKS" :key="mb" type="button" class="ram-tick"
+                            :class="{ major: [1024,4096,8192,12288,16384].includes(mb), active: Math.round(settings.memoryMb / 1024) * 1024 === mb }"
+                            @click="settings.memoryMb = mb">
+                      <span class="ram-tick-line"></span>
+                      <span v-if="[1024,4096,8192,12288,16384].includes(mb)" class="ram-tick-lbl">{{ memLabel(mb) }}</span>
+                    </button>
+                  </div>
+                </div>
+                <span class="contrast bold" style="width:4.5rem; text-align:right; padding-top:0.35rem">{{ memLabel(settings.memoryMb) }}</span>
               </div>
             </div>
             <div class="card opt-card">
@@ -3253,7 +3291,7 @@ watch(currentLogText, async () => {
 .nav-divider { width: 2rem; height: 1px; background: var(--surface-5); margin: 0.25rem 0; flex-shrink: 0; }
 .nav-instances { display: flex; flex-direction: column; gap: 0.5rem; align-items: center; padding: 0.25rem 0; }
 .nav-inst {
-  width: 2.5rem; height: 2.5rem; border-radius: var(--radius-md); color: #0b0d10; font-weight: 800; font-size: 1.05rem;
+  width: 2.5rem; height: 2.5rem; padding: 0; border: none; border-radius: var(--radius-md); color: #0b0d10; font-weight: 800; font-size: 1.05rem;
   flex-shrink: 0; transition: transform 0.18s var(--ease-spring), outline-color 0.16s ease;
   position: relative; outline: 2px solid transparent; outline-offset: 2px;
 }
