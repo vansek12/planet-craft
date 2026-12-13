@@ -1,9 +1,16 @@
+# Сборка и зависимости
 /target
+/installer/target
 /frontend/node_modules
 /frontend/dist
+/BUILDS
+
+# Скрипты и служебные файлы
+*.bat
+.last_update
 *.zip
 *.log
+
+# Системные файлы
 .DS_Store
 Thumbs.db
-
-/installer/target
