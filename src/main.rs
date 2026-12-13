@@ -331,9 +331,10 @@ async fn install_mod(
     folder: String,
     use_loader: bool,
     task_key: Option<String>,
+    ignore_version: Option<bool>,
 ) -> Result<catalog::InstallResult, String> {
     let target_dir = safe_join(&state.base_dir, &folder)?;
-    catalog::install_mod(&app, &state.client, &slug, &spec, &target_dir, use_loader, task_key.as_deref())
+    catalog::install_mod(&app, &state.client, &slug, &spec, &target_dir, use_loader, task_key.as_deref(), ignore_version.unwrap_or(false))
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -411,7 +412,7 @@ async fn install_mod_file(
     let mut titles = vec![title];
     for dep in dependencies {
         if let Ok(r) =
-            catalog::install_mod(&app, &state.client, &dep, &spec, &target_dir, use_loader, task_key.as_deref()).await
+            catalog::install_mod(&app, &state.client, &dep, &spec, &target_dir, use_loader, task_key.as_deref(), false).await
         {
             for t in r.titles {
                 if !titles.contains(&t) {
@@ -1131,6 +1132,54 @@ async fn check_java(path: String) -> Result<String, String> {
     Ok(text.lines().next().unwrap_or("").trim().to_string())
 }
 
+#[tauri::command]
+fn get_launch_on_boot() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        return Ok(out.status.success());
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(false)
+}
+
+#[tauri::command]
+fn set_launch_on_boot(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let val = format!("\"{}\"", exe.display());
+            let out = std::process::Command::new("reg")
+                .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft", "/t", "REG_SZ", "/d", &val, "/f"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).to_string());
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft", "/f"])
+                .output();
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Err("Поддерживается только на Windows".into())
+    }
+}
+
+#[tauri::command]
+fn set_window_icon(window: tauri::Window, rgba: Vec<u8>, width: u32, height: u32) -> Result<(), String> {
+    let icon = tauri::image::Image::new_owned(rgba, width, height);
+    window.set_icon(icon).map_err(|e| e.to_string())
+}
+
 fn main() -> anyhow::Result<()> {
     let base_dirs = BaseDirs::new().context("Не удалось определить папку AppData")?;
     let base_dir = base_dirs.data_dir().join(".minecraft");
@@ -1183,7 +1232,10 @@ fn main() -> anyhow::Result<()> {
             check_app_update,
             install_app_update,
             save_dropped_file,
-            check_java
+            check_java,
+            set_window_icon,
+            get_launch_on_boot,
+            set_launch_on_boot
         ])
         .run(tauri::generate_context!())
         .context("Ошибка запуска Tauri")?;

@@ -29,6 +29,7 @@ app.mount('#app')
   document.body.appendChild(tip)
   let timer = null
   let warmTimer = null
+  let hideTimer = null
   let cur = null
   let isShowing = false
   let warm = false
@@ -57,19 +58,24 @@ app.mount('#app')
   const hideSoft = () => {
     clearTimeout(timer)
     clearTimeout(warmTimer)
+    clearTimeout(hideTimer)
+    clearTimeout(hideTimer)
     cur = null
-    isShowing = false
-    tip.style.transition = ''
-    tip.classList.remove('show')
-    warmTimer = setTimeout(() => {
-      warm = false
-      tip.classList.remove('glide')
-    }, 280)
+    hideTimer = setTimeout(() => {
+      isShowing = false
+      tip.style.transition = ''
+      tip.classList.remove('show')
+      warmTimer = setTimeout(() => {
+        warm = false
+        tip.classList.remove('glide')
+      }, 280)
+    }, 300)
   }
 
   const hideImmediate = () => {
     clearTimeout(timer)
     clearTimeout(warmTimer)
+    clearTimeout(hideTimer)
     cur = null
     isShowing = false
     warm = false

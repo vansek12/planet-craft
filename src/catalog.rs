@@ -281,6 +281,7 @@ pub async fn install_mod(
     target_dir: &Path,
     use_loader_filter: bool,
     task_key: Option<&str>,
+    ignore_version: bool,
 ) -> Result<InstallResult> {
     let (game_version, loader) = parse_version_spec(version_spec)?;
 
@@ -298,7 +299,10 @@ pub async fn install_mod(
         let is_root = installed.is_empty();
 
         let url = format!("{API}/project/{current}/version");
-        let mut params = vec![("game_versions", format!("[\"{game_version}\"]"))];
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if !ignore_version {
+            params.push(("game_versions", format!("[\"{game_version}\"]")));
+        }
         if use_loader_filter {
             if let Some(f) = loader_filter(loader) {
                 params.push(("loaders", f));
