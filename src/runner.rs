@@ -25,6 +25,8 @@ pub struct LaunchOptions {
     #[serde(default)]
     pub jvm_args: String,
     #[serde(default)]
+    pub env_vars: String,
+    #[serde(default)]
     pub win_width: Option<u32>,
     #[serde(default)]
     pub win_height: Option<u32>,
@@ -146,6 +148,15 @@ pub async fn launch_game(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for pair in opts.env_vars.split(|c: char| c == '\n' || c == ';') {
+        let p = pair.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            let key = k.trim();
+            if !key.is_empty() {
+                cmd.env(key, v.trim());
+            }
+        }
+    }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 

@@ -1,5 +1,6 @@
-// Лёгкий сервер друзей для mc-launcher: присутствие (онлайн/во что играет), заявки, пересылка кодов сборок.
-// Запуск: npm install && npm start   (порт: переменная PORT, по умолчанию 8787)
+// Сервер друзей для Planet Craft (Render / VPS): онлайн-статус, мини-профили, заявки и обмен/синхронизация сборок (без чата).
+// Запуск: npm install && npm start   (порт: process.env.PORT, по умолчанию 8787)
+const http = require('http');
 const { WebSocketServer } = require('ws');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -9,7 +10,7 @@ const PORT = Number(process.env.PORT) || 8787;
 const FILE = path.join(__dirname, 'data.json');
 const NAME_RE = /^[\w\-]{2,24}$/;
 
-let db = { users: {}, friends: {}, pending: {}, inbox: {} };
+let db = { users: {}, friends: {}, pending: {}, inbox: {}, syncs: {} };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* первый запуск */ }
 let saveTimer = null;
 const save = () => {
@@ -27,13 +28,22 @@ const areFriends = (a, b) => list(db.friends, a).includes(b);
 function stateFor(k) {
   return {
     t: 'state',
-    friends: list(db.friends, k).map((f) => ({
-      name: db.users[f]?.name || f,
-      online: online.has(f),
-      playing: online.get(f)?.playing || null,
-    })),
+    friends: list(db.friends, k).map((f) => {
+      const u = db.users[f] || {};
+      const on = online.get(f);
+      return {
+        name: u.name || f,
+        online: Boolean(on),
+        playing: on?.playing || null,
+        avatar: u.avatar || '',
+        accountType: u.accountType || 'offline',
+        bio: u.bio || '',
+        lastSeen: u.lastSeen || null,
+      };
+    }),
     requests: list(db.pending, k).map((r) => db.users[r]?.name || r),
     inbox: list(db.inbox, k),
+    syncs: list(db.syncs ||= {}, k),
   };
 }
 function push(k) {
@@ -42,7 +52,12 @@ function push(k) {
 }
 const pushFriendsOf = (k) => list(db.friends, k).forEach(push);
 
-const wss = new WebSocketServer({ port: PORT, maxPayload: 64 * 1024 });
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Planet Craft Friends Server OK');
+});
+
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 wss.on('connection', (ws) => {
   let me = null;
@@ -65,7 +80,18 @@ wss.on('connection', (ws) => {
       const k = key(m.name);
       const u = db.users[k];
       if (u && u.h !== sha(m.token)) return err('Этот ник уже занят другим устройством');
-      if (!u) { db.users[k] = { name: m.name, h: sha(m.token) }; save(); }
+      const avatar = typeof m.avatar === 'string' && /^https?:\/\//i.test(m.avatar) ? m.avatar.slice(0, 256) : (u?.avatar || '');
+      const accountType = m.accountType === 'elyby' ? 'elyby' : 'offline';
+      const bio = typeof m.bio === 'string' ? m.bio.slice(0, 80) : (u?.bio || '');
+      db.users[k] = {
+        name: m.name,
+        h: u ? u.h : sha(m.token),
+        avatar,
+        accountType,
+        bio,
+        lastSeen: now,
+      };
+      save();
       const prev = online.get(k);
       if (prev && prev.ws !== ws) prev.ws.close();
       me = k;
@@ -79,12 +105,21 @@ wss.on('connection', (ws) => {
 
     if (m.t === 'presence') {
       self.playing = typeof m.playing === 'string' ? m.playing.slice(0, 64) : null;
+      if (db.users[me]) { db.users[me].lastSeen = now; save(); }
       pushFriendsOf(me);
+    } else if (m.t === 'profile') {
+      if (db.users[me]) {
+        if (typeof m.bio === 'string') db.users[me].bio = m.bio.slice(0, 80);
+        if (typeof m.avatar === 'string' && (!m.avatar || /^https?:\/\//i.test(m.avatar))) db.users[me].avatar = m.avatar.slice(0, 256);
+        if (m.accountType === 'elyby' || m.accountType === 'offline') db.users[me].accountType = m.accountType;
+        save();
+        pushFriendsOf(me);
+      }
     } else if (m.t === 'add') {
       const to = typeof m.to === 'string' ? key(m.to) : '';
       if (!db.users[to] || to === me) return err('Игрок не найден (он должен хотя бы раз зайти в лаунчер)');
       if (areFriends(me, to)) return err('Вы уже друзья');
-      if (list(db.pending, me).includes(to)) { // встречная заявка — сразу дружим
+      if (list(db.pending, me).includes(to)) {
         db.pending[me] = db.pending[me].filter((x) => x !== to);
         list(db.friends, me).push(to); list(db.friends, to).push(me);
       } else if (!list(db.pending, to).includes(me)) {
@@ -107,17 +142,44 @@ wss.on('connection', (ws) => {
       if (!areFriends(me, to)) return err('Отправлять можно только друзьям');
       if (typeof m.code !== 'string' || m.code.length > 40000) return err('Код слишком большой');
       const box = list(db.inbox, to);
-      box.push({ id: crypto.randomUUID(), from: self.name, code: m.code, at: Date.now() });
+      box.push({
+        id: crypto.randomUUID(),
+        from: self.name,
+        code: m.code,
+        instName: typeof m.instName === 'string' ? m.instName.slice(0, 48) : '',
+        mcVersion: typeof m.mcVersion === 'string' ? m.mcVersion.slice(0, 24) : '',
+        loader: typeof m.loader === 'string' ? m.loader.slice(0, 16) : '',
+        modsCount: Number.isFinite(m.modsCount) ? m.modsCount : 0,
+        at: now,
+      });
       if (box.length > 20) box.shift();
       save(); push(to);
     } else if (m.t === 'inbox_clear') {
       db.inbox[me] = list(db.inbox, me).filter((i) => i.id !== m.id);
       save(); push(me);
+    } else if (m.t === 'sync_pack') {
+      const to = typeof m.to === 'string' ? key(m.to) : '';
+      if (!areFriends(me, to)) return;
+      if (typeof m.sid !== 'string' || typeof m.code !== 'string' || m.code.length > 40000) return;
+      const box = list(db.syncs ||= {}, to);
+      const idx = box.findIndex((x) => x.sid === m.sid && key(x.from) === me);
+      const entry = { id: crypto.randomUUID(), from: self.name, sid: m.sid, code: m.code, at: now };
+      if (idx >= 0) box[idx] = entry; else box.push(entry);
+      if (box.length > 20) box.shift();
+      save(); push(to);
+    } else if (m.t === 'sync_clear') {
+      db.syncs ||= {};
+      db.syncs[me] = list(db.syncs, me).filter((i) => i.id !== m.id);
+      save();
     }
   });
 
   ws.on('close', () => {
-    if (me && online.get(me)?.ws === ws) { online.delete(me); pushFriendsOf(me); }
+    if (me && online.get(me)?.ws === ws) {
+      online.delete(me);
+      if (db.users[me]) { db.users[me].lastSeen = Date.now(); save(); }
+      pushFriendsOf(me);
+    }
   });
 });
 
@@ -128,4 +190,6 @@ setInterval(() => {
   });
 }, 30000);
 
-console.log(`Сервер друзей запущен на порту ${PORT}`);
+server.listen(PORT, () => {
+  console.log(`Сервер друзей запущен на порту ${PORT}`);
+});

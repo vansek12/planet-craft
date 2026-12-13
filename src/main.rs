@@ -200,7 +200,7 @@ async fn launch_instance(
     let base_dir = state.base_dir.clone();
     let game_dir = base_dir.join("instances").join(&id);
 
-    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
     {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         if running.contains_key(&id) {
@@ -227,46 +227,59 @@ async fn launch_instance(
         })
     };
 
-    let result: anyhow::Result<()> = async {
-        tokio::fs::create_dir_all(&game_dir).await?;
-        if let Err(e) = setup_shared_game_data(&base_dir, &game_dir, shared_data.unwrap_or(true)) {
-            log_fn(format!("Предупреждение (общие миры/настройки): {e:#}"));
+    let prep_result: anyhow::Result<Option<(versions::PreparedVersion, PathBuf, runner::AuthPayload)>> = tokio::select! {
+        _ = &mut kill_rx => {
+            log_fn("Запуск отменён пользователем.".to_string());
+            Ok(None)
         }
-        log_fn(format!("Подготовка сборки ({spec})..."));
-        let prepared =
-            versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn)
-                .await?;
-
-        let java_exe: PathBuf = if !java_path.trim().is_empty() {
-            PathBuf::from(java_path.trim())
-        } else {
-            match java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn)
-                .await
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    log_fn(format!("Не удалось получить Java от Mojang ({e:#}), пробую системную..."));
-                    PathBuf::from("java")
-                }
+        res = async {
+            tokio::fs::create_dir_all(&game_dir).await?;
+            if let Err(e) = setup_shared_game_data(&base_dir, &game_dir, shared_data.unwrap_or(true)) {
+                log_fn(format!("Предупреждение (общие миры/настройки): {e:#}"));
             }
-        };
+            log_fn(format!("Подготовка сборки ({spec})..."));
+            let prepared =
+                versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn)
+                    .await?;
 
-        let _ = app.emit(
-            "mc-progress",
-            ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
-        );
-        let _ = app.emit("mc-status", format!("Запущено: {spec}"));
-        let opts = launch_opts.unwrap_or_default();
-        let mut auth_cfg = auth.unwrap_or_default();
-        if auth_cfg.kind == "elyby" && !auth_cfg.access_token.is_empty() {
-            log_fn("Проверка authlib-injector для Ely.by...".to_string());
-            let al_path = ensure_authlib_injector(&client, &base_dir).await?;
-            auth_cfg.authlib_path = al_path.to_string_lossy().into_owned();
+            let java_exe: PathBuf = if !java_path.trim().is_empty() {
+                PathBuf::from(java_path.trim())
+            } else {
+                match java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn)
+                    .await
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        log_fn(format!("Не удалось получить Java от Mojang ({e:#}), пробую системную..."));
+                        PathBuf::from("java")
+                    }
+                }
+            };
+
+            let mut auth_cfg = auth.unwrap_or_default();
+            if auth_cfg.kind == "elyby" && !auth_cfg.access_token.is_empty() {
+                log_fn("Проверка authlib-injector для Ely.by...".to_string());
+                let al_path = ensure_authlib_injector(&client, &base_dir).await?;
+                auth_cfg.authlib_path = al_path.to_string_lossy().into_owned();
+            }
+            Ok(Some((prepared, java_exe, auth_cfg)))
+        } => res,
+    };
+
+    let result: anyhow::Result<()> = match prep_result {
+        Ok(Some((prepared, java_exe, auth_cfg))) => {
+            let _ = app.emit(
+                "mc-progress",
+                ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
+            );
+            let _ = app.emit("mc-status", format!("Запущено: {spec}"));
+            let opts = launch_opts.unwrap_or_default();
+            runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
+                .await
         }
-        runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
-            .await
-    }
-    .await;
+        Ok(None) => Ok(()),
+        Err(e) => Err(e),
+    };
 
     if let Ok(mut running) = state.running.lock() {
         running.remove(&id);
@@ -1029,6 +1042,31 @@ async fn check_missing_deps(
         .map_err(|e| format!("{e:#}"))
 }
 
+#[derive(Serialize)]
+struct StorageStats {
+    base_dir: String,
+    instances_bytes: u64,
+    cache_bytes: u64,
+}
+
+#[tauri::command]
+async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, String> {
+    let base = state.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let inst_dir = base.join("instances");
+        let cache_dir = base.join("cache");
+        let instances_bytes = if inst_dir.is_dir() { dir_size_bytes(&inst_dir) } else { 0 };
+        let cache_bytes = if cache_dir.is_dir() { dir_size_bytes(&cache_dir) } else { 0 };
+        StorageStats {
+            base_dir: base.to_string_lossy().to_string(),
+            instances_bytes,
+            cache_bytes,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
     let cache_dir = state.base_dir.join("cache");
@@ -1140,6 +1178,7 @@ fn main() -> anyhow::Result<()> {
             backup_world,
             list_screenshots,
             check_missing_deps,
+            get_storage_stats,
             clear_cache,
             check_app_update,
             install_app_update,

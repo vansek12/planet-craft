@@ -1,14 +1,15 @@
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import {
   Play, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
-  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette,
+  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Lock, Gauge, PanelRight, AlertTriangle,
 } from 'lucide-vue-next';
 import { marked } from 'marked';
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
 import { ICON_BACKGROUNDS, ICON_GLYPHS, renderIconDataUrl, randomIconPreset } from './iconEditor.js';
+import { createLiquidGlassController } from './liquidGlass.js';
 
 /* ------------------------------------------------------------------ */
 /* Tauri bridge                                                        */
@@ -33,22 +34,70 @@ const save = (key, value) => {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
 };
 
+const DEFAULT_FRIENDS_SERVER = 'wss://planet-craft.onrender.com';
 const ACCENT_PRESETS = ['#1bd96a', '#4f9cff', '#c78aff', '#ffa347', '#ff496e', '#22d3ee'];
+const _loadedSettings = load('mcl.settings', {});
 const settings = ref({
   username: 'Steve', memoryMb: 4096, javaPath: '', lang: 'ru', sharedData: true,
   accountType: 'offline', elyby: null, minimizeOnLaunch: true,
-  accentColor: '#1bd96a', compactMode: false, friendsServer: '', friendsToken: '',
-  ...load('mcl.settings', {}),
+  accentColor: '#1bd96a', theme: 'dark', compactMode: false,
+  focusOnExit: true, hideSidebar: false, skipMinorConfirm: false,
+  defaultJvmArgs: '', defaultEnvVars: '', offlineAvatar: '',
+  friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
+  ..._loadedSettings,
+  friendsServer: (_loadedSettings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
 });
+function resolvedThemeName(themeName) {
+  const t = themeName || 'dark';
+  if (t === 'system') return window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
+  return t;
+}
 function applyAccent(hex) {
-  const c = /^#[0-9a-fA-F]{6}$/.test(hex || '') ? hex : '#1bd96a';
+  let c = /^#[0-9a-fA-F]{6}$/.test(hex || '') ? hex : '#1bd96a';
+  if (resolvedThemeName(settings.value.theme) === 'light' && c.toLowerCase() === '#1bd96a') c = '#00af5c';
   const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
   const root = document.documentElement.style;
   root.setProperty('--color-brand', c);
-  root.setProperty('--color-brand-highlight', `rgba(${r}, ${g}, ${b}, 0.25)`);
-  root.setProperty('--color-brand-shadow', `rgba(${r}, ${g}, ${b}, 0.7)`);
+  root.setProperty('--color-brand-highlight', `rgba(${r}, ${g}, ${b}, 0.2)`);
+  root.setProperty('--color-brand-shadow', `rgba(${r}, ${g}, ${b}, 0.6)`);
+}
+const lgCanvasRef = ref(null);
+const lgCtrl = createLiquidGlassController();
+function syncLiquidGlass() {
+  if (resolvedThemeName(settings.value.theme) === 'liquid-glass') {
+    nextTick(() => { if (lgCanvasRef.value) lgCtrl.start(lgCanvasRef.value); });
+  } else {
+    lgCtrl.stop();
+  }
+}
+function applyTheme(themeName) {
+  document.documentElement.dataset.theme = resolvedThemeName(themeName);
+  applyAccent(settings.value.accentColor);
+  syncLiquidGlass();
 }
 watch(() => settings.value.accentColor, applyAccent, { immediate: true });
+watch(() => settings.value.theme, applyTheme, { immediate: true });
+const showSettingsModal = ref(false);
+const settingsTab = ref('appearance');
+const appVersion = ref('0.2.5');
+const langSearch = ref('');
+const storageStats = ref({ base_dir: '', instances_bytes: 0, cache_bytes: 0, loading: false });
+async function loadStorageStats() {
+  if (!tauri) return;
+  storageStats.value.loading = true;
+  try {
+    const res = await invoke('get_storage_stats');
+    storageStats.value = { ...res, loading: false };
+  } catch {
+    storageStats.value.loading = false;
+  }
+}
+function openSettings(tab = 'appearance') {
+  settingsTab.value = tab || 'appearance';
+  showSettingsModal.value = true;
+  if (tab === 'resources') loadStorageStats();
+}
+watch(settingsTab, (v) => { if (v === 'resources') loadStorageStats(); });
 const activeUsername = computed(() =>
   settings.value.accountType === 'elyby' && settings.value.elyby?.username
     ? settings.value.elyby.username
@@ -56,6 +105,19 @@ const activeUsername = computed(() =>
 const showAccountModal = ref(false);
 const elyForm = ref({ login: '', password: '', totp: '', loading: false, error: '' });
 const skinBust = ref(0);
+const OFFLINE_AVATARS = ['', 'Alex', 'MHF_Creeper', 'MHF_Enderman', 'MHF_Villager', 'MHF_Slime', 'MHF_Blaze', 'Notch'];
+const offlineAvatarUrl = computed(() => {
+  const name = settings.value.offlineAvatar || activeUsername.value;
+  return `https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`;
+});
+function refreshProfileAvatar() {
+  if (settings.value.accountType === 'elyby') {
+    skinBust.value++;
+  } else {
+    const idx = OFFLINE_AVATARS.indexOf(settings.value.offlineAvatar || '');
+    settings.value.offlineAvatar = OFFLINE_AVATARS[(idx + 1) % OFFLINE_AVATARS.length];
+  }
+}
 const elySkinUrl = computed(() => {
   if (settings.value.accountType !== 'elyby' || !settings.value.elyby?.username) return '';
   return `https://skinsystem.ely.by/skins/${encodeURIComponent(settings.value.elyby.username)}.png?t=${skinBust.value}`;
@@ -112,17 +174,21 @@ if (!instances.value.length && !load('mcl.seeded', false)) {
   });
   save('mcl.seeded', true);
 }
+const pinnedServers = ref(load('mcl.servers', []));
+const activeServerModal = ref(null);
 let diskReady = false;
 let saveDiskTimer = null;
 function persistToDisk(immediate = false) {
   save('mcl.settings', settings.value);
   save('mcl.instances', instances.value);
   save('mcl.selected', selectedId.value);
+  save('mcl.servers', pinnedServers.value);
   if (!diskReady || !tauri) return;
   const payload = JSON.stringify({
     settings: settings.value,
     instances: instances.value,
     selectedId: selectedId.value,
+    servers: pinnedServers.value,
   });
   if (immediate) {
     invoke('save_launcher_data', { json: payload }).catch(() => {});
@@ -140,13 +206,16 @@ async function hydrateFromDisk() {
     if (raw && raw.trim()) {
       const data = JSON.parse(raw);
       if (data.settings && typeof data.settings === 'object') {
-        settings.value = { username: 'Steve', memoryMb: 4096, javaPath: '', lang: 'ru', sharedData: true, accentColor: '#1bd96a', compactMode: false, ...data.settings };
+        settings.value = { username: 'Steve', memoryMb: 4096, javaPath: '', lang: 'ru', sharedData: true, accentColor: '#1bd96a', compactMode: false, ...data.settings, friendsServer: (data.settings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER };
       }
       if (Array.isArray(data.instances)) {
         instances.value = data.instances;
       }
       if (data.selectedId !== undefined) {
         selectedId.value = data.selectedId;
+      }
+      if (Array.isArray(data.servers)) {
+        pinnedServers.value = data.servers;
       }
     }
   } catch { /* ignore */ }
@@ -158,6 +227,7 @@ async function hydrateFromDisk() {
 }
 watch(settings, () => persistToDisk(), { deep: true });
 watch(instances, () => persistToDisk(), { deep: true });
+watch(pinnedServers, () => persistToDisk(), { deep: true });
 
 /* ------------------------------------------------------------------ */
 /* Navigation (history stack)                                          */
@@ -168,6 +238,7 @@ const histIdx = ref(0);
 const viewportRef = ref(null);
 
 function go(name, params = {}) {
+  if (name === 'settings') { openSettings(params.tab || 'appearance'); return; }
   const r = { name, ...params };
   hist.value = hist.value.slice(0, histIdx.value + 1);
   hist.value.push(r);
@@ -201,45 +272,120 @@ const runningIds = ref([]);
 const logsByInstance = ref({});
 const currentLogText = computed(() => (routeInstance.value ? logsByInstance.value[routeInstance.value.id] || '' : ''));
 const crashDismissed = ref({});
-const crashHint = computed(() => {
+function findCulpritInMods(modToken) {
+  if (!modToken) return null;
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const needle = norm(modToken);
+  if (!needle || needle === 'minecraft' || needle === 'fabricloader' || needle === 'fabricapi' || needle === 'java') return null;
+  const mods = contentItems.value.filter(c => c.enabled && (c.folder === 'mods' || !c.folder));
+  return mods.find(m => {
+    const fn = norm(m.file_name);
+    const sl = norm(m.slug);
+    const ti = norm(m.title);
+    return (sl && (sl === needle || sl.includes(needle) || needle.includes(sl)))
+      || (ti && (ti === needle || ti.includes(needle)))
+      || (fn && fn.includes(needle));
+  }) || null;
+}
+
+const crashInfo = computed(() => {
   const inst = routeInstance.value;
-  if (!inst || crashDismissed.value[inst.id]) return '';
+  if (!inst || crashDismissed.value[inst.id]) return null;
   const txt = currentLogText.value;
-  if (!txt) return '';
+  if (!txt) return null;
   const isRu = lang.value === 'ru';
+
+  let culpritToken = '';
+  const patterns = [
+    /Could not execute entrypoint stage '[^']+' due to errors, provided by '([^']+)'/i,
+    /Mixin apply for mod ([a-zA-Z0-9_.-]+) failed/i,
+    /from mod ([a-zA-Z0-9_.-]+)/i,
+    /Caught exception from ([^\s(:]+)/i,
+    /Mod '([^']+)' \([^)]+\)/i,
+  ];
+  for (const re of patterns) {
+    const m = txt.match(re);
+    if (m && m[1]) { culpritToken = m[1]; break; }
+  }
+  const culprit = findCulpritInMods(culpritToken);
+  const culpritLabel = culprit ? (culprit.title || culprit.file_name) : culpritToken;
+
   if (/OutOfMemoryError|Java heap space/i.test(txt)) {
-    return isRu
-      ? 'Нехватка оперативной памяти (ОЗУ). Увеличь объём памяти в Настройках сборки.'
-      : 'Out of memory (Java heap space). Increase allocated RAM in Instance Options.';
+    return {
+      text: isRu
+        ? 'Нехватка оперативной памяти (ОЗУ). Увеличь объём памяти в Настройках сборки.'
+        : 'Out of memory (Java heap space). Increase allocated RAM in Instance Options.',
+      culprit: null,
+    };
   }
   if (/UnsupportedClassVersionError|class file version|requires Java/i.test(txt)) {
-    return isRu
-      ? 'Несовместимая версия Java. Оставь путь к Java пустым (автовыбор Mojang) или выбери Java 17 / 21.'
-      : 'Incompatible Java version. Leave Java path empty (Mojang auto) or select Java 17 / 21.';
+    return {
+      text: isRu
+        ? 'Несовместимая версия Java. Оставь путь к Java пустым (автовыбор Mojang) или выбери Java 17 / 21.'
+        : 'Incompatible Java version. Leave Java path empty (Mojang auto) or select Java 17 / 21.',
+      culprit: null,
+    };
+  }
+  if (/NoClassDefFoundError|ClassNotFoundException/i.test(txt)) {
+    const cls = txt.match(/(?:NoClassDefFoundError|ClassNotFoundException):\s*([^\s\r\n]+)/i)?.[1] || '';
+    const isNightConfig = /nightconfig/i.test(cls);
+    let text;
+    if (isNightConfig) {
+      text = isRu
+        ? `Моду${culpritLabel ? ` «${culpritLabel}»` : ''} не хватает библиотеки конфигурации (нужен Forge Config API Port), либо он несовместим с этой версией.`
+        : `Mod${culpritLabel ? ` "${culpritLabel}"` : ''} is missing a config library (needs Forge Config API Port) or is incompatible.`;
+    } else {
+      text = isRu
+        ? `Не найден нужный Java-класс (${cls || 'библиотека'})${culpritLabel ? ` при загрузке «${culpritLabel}»` : ''}. Проверь зависимости или отключи проблемный мод.`
+        : `Missing required Java class (${cls || 'library'})${culpritLabel ? ` while loading "${culpritLabel}"` : ''}. Check dependencies or disable the mod.`;
+    }
+    return { text, culprit };
   }
   if (/ModResolutionException|Incompatible mod set|Missing or unsupported mandatory dependencies|requires any version of/i.test(txt)) {
-    return isRu
-      ? 'Конфликт модов или не хватает обязательной библиотеки. Проверь вкладку «Контент».'
-      : 'Mod conflict or missing dependency. Check the Content tab for missing libraries.';
+    return {
+      text: isRu
+        ? `Конфликт модов или не хватает обязательной библиотеки${culpritLabel ? ` (${culpritLabel})` : ''}. Проверь вкладку «Контент».`
+        : `Mod conflict or missing dependency${culpritLabel ? ` (${culpritLabel})` : ''}. Check the Content tab.`,
+      culprit,
+    };
   }
   if (/MixinApplyError|MixinTransformerError/i.test(txt)) {
-    return isRu
-      ? 'Ошибка Mixin — один из модов несовместим с текущей версией игры или другим модом.'
-      : 'Mixin error — one of the mods is incompatible with this Minecraft version or another mod.';
+    return {
+      text: isRu
+        ? `Ошибка Mixin${culpritLabel ? ` в моде «${culpritLabel}»` : ''} — мод несовместим с текущей версией игры или другим модом.`
+        : `Mixin error${culpritLabel ? ` in "${culpritLabel}"` : ''} — incompatible with this Minecraft version or another mod.`,
+      culprit,
+    };
   }
   if (/GLFW error|Pixel format not accelerated|EXCEPTION_ACCESS_VIOLATION/i.test(txt)) {
-    return isRu
-      ? 'Сбой видеодрайвера / OpenGL. Попробуй обновить драйверы или отключить шейдеры.'
-      : 'Graphics driver / OpenGL crash. Try updating GPU drivers or disabling shaders.';
+    return {
+      text: isRu
+        ? 'Сбой видеодрайвера / OpenGL. Попробуй обновить драйверы или отключить шейдеры.'
+        : 'Graphics driver / OpenGL crash. Try updating GPU drivers or disabling shaders.',
+      culprit: null,
+    };
   }
   const exitMatch = txt.match(/Игра завершилась со статусом: exit code: (-?\d+)/);
   if (exitMatch && exitMatch[1] !== '0') {
-    return isRu
-      ? `Игра завершилась с кодом ошибки ${exitMatch[1]}. Проверь последние строки лога выше.`
-      : `Game exited with error code ${exitMatch[1]}. Check the last lines of the log above.`;
+    return {
+      text: isRu
+        ? `Игра завершилась с кодом ошибки ${exitMatch[1]}.${culpritLabel ? ` Возможная причина: «${culpritLabel}».` : ' Проверь последние строки лога выше.'}`
+        : `Game exited with error code ${exitMatch[1]}.${culpritLabel ? ` Possible culprit: "${culpritLabel}".` : ' Check the last lines of the log above.'}`,
+      culprit,
+    };
   }
-  return '';
+  return null;
 });
+const crashHint = computed(() => crashInfo.value?.text || '');
+async function disableCulpritMod(item) {
+  const inst = routeInstance.value;
+  if (!inst || !item?.file_name) return;
+  try {
+    await invoke('toggle_content', { folder: `instances/${inst.id}/${item.folder || 'mods'}`, fileName: item.file_name });
+    await refreshContent();
+    notify(t('culpritDisabled', { name: item.title || item.file_name }), 'success');
+  } catch (e) { notify(e, 'error'); }
+}
 function appendInstanceLog(id, line) {
   if (!id) return;
   const prev = logsByInstance.value[id] || '';
@@ -272,10 +418,30 @@ function saveCurrentLog() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function notify(text, type = 'info') {
+const toastTimers = new Map();
+function notify(text, type = 'info', replaceKey = null) {
+  const str = String(text);
+  const ttl = type === 'error' ? 9000 : 4500;
+  if (replaceKey) {
+    const existing = toasts.value.find(x => x.key === replaceKey);
+    if (existing) {
+      existing.text = str;
+      existing.type = type;
+      clearTimeout(toastTimers.get(existing.id));
+      toastTimers.set(existing.id, setTimeout(() => {
+        toasts.value = toasts.value.filter(x => x.id !== existing.id);
+        toastTimers.delete(existing.id);
+      }, ttl));
+      return;
+    }
+  }
   const id = Math.random();
-  toasts.value.push({ id, text: String(text), type });
-  setTimeout(() => { toasts.value = toasts.value.filter(x => x.id !== id); }, type === 'error' ? 9000 : 4500);
+  const next = [...toasts.value, { id, key: replaceKey, text: str, type }];
+  toasts.value = next.length > 4 ? next.slice(-4) : next;
+  toastTimers.set(id, setTimeout(() => {
+    toasts.value = toasts.value.filter(x => x.id !== id);
+    toastTimers.delete(id);
+  }, ttl));
 }
 async function withBusy(fn) {
   busyCount.value++;
@@ -329,10 +495,10 @@ function updateTaskSpeed(tk, newBytes) {
     tk._lastBytes = newBytes;
   }
 }
-function startTask(title, subtitle, iconUrl = '', key = '') {
+function startTask(title, subtitle, iconUrl = '', key = '', cancellable = false, onCancel = null) {
   const id = newId();
   tasks.value.unshift({
-    id, key, title, subtitle, iconUrl,
+    id, key, title, subtitle, iconUrl, cancellable, onCancel,
     done: 0, total: 0, bytesDone: 0, bytesTotal: 0, speedBps: 0,
     _lastTs: 0, _lastBytes: 0, status: 'active', error: '',
   });
@@ -470,8 +636,60 @@ const shareInput = ref('');
 const shareBusy = ref(false);
 const SHARE_LOADERS = ['vanilla', 'fabric', 'forge', 'forgeoptifine', 'neoforge', 'quilt', 'optifine'];
 function buildShareCode(inst) {
-  const data = { v: 1, n: inst.name, g: inst.version, l: inst.loader, m: Object.keys(inst.installedFiles || {}) };
+  if (!inst.syncId) inst.syncId = newId();
+  const data = { v: 1, sid: inst.syncId, n: inst.name, g: inst.version, l: inst.loader, m: Object.keys(inst.installedFiles || {}) };
   return { code: 'MCL1:' + btoa(unescape(encodeURIComponent(JSON.stringify(data)))), count: data.m.length };
+}
+let syncPushTimer = null;
+function pushBuildSync(inst) {
+  if (!inst?.syncId || !inst.syncedTo?.length || friendsStatus.value !== 'online') return;
+  clearTimeout(syncPushTimer);
+  syncPushTimer = setTimeout(() => {
+    const { code } = buildShareCode(inst);
+    for (const fName of inst.syncedTo) {
+      friendsSend({ t: 'sync_pack', to: fName, sid: inst.syncId, code });
+    }
+  }, 600);
+}
+async function syncExistingInstance(inst, data, fromName = '') {
+  if (!inst || !Array.isArray(data?.m)) return;
+  const curSlugs = Object.keys(inst.installedFiles || {});
+  const targetSet = new Set(data.m);
+  const toAdd = data.m.filter(s => !inst.installedFiles?.[s]);
+  const toRemove = curSlugs.filter(s => !targetSet.has(s));
+
+  let added = 0;
+  for (const slug of toAdd) {
+    await installProject(slug, 'mod', slug, '', inst, { silent: true, skipSync: true });
+    if (inst.installedFiles?.[slug]) added++;
+  }
+  for (const slug of toRemove) {
+    const file = inst.installedFiles?.[slug];
+    if (!file) continue;
+    const folder = `instances/${inst.id}/mods`;
+    try { await invoke('remove_content', { folder, fileName: file }); } catch {
+      try { await invoke('remove_content', { folder, fileName: file + '.disabled' }); } catch {}
+    }
+    const copy = { ...(inst.installedFiles || {}) };
+    delete copy[slug];
+    inst.installedFiles = copy;
+  }
+  try {
+    const res = await invoke('check_content_updates', { instanceId: inst.id, spec: specOf(inst) });
+    const list = Array.isArray(res) ? res : (res?.updates || []);
+    for (const u of list) {
+      if (targetSet.has(u.slug)) await applyUpdate(u, inst, true, true);
+    }
+  } catch { /* ignore */ }
+
+  if (route.value.name === 'instance' && route.value.id === inst.id) refreshContent();
+  if (fromName) {
+    notify(added > 0
+      ? t('syncUpdatedToast', { name: inst.name, from: fromName, added })
+      : t('syncRemovedToast', { name: inst.name, from: fromName }), 'success');
+  } else {
+    notify(t('shareDone', { failed: Math.max(0, toAdd.length - added) }), 'success', 'share-import');
+  }
 }
 async function copyShareCode(inst) {
   const { code, count } = buildShareCode(inst);
@@ -482,7 +700,7 @@ async function copyShareCode(inst) {
     notify(String(e), 'error');
   }
 }
-async function importShareCode(codeArg) {
+async function importShareCode(codeArg, fromOwner = '') {
   let data;
   try {
     const raw = (typeof codeArg === 'string' ? codeArg : shareInput.value).trim().replace(/^MCL1:/, '');
@@ -494,11 +712,22 @@ async function importShareCode(codeArg) {
       || !SHARE_LOADERS.includes(data.l) || !Array.isArray(data.m) || data.m.length > 300 || !data.m.every(slugOk)) {
     notify(t('shareBadCode'), 'error'); return;
   }
+  if (data.sid) {
+    const existing = instances.value.find(x => x.syncFrom?.sid === data.sid || x.syncId === data.sid);
+    if (existing) {
+      showCreate.value = false;
+      shareInput.value = '';
+      await syncExistingInstance(existing, data, fromOwner);
+      return;
+    }
+  }
   shareBusy.value = true;
+  let cancelled = false;
   const id = newId();
   const inst = {
     id, name: data.n.slice(0, 48) || t('myInstanceDefault'), version: data.g, loader: data.l, iconUrl: '',
     created: Date.now(), lastPlayed: null, memoryMb: 0, javaPath: '', installedFiles: {},
+    syncFrom: data.sid ? { sid: data.sid, owner: fromOwner || '' } : undefined,
   };
   instances.value.push(inst);
   selectedId.value = id;
@@ -506,20 +735,65 @@ async function importShareCode(codeArg) {
   showCreate.value = false;
   shareInput.value = '';
   go('instance', { id, tab: 'content' });
+
+  const total = data.m.length;
+  const shareTaskId = startTask(
+    inst.name,
+    t('shareImporting', { i: 0, n: total }),
+    '',
+    'share-import',
+    true,
+    () => { cancelled = true; }
+  );
+  const tkObj = tasks.value.find(x => x.id === shareTaskId);
+  if (tkObj) tkObj.total = total;
+
+  let nextIdx = 0;
+  let doneCount = 0;
   let failed = 0;
-  for (let i = 0; i < data.m.length; i++) {
-    notify(t('shareImporting', { i: i + 1, n: data.m.length }), 'info');
-    await installProject(data.m[i], 'mod', data.m[i], '', instances.value.find(x => x.id === id));
-    if (!instances.value.find(x => x.id === id)?.installedFiles?.[data.m[i]]) failed++;
-  }
+  notify(t('shareImporting', { i: 0, n: total }), 'info', 'share-import');
+
+  const workerCount = Math.min(4, Math.max(1, total));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!cancelled) {
+      const i = nextIdx++;
+      if (i >= total) break;
+      const slug = data.m[i];
+      await installProject(slug, 'mod', slug, '', instances.value.find(x => x.id === id), { silent: true });
+      if (!instances.value.find(x => x.id === id)?.installedFiles?.[slug]) failed++;
+      doneCount++;
+      if (tkObj) {
+        tkObj.done = doneCount;
+        tkObj.subtitle = t('shareImporting', { i: doneCount, n: total });
+      }
+      if (!cancelled) notify(t('shareImporting', { i: doneCount, n: total }), 'info', 'share-import');
+    }
+  }));
+
   shareBusy.value = false;
-  notify(t('shareDone', { failed }), failed ? 'error' : 'success');
+  if (cancelled) {
+    finishTask(shareTaskId, false, t('shareCancelled'));
+    instances.value = instances.value.filter(x => x.id !== id);
+    if (selectedId.value === id) selectedId.value = instances.value[0]?.id || null;
+    if (targetId.value === id) targetId.value = selectedId.value;
+    if (tauri) invoke('delete_instance_dir', { instanceId: id }).catch(() => {});
+    if (route.value.name === 'instance' && route.value.id === id) go('library');
+    notify(t('shareCancelled'), 'info', 'share-import');
+    return;
+  }
+  finishTask(shareTaskId, true);
+  notify(t('shareDone', { failed }), failed ? 'error' : 'success', 'share-import');
 }
 
 /* ---- друзья: присутствие и обмен сборками через небольшой WebSocket-сервер ---- */
 const friendsState = ref({ friends: [], requests: [], inbox: [] });
 const friendsStatus = ref('off'); // off | connecting | online | error
 const friendInput = ref('');
+const friendProfileName = ref(null);
+const activeFriendProfile = computed(() =>
+  friendProfileName.value ? friendsState.value.friends.find(f => f.name === friendProfileName.value) || null : null
+);
+const friendAvatar = (name, avatar = '') => avatar || `https://mc-heads.net/avatar/${encodeURIComponent(name || 'Steve')}/64`;
 let fws = null;
 let fTimer = null;
 let fFirstState = true;
@@ -531,7 +805,7 @@ function sendPresence() {
 function friendsConnect() {
   clearTimeout(fTimer);
   if (fws) { fws.onclose = null; fws.close(); fws = null; }
-  const url = (settings.value.friendsServer || '').trim();
+  const url = (settings.value.friendsServer || '').trim().replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
   if (!/^wss?:\/\//i.test(url)) {
     friendsStatus.value = 'off';
     friendsState.value = { friends: [], requests: [], inbox: [] };
@@ -544,7 +818,14 @@ function friendsConnect() {
   fws = ws;
   ws.onopen = () => {
     fFirstState = true;
-    ws.send(JSON.stringify({ t: 'hello', name: activeUsername.value, token: settings.value.friendsToken }));
+    ws.send(JSON.stringify({
+      t: 'hello',
+      name: activeUsername.value,
+      token: settings.value.friendsToken,
+      avatar: `https://mc-heads.net/avatar/${encodeURIComponent(activeUsername.value)}/64`,
+      accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
+      bio: settings.value.friendBio || '',
+    }));
     friendsStatus.value = 'online';
     sendPresence();
   };
@@ -559,6 +840,19 @@ function friendsConnect() {
         if (m.inbox.length > prev.inbox.length) notify(t('friendShareNew', { name: m.inbox[m.inbox.length - 1].from }), 'info');
       }
       fFirstState = false;
+      if (Array.isArray(m.syncs) && m.syncs.length) {
+        for (const s of m.syncs) {
+          friendsSend({ t: 'sync_clear', id: s.id });
+          const targetInst = instances.value.find(x => x.syncFrom?.sid === s.sid);
+          if (targetInst) {
+            try {
+              const raw = String(s.code || '').trim().replace(/^MCL1:/, '');
+              const data = JSON.parse(decodeURIComponent(escape(atob(raw))));
+              if (data?.v === 1 && Array.isArray(data.m)) syncExistingInstance(targetInst, data, s.from);
+            } catch { /* ignore */ }
+          }
+        }
+      }
     } else if (m.t === 'error') {
       notify(m.msg, 'error');
     }
@@ -580,15 +874,26 @@ function addFriend() {
   if (n) friendsSend({ t: 'add', to: n });
   friendInput.value = '';
 }
-function sendBuildToFriend(f) {
-  const inst = activeInstance.value;
+function sendBuildToFriend(f, instOverride = null) {
+  const inst = instOverride || activeInstance.value;
   if (!inst) return;
-  friendsSend({ t: 'share', to: f.name, code: buildShareCode(inst).code });
+  const { code, count } = buildShareCode(inst);
+  if (!inst.syncedTo) inst.syncedTo = [];
+  if (!inst.syncedTo.includes(f.name)) inst.syncedTo.push(f.name);
+  friendsSend({
+    t: 'share',
+    to: f.name,
+    code,
+    instName: inst.name,
+    mcVersion: inst.version,
+    loader: inst.loader,
+    modsCount: count,
+  });
   notify(t('friendSent', { name: f.name, inst: inst.name }), 'success');
 }
 async function importFromInbox(item) {
   friendsSend({ t: 'inbox_clear', id: item.id });
-  await importShareCode(item.code);
+  await importShareCode(item.code, item.from);
 }
 
 /* delete confirm */
@@ -722,8 +1027,33 @@ async function deleteInstance(inst) {
 /* ------------------------------------------------------------------ */
 /* Launch / stop                                                       */
 /* ------------------------------------------------------------------ */
-async function play(inst, serverOverride = '') {
+const preLaunchDepsModal = ref(null);
+const preLaunchInstalling = ref(false);
+async function installPreLaunchDepsAndPlay() {
+  const modal = preLaunchDepsModal.value;
+  if (!modal || preLaunchInstalling.value) return;
+  preLaunchInstalling.value = true;
+  try {
+    for (const d of modal.deps) {
+      await installProject(d.slug, 'mod', d.title, d.icon_url || '', modal.inst, { silent: true });
+    }
+    preLaunchDepsModal.value = null;
+    play(modal.inst, modal.serverOverride, true);
+  } finally {
+    preLaunchInstalling.value = false;
+  }
+}
+async function play(inst, serverOverride = '', skipDepCheck = false) {
   if (isRunning(inst.id)) return;
+  if (!skipDepCheck && tauri && inst.loader !== 'vanilla') {
+    try {
+      const deps = await invoke('check_missing_deps', { instanceId: inst.id });
+      if (Array.isArray(deps) && deps.length > 0) {
+        preLaunchDepsModal.value = { inst, serverOverride, deps };
+        return;
+      }
+    } catch { /* ignore */ }
+  }
   selectedId.value = inst.id;
   logsByInstance.value = { ...logsByInstance.value, [inst.id]: '' };
   crashDismissed.value = { ...crashDismissed.value, [inst.id]: false };
@@ -738,7 +1068,8 @@ async function play(inst, serverOverride = '') {
       javaPath: inst.javaPath || settings.value.javaPath || '',
       sharedData: settings.value.sharedData !== false,
       launchOpts: {
-        jvm_args: inst.jvmArgs || '',
+        jvm_args: inst.jvmArgs || settings.value.defaultJvmArgs || '',
+        env_vars: settings.value.defaultEnvVars || '',
         win_width: Number(inst.winWidth) || null,
         win_height: Number(inst.winHeight) || null,
         server_address: serverOverride || inst.serverAddress || '',
@@ -929,6 +1260,15 @@ watch(lang, () => {
 });
 const query = ref('');
 const sortBy = ref('relevance');
+const openDropdown = ref(null);
+const sortOptions = computed(() => [
+  { value: 'relevance', label: t('sortRelevance') },
+  { value: 'downloads', label: t('sortDownloads') },
+  { value: 'follows', label: t('sortFollows') },
+  { value: 'newest', label: t('sortNewest') },
+  { value: 'updated', label: t('sortUpdated') },
+]);
+const sortLabelText = computed(() => sortOptions.value.find(o => o.value === sortBy.value)?.label || t('sortRelevance'));
 const limit = ref(20);
 const page = ref(0);
 const totalHits = ref(0);
@@ -984,17 +1324,83 @@ async function resolveServerAddress(h) {
     return addr;
   } catch { return ''; }
 }
+function pinServerToSidebar(h, addr) {
+  if (!addr) return;
+  const exists = pinnedServers.value.some(s => (s.address || '').toLowerCase() === addr.toLowerCase());
+  if (!exists) {
+    pinnedServers.value = [
+      ...pinnedServers.value,
+      {
+        id: newId(),
+        slug: h.slug,
+        title: h.title,
+        address: addr,
+        iconUrl: h.icon_url || '',
+        instanceId: targetInstance.value?.id || instances.value[0]?.id || '',
+      },
+    ];
+  }
+}
+async function refreshPinnedServerMeta(srv) {
+  if (!srv?.slug) return;
+  try {
+    const res = await fetch(`https://api.modrinth.com/v3/project/${encodeURIComponent(srv.slug)}`);
+    if (!res.ok) return;
+    const p = await res.json();
+    const mcs = p?.minecraft_java_server;
+    if (!mcs) return;
+    const lat = mcs.ping?.data?.latency;
+    serverMeta.value = {
+      ...serverMeta.value,
+      [srv.slug]: {
+        address: mcs.address || srv.address,
+        online: mcs.ping?.data?.players_online ?? null,
+        latencyMs: lat ? Math.round((lat.secs || 0) * 1000 + (lat.nanos || 0) / 1e6) : null,
+        plays: mcs.verified_plays_2w ?? null,
+      },
+    };
+  } catch { /* ignore */ }
+}
+function openPinnedServer(srv) {
+  if (srv && (!srv.instanceId || !instById(srv.instanceId)) && instances.value[0]) {
+    srv.instanceId = instances.value[0].id;
+  }
+  activeServerModal.value = srv;
+  refreshPinnedServerMeta(srv);
+}
+function unpinServer(id) {
+  pinnedServers.value = pinnedServers.value.filter(s => s.id !== id);
+  if (activeServerModal.value?.id === id) activeServerModal.value = null;
+}
+function launchPinnedServer(srv) {
+  const inst = instById(srv.instanceId);
+  if (!inst) { notify(t('serverNoInstance'), 'error'); return; }
+  activeServerModal.value = null;
+  play(inst, srv.address);
+}
+async function copyServerIp(hOrAddr) {
+  const addr = typeof hOrAddr === 'string' ? hOrAddr : await resolveServerAddress(hOrAddr);
+  if (!addr) { notify(t('serverNoAddress'), 'error'); return; }
+  try {
+    await navigator.clipboard.writeText(addr);
+    notify(t('ipCopied', { addr }), 'success');
+  } catch (e) { notify(e, 'error'); }
+}
 async function addBrowseServer(h) {
-  const inst = targetInstance.value;
-  if (!inst) { notify(t('errCreateFirst'), 'error'); return; }
   const addr = await resolveServerAddress(h);
   if (!addr) { notify(t('serverNoAddress'), 'error'); return; }
-  const exists = (inst.servers || []).some(s => (s.address || '').toLowerCase() === addr.toLowerCase());
-  if (!exists) {
-    inst.servers = [...(inst.servers || []), { id: newId(), name: h.title, address: addr }];
-    persistToDisk();
+  pinServerToSidebar(h, addr);
+  const inst = targetInstance.value;
+  if (inst) {
+    const exists = (inst.servers || []).some(s => (s.address || '').toLowerCase() === addr.toLowerCase());
+    if (!exists) {
+      inst.servers = [...(inst.servers || []), { id: newId(), name: h.title, address: addr }];
+      persistToDisk();
+    }
+    notify(t('addedServerToInst', { name: h.title }), 'success');
+  } else {
+    notify(t('pinnedServerAdded', { name: h.title }), 'success');
   }
-  notify(t('addedServerToInst', { name: h.title }), 'success');
 }
 async function playBrowseServer(h) {
   const inst = targetInstance.value;
@@ -1209,6 +1615,7 @@ function openBrowse(instId = null, type = null, sort = null) {
   go('browse');
 }
 watch(targetId, () => { if (browseReady) { applyInstanceFilters(); scanInstalled(targetInstance.value); refilter(); } });
+watch([sortBy, limit], () => { if (browseReady) refilter(); });
 
 /* install */
 const installing = ref([]);
@@ -1217,7 +1624,7 @@ const folderFor = (type, inst) => {
   const item = PROJECT_TYPES.value.find(p => p.id === type);
   return item?.folder ? `instances/${inst.id}/${item.folder}` : null;
 };
-async function installProject(slug, type = projectType.value, title = slug, iconUrl = '', instOverride = null) {
+async function installProject(slug, type = projectType.value, title = slug, iconUrl = '', instOverride = null, opts = {}) {
   const inst = instOverride || targetInstance.value;
   if (!inst) { notify(t('errCreateFirst'), 'error'); return; }
   if (installing.value.includes(slug) || installedSet.value.has(slug)) return;
@@ -1232,11 +1639,12 @@ async function installProject(slug, type = projectType.value, title = slug, icon
     }));
     inst.installedFiles = { ...(inst.installedFiles || {}), [slug]: res.file };
     finishTask(taskId, true);
-    notify(res.message, 'success');
+    if (!opts?.silent) notify(res.message, 'success');
+    if (!opts?.skipSync) pushBuildSync(inst);
     if (route.value.name === 'instance') refreshContent();
   } catch (e) {
     finishTask(taskId, false, e);
-    notify(t('errInstall', { e }), 'error');
+    if (!opts?.silent) notify(t('errInstall', { e }), 'error');
   } finally {
     installing.value = installing.value.filter(s => s !== slug);
     const mp = { ...modProgress.value };
@@ -1383,6 +1791,7 @@ function askUninstall(slug, type, title) {
   const inst = targetInstance.value;
   if (!inst) return;
   confirmUninstall.value = { slug, type, title, instName: inst.name, file: inst.installedFiles?.[slug] || '' };
+  if (settings.value.skipMinorConfirm) doUninstall();
 }
 async function doUninstall() {
   const c = confirmUninstall.value;
@@ -1401,6 +1810,7 @@ async function doUninstall() {
     if (!/os error 2|не удается найти|No such file|cannot find/i.test(String(e))) notify(t('errDelete', { e }), 'error');
   }
   inst.installedFiles = Object.fromEntries(Object.entries(inst.installedFiles || {}).filter(([k]) => k !== c.slug));
+  pushBuildSync(inst);
   notify(t('removedMod', { title: c.title }), 'success');
   if (route.value.name === 'instance') refreshContent();
 }
@@ -1703,7 +2113,7 @@ async function disableAllIncompatible(inst = routeInstance.value) {
   notify(t('disabledIncompatible', { n: count }), 'success');
 }
 
-async function applyUpdate(u, inst = routeInstance.value, silent = false) {
+async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSync = false) {
   if (!inst || updatingFiles.value.includes(u.old_file)) return false;
   updatingFiles.value.push(u.old_file);
   const taskId = startTask(u.title, u.new_version_number || t('downloadingContent'), u.icon_url || '', u.old_file);
@@ -1713,6 +2123,7 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false) {
     const cleanNew = newFile.replace(/\.disabled$/, '');
     inst.installedFiles = { ...(inst.installedFiles || {}), [u.slug]: cleanNew };
     updatesList.value = updatesList.value.filter(x => !(x.folder === u.folder && x.old_file === u.old_file));
+    if (!skipSync) pushBuildSync(inst);
     finishTask(taskId, true);
     if (!silent) {
       notify(t('updatedItem', { title: u.title, ver: u.new_version_number }), 'success');
@@ -1732,15 +2143,29 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false) {
   }
 }
 
-async function updateAll(inst = routeInstance.value) {
-  if (!inst || !updatesList.value.length) return;
-  const todo = [...updatesList.value];
+const updatePreviewModal = ref(null);
+function openUpdatePreview(inst = routeInstance.value) {
+  if (!inst || !tabUpdates.value.length) return;
+  updatePreviewModal.value = {
+    inst,
+    items: tabUpdates.value.map(u => ({ ...u, selected: true })),
+  };
+}
+async function confirmUpdateSelected() {
+  const modal = updatePreviewModal.value;
+  if (!modal) return;
+  const todo = modal.items.filter(x => x.selected);
+  updatePreviewModal.value = null;
+  if (!todo.length) return;
   let count = 0;
   for (const u of todo) {
-    if (await applyUpdate(u, inst, true)) count++;
+    if (await applyUpdate(u, modal.inst, true)) count++;
   }
   await refreshContent();
   notify(t('updatedAllDone', { n: count }), 'success');
+}
+async function updateAll(inst = routeInstance.value) {
+  openUpdatePreview(inst);
 }
 
 async function runUpdateForNewVersion(inst) {
@@ -1908,6 +2333,7 @@ async function doClearCache() {
   try {
     const freed = await invoke('clear_cache');
     notify(t('cacheCleared', { size: fmtSize(freed) }), 'success');
+    loadStorageStats();
   } catch (e) {
     notify(String(e), 'error');
   } finally {
@@ -1987,6 +2413,7 @@ async function toggleMax() { await appWin?.toggleMaximize(); }
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
+onUnmounted(() => lgCtrl.stop());
 onMounted(() => {
   window.addEventListener('planetcraft-error', (e) => {
     if (e?.detail) notify(String(e.detail), 'error');
@@ -2003,7 +2430,30 @@ onMounted(() => {
   });
   window.addEventListener('mousedown', (e) => {
     if (e.button === 3 || e.button === 4) e.preventDefault();
+    if (openDropdown.value && !e.target?.closest?.('.cselect')) openDropdown.value = null;
   });
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (lightboxShot.value) { lightboxShot.value = null; return; }
+    if (openDropdown.value || createVerOpen.value || installVerOpen.value) {
+      openDropdown.value = null; createVerOpen.value = false; installVerOpen.value = false; return;
+    }
+    if (tasksOpen.value) { tasksOpen.value = false; return; }
+    if (updatePreviewModal.value) { updatePreviewModal.value = null; return; }
+    if (preLaunchDepsModal.value) { preLaunchDepsModal.value = null; return; }
+    if (friendProfileName.value) { friendProfileName.value = null; return; }
+    if (activeServerModal.value) { activeServerModal.value = null; return; }
+    if (changelogModal.value) { changelogModal.value = null; return; }
+    if (confirmUninstall.value) { confirmUninstall.value = null; return; }
+    if (confirmDelete.value) { confirmDelete.value = null; return; }
+    if (iconEditor.value) { iconEditor.value = null; return; }
+    if (installModal.value) { installModal.value = null; return; }
+    if (showCreate.value) { showCreate.value = false; return; }
+    if (showAccountModal.value) { showAccountModal.value = false; return; }
+    if (showSettingsModal.value) { showSettingsModal.value = false; return; }
+  });
+  tauri?.app?.getVersion?.().then((v) => { if (v) appVersion.value = v; }).catch(() => {});
+  syncLiquidGlass();
   loadMcVersions('vanilla');
   loadPopular();
   listen('mc-log', (e) => {
@@ -2051,7 +2501,7 @@ onMounted(() => {
       }
     } else {
       runningIds.value = runningIds.value.filter(x => x !== id);
-      if (runningIds.value.length === 0 && settings.value.minimizeOnLaunch && appWin) {
+      if (runningIds.value.length === 0 && settings.value.focusOnExit !== false && appWin) {
         appWin.unminimize().then(() => appWin.setFocus()).catch(() => {});
       }
     }
@@ -2076,6 +2526,8 @@ watch(currentLogText, async () => {
 
 <template>
   <div class="shell" :class="{ compact: settings.compactMode }">
+    <canvas v-show="resolvedThemeName(settings.theme) === 'liquid-glass'" ref="lgCanvasRef" class="lg-canvas"></canvas>
+
     <!-- ============ Title bar ============ -->
     <header class="titlebar" data-tauri-drag-region>
       <div class="tb-left" data-tauri-drag-region>
@@ -2158,6 +2610,7 @@ watch(currentLogText, async () => {
                       <div class="contrast bold small truncate">{{ tk.title }}</div>
                       <div class="secondary xs">{{ tk.subtitle }}</div>
                     </div>
+                    <button v-if="tk.cancellable" class="btn quiet icon sm" :title="t('cancelImport')" @click.stop="tk.onCancel?.()"><X :size="14" /></button>
                   </div>
                   <div class="bar" style="margin:0.5rem 0 0.25rem"><div class="bar-fill" :style="{ width: (tk.bytesTotal > 0 ? Math.min(100, Math.round((tk.bytesDone / tk.bytesTotal) * 100)) : tk.total > 0 ? Math.round((tk.done / tk.total) * 100) : 15) + '%' }"></div></div>
                   <div class="row space-between secondary xs" v-if="tk.bytesTotal > 0">
@@ -2204,6 +2657,7 @@ watch(currentLogText, async () => {
             </template>
           </div>
         </Transition>
+        <button class="tb-arrow" :title="t('hideSidebarTitle')" @click="settings.hideSidebar = !settings.hideSidebar"><PanelRight :size="15" /></button>
         <div class="win-controls">
           <button class="win-btn" @click="appWin?.minimize()"><Minus :size="16" /></button>
           <button class="win-btn" @click="toggleMax"><Square :size="13" /></button>
@@ -2227,17 +2681,32 @@ watch(currentLogText, async () => {
         ><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></button>
       </div>
       <button class="nav-btn" :title="t('navCreate')" @click="openCreate"><Plus :size="22" /></button>
+      <Transition name="fade">
+        <div v-if="pinnedServers.length" class="nav-divider"></div>
+      </Transition>
+      <TransitionGroup v-if="pinnedServers.length" name="nav-pop" tag="div" class="nav-instances">
+        <button
+          v-for="srv in pinnedServers.slice(0, 6)" :key="srv.id" class="nav-inst nav-srv"
+          :class="{ selected: activeServerModal?.id === srv.id, running: srv.instanceId && isRunning(srv.instanceId) }"
+          :style="{ background: srv.iconUrl ? 'transparent' : colorFor(srv.id) }" :title="`${srv.title} (${srv.address})${serverMeta[srv.slug]?.online != null ? ' · ' + t('serverOnlineNow', { n: serverMeta[srv.slug].online.toLocaleString('ru-RU') }) : ''}`"
+          @click="openPinnedServer(srv)"
+        >
+          <img v-if="srv.iconUrl" :src="srv.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
+          <template v-else>{{ srv.title.charAt(0).toUpperCase() }}</template>
+          <span class="nav-srv-badge"><Globe :size="9" /></span>
+        </button>
+      </TransitionGroup>
       <div class="nav-spacer"></div>
-      <button class="nav-btn" :class="{ active: navActive === 'settings' }" :title="t('navSettings')" @click="go('settings')"><Settings :size="22" /></button>
+      <button class="nav-btn" :class="{ active: showSettingsModal }" :title="t('navSettings')" @click="openSettings()"><Settings :size="22" /></button>
       <button class="nav-avatar" :title="activeUsername" @click="showAccountModal = true">
         <div v-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
-        <img v-else :src="`https://mc-heads.net/avatar/${encodeURIComponent(activeUsername)}/64`" alt="" @error="$event.target.style.display = 'none'" />
+        <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
         <span v-if="!elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
       </button>
     </nav>
 
     <!-- ============ Content ============ -->
-    <div class="contents">
+    <div class="contents" :class="{ 'hide-sb': settings.hideSidebar }">
       <main ref="viewportRef" class="viewport">
         <Transition name="page" mode="out-in">
           <!-- ---------- HOME ---------- -->
@@ -2360,7 +2829,8 @@ watch(currentLogText, async () => {
               <div class="grow">
                 <h1 class="page-title" style="margin:0">{{ routeInstance.name }}</h1>
                 <div class="secondary row gap-2" style="margin-top:0.25rem">
-                  <span class="loader-dot" :style="{ background: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }"></span>
+                  <span v-if="tagIcons[routeInstance.loader]" class="tag-svg" :style="{ color: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }" v-html="tagIcons[routeInstance.loader]"></span>
+                  <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }"></span>
                   {{ loaderName(routeInstance.loader) }} {{ routeInstance.version }}
                   <span>·</span>
                   <span>{{ routeInstance.lastPlayed ? t('playedRel', { rel: fmtRel(routeInstance.lastPlayed) }) : t('neverPlayed') }}</span>
@@ -2564,6 +3034,11 @@ watch(currentLogText, async () => {
                   <div class="grow">
                     <div class="contrast bold small">{{ t('crashDetected') }}</div>
                     <div class="small" style="color:#ffd4d4; margin-top:0.15rem">{{ crashHint }}</div>
+                    <div v-if="crashInfo?.culprit" style="margin-top:0.5rem">
+                      <button class="btn sm incompat-btn" @click="disableCulpritMod(crashInfo.culprit)">
+                        {{ t('disableCulpritMod', { name: crashInfo.culprit.title || crashInfo.culprit.file_name }) }}
+                      </button>
+                    </div>
                   </div>
                   <button class="btn quiet icon sm" @click="crashDismissed = { ...crashDismissed, [routeInstance.id]: true }"><X :size="14" /></button>
                 </div>
@@ -2726,26 +3201,30 @@ watch(currentLogText, async () => {
             </div>
 
             <div class="row gap-3 browse-controls">
-              <label class="row gap-2 small">{{ t('sortLabel') }}
-                <span class="select-wrap">
-                  <select v-model="sortBy" class="input select-compact" @change="refilter">
-                    <option value="relevance">{{ t('sortRelevance') }}</option>
-                    <option value="downloads">{{ t('sortDownloads') }}</option>
-                    <option value="follows">{{ t('sortFollows') }}</option>
-                    <option value="newest">{{ t('sortNewest') }}</option>
-                    <option value="updated">{{ t('sortUpdated') }}</option>
-                  </select>
-                  <ChevronDown :size="14" class="select-chev" />
-                </span>
-              </label>
-              <label class="row gap-2 small">{{ t('showCountLabel') }}
-                <span class="select-wrap">
-                  <select v-model="limit" class="input select-compact" @change="refilter">
-                    <option v-for="n in [10, 20, 50, 100]" :key="n" :value="n">{{ n }}</option>
-                  </select>
-                  <ChevronDown :size="14" class="select-chev" />
-                </span>
-              </label>
+              <div class="row gap-2 small">{{ t('sortLabel') }}
+                <div class="cselect">
+                  <button type="button" class="input select-compact cselect-btn" @click.stop="openDropdown = openDropdown === 'sort' ? null : 'sort'">
+                    <span>{{ sortLabelText }}</span>
+                    <ChevronDown :size="14" class="cselect-chev" :class="{ open: openDropdown === 'sort' }" />
+                  </button>
+                  <div v-if="openDropdown === 'sort'" class="cselect-menu">
+                    <button v-for="o in sortOptions" :key="o.value" type="button" class="cselect-opt" :class="{ active: sortBy === o.value }"
+                            @click="sortBy = o.value; openDropdown = null">{{ o.label }}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="row gap-2 small">{{ t('showCountLabel') }}
+                <div class="cselect">
+                  <button type="button" class="input select-compact cselect-btn" @click.stop="openDropdown = openDropdown === 'limit' ? null : 'limit'">
+                    <span>{{ limit }}</span>
+                    <ChevronDown :size="14" class="cselect-chev" :class="{ open: openDropdown === 'limit' }" />
+                  </button>
+                  <div v-if="openDropdown === 'limit'" class="cselect-menu">
+                    <button v-for="n in [10, 20, 50, 100]" :key="n" type="button" class="cselect-opt" :class="{ active: limit === n }"
+                            @click="limit = n; openDropdown = null">{{ n }}</button>
+                  </div>
+                </div>
+              </div>
               <div class="grow"></div>
               <div class="pager">
                 <button class="pg" :disabled="page === 0" @click="goBrowsePage(page - 1)"><ChevronLeft :size="16" /></button>
@@ -2774,6 +3253,9 @@ watch(currentLogText, async () => {
                         <ExternalLink :size="14" class="hit-ext secondary" />
                       </div>
                       <div class="server-actions">
+                        <button class="srv-add-btn" :title="t('copyIpBtn')" @click.stop="copyServerIp(h)">
+                          <Copy :size="15" />
+                        </button>
                         <button class="srv-add-btn" :title="t('addServerBtn')" @click.stop="addBrowseServer(h)">
                           <Plus :size="16" />
                         </button>
@@ -2878,10 +3360,18 @@ watch(currentLogText, async () => {
                     <span class="row gap-1 contrast bold"><Download :size="16" /> {{ t('downloadsCount', { n: fmtCount(project.downloads) }) }}</span>
                     <span class="row gap-1 contrast bold"><Heart :size="16" /> {{ t('followersCount', { n: fmtCount(project.followers) }) }}</span>
                     <span v-if="project.author" class="row gap-1 secondary"><User :size="15" /> {{ t('creatorLabel') }} <b class="contrast">{{ project.author }}</b></span>
-                    <button v-if="project.wiki_url" class="tag" style="cursor:pointer" @click="openUrl(project.wiki_url)"><BookOpen :size="13" /> Wiki</button>
-                    <button v-if="project.issues_url" class="tag" style="cursor:pointer" @click="openUrl(project.issues_url)"><Bug :size="13" /> Issues</button>
-                    <button v-if="project.discord_url" class="tag" style="cursor:pointer" @click="openUrl(project.discord_url)"><MessageCircle :size="13" /> Discord</button>
-                    <span v-for="c in project.categories.filter(c => !HIDDEN_TAGS.has(c) && !LOADER_IDS.includes(c)).slice(0, 4)" :key="c" class="tag">
+                    <span v-if="envLabel(project)" class="tag">
+                      <Monitor v-if="project.server_side === 'unsupported'" :size="13" />
+                      <Server v-else-if="project.client_side === 'unsupported'" :size="13" />
+                      <Globe v-else :size="13" />
+                      {{ envLabel(project) }}
+                    </span>
+                    <span v-for="l in (project.loaders || []).filter(l => !HIDDEN_TAGS.has(l))" :key="'pl-' + l" class="tag" :class="'tag-' + l">
+                      <span v-if="tagIcons[l]" class="tag-svg" v-html="tagIcons[l]"></span>
+                      <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${l}, var(--color-secondary))` }"></span>
+                      {{ tagLabel(l) }}
+                    </span>
+                    <span v-for="c in (project.categories || []).filter(c => !HIDDEN_TAGS.has(c) && !LOADER_IDS.includes(c)).slice(0, 4)" :key="'pc-' + c" class="tag">
                       <span v-if="tagIcons[c]" class="tag-svg" v-html="tagIcons[c]"></span>{{ tagLabel(c) }}
                     </span>
                   </div>
@@ -2970,123 +3460,11 @@ watch(currentLogText, async () => {
             </template>
           </section>
 
-          <!-- ---------- SETTINGS ---------- -->
-          <section v-else-if="route.name === 'settings'" key="settings" class="page" style="max-width:46rem">
-            <h1 class="page-title">{{ t('settingsTitle') }}</h1>
-            <div class="card opt-card">
-              <div class="panel-title row gap-2"><Languages :size="18" /> {{ t('languageTitle') }}</div>
-              <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('languageDesc') }}</div>
-              <div class="pill-group">
-                <button class="pill" :class="{ active: settings.lang === 'ru' }" @click="settings.lang = 'ru'">Русский</button>
-                <button class="pill" :class="{ active: settings.lang === 'en' }" @click="settings.lang = 'en'">English</button>
-              </div>
-            </div>
-            <div class="card opt-card">
-              <div class="panel-title row gap-2"><Palette :size="18" /> {{ t('appearanceTitle') }}</div>
-              <div class="small secondary" style="margin-bottom:0.5rem">{{ t('accentColorLabel') }}</div>
-              <div class="accent-dots" style="margin-bottom:1rem">
-                <button v-for="col in ACCENT_PRESETS" :key="col" class="accent-dot"
-                        :class="{ active: (settings.accentColor || '#1bd96a') === col }"
-                        :style="{ background: col }" @click="settings.accentColor = col">
-                  <Check v-if="(settings.accentColor || '#1bd96a') === col" :size="14" />
-                </button>
-              </div>
-              <div class="row" style="justify-content:space-between; gap:1rem">
-                <div class="grow">
-                  <div class="bold contrast small">{{ t('compactModeTitle') }}</div>
-                  <div class="secondary xs">{{ t('compactModeDesc') }}</div>
-                </div>
-                <button class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
-              </div>
-            </div>
-            <div class="card opt-card">
-              <div class="row space-between" style="margin-bottom:0.5rem; flex-wrap:wrap; gap:0.75rem">
-                <div class="panel-title" style="margin:0">{{ t('accountModalTitle') }}</div>
-                <button class="btn sm brand" style="flex-shrink:0" @click="showAccountModal = true"><User :size="14" /> {{ settings.accountType === 'elyby' && settings.elyby ? settings.elyby.username : t('elybyAccount') }}</button>
-              </div>
-              <div class="secondary xs" style="margin-bottom:0.6rem">{{ t('elybyHint') }}</div>
-              <input v-if="settings.accountType !== 'elyby'" v-model="settings.username" class="input" :placeholder="t('nicknamePlaceholder')" maxlength="16" />
-            </div>
-            <div class="card opt-card">
-              <div class="panel-title">{{ t('defaultMemory') }}</div>
-              <div class="row gap-3" style="align-items:flex-start">
-                <div class="ram-slider-wrap grow">
-                  <div class="ram-track-box">
-                    <div class="ram-track">
-                      <div class="ram-fill" :style="{ width: ramPct(settings.memoryMb) + '%' }"></div>
-                      <div class="ram-thumb" :style="{ left: ramPct(settings.memoryMb) + '%' }"></div>
-                    </div>
-                    <input v-model.number="settings.memoryMb" type="range" min="1024" max="16384" step="1024" class="ram-native-input" />
-                  </div>
-                  <div class="ram-ticks">
-                    <button v-for="mb in RAM_TICKS" :key="mb" type="button" class="ram-tick"
-                            :class="{ major: [1024,4096,8192,12288,16384].includes(mb), active: Math.round(settings.memoryMb / 1024) * 1024 === mb }"
-                            @click="settings.memoryMb = mb">
-                      <span class="ram-tick-line"></span>
-                      <span v-if="[1024,4096,8192,12288,16384].includes(mb)" class="ram-tick-lbl">{{ memLabel(mb) }}</span>
-                    </button>
-                  </div>
-                </div>
-                <span class="contrast bold" style="width:4.5rem; text-align:right; padding-top:0.35rem">{{ memLabel(settings.memoryMb) }}</span>
-              </div>
-            </div>
-            <div class="card opt-card">
-              <div class="panel-title">{{ t('friendsServerTitle') }}</div>
-              <div class="row gap-3">
-                <input v-model="settings.friendsServer" class="input" placeholder="ws://192.168.0.10:8787" />
-                <button class="btn" @click="friendsConnect">{{ t('friendsReconnect') }}</button>
-              </div>
-              <div class="secondary xs" style="margin-top:0.5rem">{{ t('friendsServerHint') }} — {{ t('friendsStatus_' + friendsStatus) }}</div>
-            </div>
-            <div class="card opt-card">
-              <div class="panel-title">{{ t('javaTitle') }}</div>
-              <div class="row gap-3">
-                <input v-model="settings.javaPath" class="input" :placeholder="t('javaAutoPlaceholder')" />
-                <button class="btn" @click="testJava(settings.javaPath)">{{ t('checkBtn') }}</button>
-              </div>
-              <div class="secondary xs" style="margin-top:0.5rem">{{ t('javaAutoNote') }}</div>
-              <div v-if="javaInfo" class="secondary small selectable" style="margin-top:0.5rem">{{ javaInfo }}</div>
-            </div>
-            <div class="card opt-card">
-              <div class="row" style="justify-content:space-between; gap:1rem">
-                <div class="grow">
-                  <div class="panel-title" style="margin-bottom:0.25rem">{{ t('minimizeOnLaunchTitle') }}</div>
-                  <div class="secondary xs">{{ t('minimizeOnLaunchDesc') }}</div>
-                </div>
-                <button class="toggle" :class="{ on: settings.minimizeOnLaunch !== false }" @click="settings.minimizeOnLaunch = settings.minimizeOnLaunch === false"></button>
-              </div>
-            </div>
-            <div class="card opt-card">
-              <div class="row" style="justify-content:space-between; gap:1rem">
-                <div class="grow">
-                  <div class="panel-title" style="margin-bottom:0.25rem">{{ t('sharedDataTitle') }}</div>
-                  <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
-                </div>
-                <button class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
-              </div>
-            </div>
-            <div class="card opt-card">
-              <div class="panel-title">{{ t('dataTitle') }}</div>
-              <div class="row gap-2" style="flex-wrap:wrap">
-                <button class="btn" @click="openFolder('')"><FolderOpen :size="16" /> {{ t('openMinecraftFolder') }}</button>
-                <button class="btn" :disabled="clearingCache" @click="doClearCache">
-                  <RefreshCw v-if="clearingCache" :size="16" class="spin" />
-                  <Trash2 v-else :size="16" />
-                  {{ t('clearCacheBtn') }}
-                </button>
-                <button class="btn" :disabled="checkingAppUpdate" @click="checkAppUpdate(true)">
-                  <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
-                  <ArrowUpCircle v-else :size="16" />
-                  {{ t('appUpdateCheckBtn') }}
-                </button>
-              </div>
-            </div>
-          </section>
         </Transition>
       </main>
 
       <!-- ============ Right sidebar ============ -->
-      <aside class="sidebar">
+      <aside v-show="!settings.hideSidebar" class="sidebar">
         <!-- filters -->
         <template v-if="sidebarMode === 'filters'">
           <div class="row" style="justify-content:space-between; margin-bottom:0.5rem">
@@ -3153,7 +3531,11 @@ watch(currentLogText, async () => {
             <button v-if="project.game_versions.length > 12" class="btn quiet sm" style="margin-top:0.25rem" @click="showAllGv = !showAllGv">{{ showAllGv ? t('collapse') : t('showAll') }}</button>
             <div v-if="project.loaders.length" class="secondary xs" style="margin:0.75rem 0 0.25rem">{{ t('platforms') }}</div>
             <div class="chips">
-              <span v-for="l in project.loaders" :key="l" class="chip"><span class="loader-dot" :style="{ background: `var(--color-platform-${l}, var(--color-secondary))` }"></span>{{ tagLabel(l) }}</span>
+              <span v-for="l in project.loaders" :key="l" class="chip" :class="'tag-' + l">
+                <span v-if="tagIcons[l]" class="tag-svg" v-html="tagIcons[l]"></span>
+                <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${l}, var(--color-secondary))` }"></span>
+                {{ tagLabel(l) }}
+              </span>
             </div>
             <template v-if="['mod', 'modpack'].includes(project.project_type)">
               <div class="secondary xs" style="margin:0.75rem 0 0.25rem">{{ t('environment') }}</div>
@@ -3186,7 +3568,7 @@ watch(currentLogText, async () => {
           <div class="card side-card side-clickable row gap-3" @click="showAccountModal = true">
             <div class="avatar">
               <div v-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
-              <img v-else :src="`https://mc-heads.net/avatar/${encodeURIComponent(activeUsername)}/64`" alt="" @error="$event.target.style.display = 'none'" />
+              <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
               <span v-if="!elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
             </div>
             <div class="grow" style="min-width:0">
@@ -3200,7 +3582,7 @@ watch(currentLogText, async () => {
             <span class="xs" :class="friendsStatus === 'online' ? 'brand-text' : 'secondary'">{{ t('friendsStatus_' + friendsStatus) }}</span>
           </div>
           <div v-if="friendsStatus === 'off'" class="secondary small">
-            {{ t('friendsSetup') }} <button class="btn quiet sm" @click="go('settings')">{{ t('settingsTitle') }}</button>
+            {{ t('friendsSetup') }} <button class="btn quiet sm" @click="openSettings('social')">{{ t('settingsTitle') }}</button>
           </div>
           <template v-else>
             <div class="row gap-2" style="margin-bottom:0.5rem">
@@ -3213,19 +3595,31 @@ watch(currentLogText, async () => {
               <button class="btn quiet sm icon" @click="friendsSend({ t: 'decline', from: r })"><X :size="14" /></button>
             </div>
             <div v-for="i in friendsState.inbox" :key="i.id" class="card side-card row gap-2">
-              <div class="grow truncate"><span class="contrast bold">{{ i.from }}</span><div class="secondary xs">{{ t('friendSharedBuild') }}</div></div>
+              <div class="friend-ava sm">
+                <img :src="friendAvatar(i.from)" alt="" />
+              </div>
+              <div class="grow" style="min-width:0">
+                <div class="contrast bold small truncate">{{ i.instName || i.from }}</div>
+                <div class="secondary xs truncate">
+                  {{ i.from }}<template v-if="i.loader || i.mcVersion"> · {{ loaderName(i.loader) }} {{ i.mcVersion }}</template>
+                </div>
+              </div>
               <button class="btn brand sm icon" :disabled="shareBusy" :title="t('shareImportBtn')" @click="importFromInbox(i)"><Download :size="14" /></button>
               <button class="btn quiet sm icon" @click="friendsSend({ t: 'inbox_clear', id: i.id })"><X :size="14" /></button>
             </div>
             <div v-if="!friendsState.friends.length" class="secondary small">{{ t('friendsEmpty') }}</div>
-            <div v-for="f in friendsState.friends" :key="f.name" class="card side-card row gap-2">
-              <span class="dot" :class="{ on: f.online }" style="flex-shrink:0"></span>
-              <div class="grow" style="min-width:0">
-                <div class="contrast bold truncate">{{ f.name }}</div>
-                <div class="xs truncate" :class="f.playing ? 'brand-text' : 'secondary'">{{ f.playing ? t('friendPlaying', { name: f.playing }) : f.online ? t('friendOnline') : t('friendOffline') }}</div>
+            <div v-for="f in friendsState.friends" :key="f.name" class="card side-card side-clickable row gap-2" @click="friendProfileName = f.name">
+              <div class="friend-ava">
+                <img :src="friendAvatar(f.name, f.avatar)" alt="" />
+                <span class="friend-dot" :class="{ on: f.online }"></span>
               </div>
-              <button v-if="activeInstance" class="btn quiet sm icon" :title="t('friendSendBtn', { inst: activeInstance.name })" @click="sendBuildToFriend(f)"><LinkIcon :size="14" /></button>
-              <button class="btn quiet sm icon" :title="t('friendRemove')" @click="friendsSend({ t: 'remove', name: f.name })"><Trash2 :size="14" /></button>
+              <div class="grow" style="min-width:0">
+                <div class="contrast bold small truncate">{{ f.name }}</div>
+                <div class="xs truncate" :class="f.playing ? 'brand-text' : 'secondary'">
+                  {{ f.playing ? t('friendPlaying', { name: f.playing }) : f.online ? t('friendOnline') : (f.lastSeen ? t('friendLastSeen', { rel: fmtRel(f.lastSeen) }) : t('friendOffline')) }}
+                </div>
+              </div>
+              <button class="btn quiet sm icon" :title="t('friendQuickShareTitle')" @click.stop="friendProfileName = f.name"><LinkIcon :size="14" /></button>
             </div>
           </template>
 
@@ -3254,6 +3648,384 @@ watch(currentLogText, async () => {
       </aside>
     </div>
 
+
+    <!-- ============ Modrinth-style Settings Modal ============ -->
+    <Transition name="modal">
+      <div v-if="showSettingsModal" class="modal-back" @click.self="showSettingsModal = false">
+        <div class="modal settings-modal">
+          <div class="settings-modal-head">
+            <div class="modal-title">{{ t('settingsTitle') }}</div>
+            <button class="btn icon quiet sm round" @click="showSettingsModal = false"><X :size="18" /></button>
+          </div>
+          <div class="settings-modal-body">
+            <aside class="settings-nav">
+              <div class="settings-nav-scroll">
+                <div class="settings-nav-group">{{ t('settingsGroupDisplay') }}</div>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'appearance' }" @click="settingsTab = 'appearance'">
+                  <Palette :size="16" /> {{ t('appearanceTitle') }}
+                </button>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'behavior' }" @click="settingsTab = 'behavior'">
+                  <Sliders :size="16" /> {{ t('settingsTabBehavior') }}
+                </button>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'language' }" @click="settingsTab = 'language'">
+                  <Languages :size="16" /> {{ t('languageTitle') }}
+                </button>
+
+                <div class="settings-nav-group">{{ t('settingsGroupAccount') }}</div>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'profile' }" @click="settingsTab = 'profile'">
+                  <User :size="16" /> {{ t('settingsTabProfile') }}
+                </button>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'social' }" @click="settingsTab = 'social'">
+                  <MessageCircle :size="16" /> {{ t('settingsTabSocial') }}
+                </button>
+
+                <div class="settings-nav-group">{{ t('settingsGroupGame') }}</div>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'java' }" @click="settingsTab = 'java'">
+                  <Coffee :size="16" /> {{ t('settingsTabJava') }}
+                </button>
+
+                <div class="settings-nav-group">{{ t('settingsGroupSystem') }}</div>
+                <button class="settings-nav-item" :class="{ active: settingsTab === 'resources' }" @click="settingsTab = 'resources'">
+                  <Gauge :size="16" /> {{ t('settingsTabResources') }}
+                </button>
+              </div>
+              <div class="settings-nav-foot">
+                <img src="/logo.png" alt="" class="settings-foot-logo" />
+                <div class="settings-foot-meta">
+                  <div class="xs contrast bold">Planet Craft {{ appVersion }}</div>
+                  <div class="xs secondary">Windows</div>
+                </div>
+              </div>
+            </aside>
+
+            <div class="settings-pane">
+              <!-- APPEARANCE -->
+              <template v-if="settingsTab === 'appearance'">
+                <div class="settings-block">
+                  <div class="settings-sec-title">{{ t('themeTitle') }}</div>
+                  <div class="secondary xs" style="margin-bottom:0.85rem">{{ t('themeDesc') }}</div>
+                  <div class="theme-grid">
+                    <button v-for="th in [
+                      { id: 'dark', label: t('themeDark'), cls: 'prev-dark', icon: 'moon' },
+                      { id: 'light', label: t('themeLight'), cls: 'prev-light', icon: 'sun' },
+                      { id: 'oled', label: t('themeOled'), cls: 'prev-oled', icon: null },
+                      { id: 'liquid-glass', label: t('themeLiquidGlass'), cls: 'prev-glass', icon: 'sparkle' },
+                      { id: 'soon', label: t('themeComingSoon'), cls: 'prev-soon', icon: 'lock', locked: true },
+                      { id: 'system', label: t('themeSystem'), cls: 'prev-dark', icon: null },
+                    ]" :key="th.id" class="theme-card" :class="{ active: !th.locked && (settings.theme || 'dark') === th.id, locked: th.locked }"
+                       :disabled="th.locked" @click="!th.locked && (settings.theme = th.id)">
+                      <div class="theme-preview" :class="th.cls">
+                        <div v-if="th.locked" class="tp-lock"><Lock :size="20" /></div>
+                        <div v-else class="tp-box">
+                          <div class="tp-sq"></div>
+                          <div class="tp-lines">
+                            <div class="tp-l1"></div>
+                            <div class="tp-l2"></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="theme-card-foot">
+                        <Lock v-if="th.locked" :size="13" class="secondary" />
+                        <span v-else class="theme-radio" :class="{ checked: (settings.theme || 'dark') === th.id }"></span>
+                        <span class="xs bold">{{ th.label }}</span>
+                        <Moon v-if="th.icon === 'moon'" :size="12" class="secondary" />
+                        <Sun v-else-if="th.icon === 'sun'" :size="12" class="secondary" />
+                        <Sparkles v-else-if="th.icon === 'sparkle'" :size="12" style="color:var(--color-brand)" />
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title">{{ t('accentColorLabel') }}</div>
+                  <div class="accent-dots" style="margin-top:0.5rem">
+                    <button v-for="col in ACCENT_PRESETS" :key="col" class="accent-dot"
+                            :class="{ active: (settings.accentColor || '#1bd96a') === col }"
+                            :style="{ background: col }" @click="settings.accentColor = col">
+                      <Check v-if="(settings.accentColor || '#1bd96a') === col" :size="14" />
+                    </button>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-toggle-row">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('compactModeTitle') }}</div>
+                    <div class="secondary xs">{{ t('compactModeDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
+                </div>
+              </template>
+
+              <!-- BEHAVIOR -->
+              <template v-else-if="settingsTab === 'behavior'">
+                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorLaunchTitle') }}</div>
+                <div class="settings-toggle-row">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('minimizeOnLaunchTitle') }}</div>
+                    <div class="secondary xs">{{ t('minimizeOnLaunchDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: settings.minimizeOnLaunch !== false }" @click="settings.minimizeOnLaunch = settings.minimizeOnLaunch === false"></button>
+                </div>
+                <div class="settings-toggle-row" style="margin-top:0.9rem">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('focusOnExitTitle') }}</div>
+                    <div class="secondary xs">{{ t('focusOnExitDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: settings.focusOnExit !== false }" @click="settings.focusOnExit = settings.focusOnExit === false"></button>
+                </div>
+                <div class="settings-toggle-row" style="margin-top:0.9rem">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('hideSidebarTitle') }}</div>
+                    <div class="secondary xs">{{ t('hideSidebarDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"></button>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorContentTitle') }}</div>
+                <div class="settings-toggle-row">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('compactModeTitle') }}</div>
+                    <div class="secondary xs">{{ t('compactModeDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
+                </div>
+                <div class="settings-toggle-row" style="margin-top:0.9rem">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('sharedDataTitle') }}</div>
+                    <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorConfirmTitle') }}</div>
+                <div class="settings-toggle-row">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('skipMinorConfirmTitle') }}</div>
+                    <div class="secondary xs">{{ t('skipMinorConfirmDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: !!settings.skipMinorConfirm }" @click="settings.skipMinorConfirm = !settings.skipMinorConfirm"></button>
+                </div>
+              </template>
+
+              <!-- LANGUAGE -->
+              <template v-else-if="settingsTab === 'language'">
+                <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('languageTitle') }}</div>
+                <div class="input-icon" style="margin:0 0 1rem">
+                  <Search :size="15" />
+                  <input v-model="langSearch" class="input" :placeholder="t('langSearchPh')" />
+                </div>
+                <div class="xs bold contrast" style="margin-bottom:0.5rem">{{ t('langStdTitle') }}</div>
+                <div class="lang-list">
+                  <button v-for="l in [
+                    { id: 'ru', native: 'Русский (Россия)', sub: 'Русский', pct: '100%' },
+                    { id: 'en', native: 'English (United States)', sub: lang === 'ru' ? 'Английский (США)' : 'English (US)', pct: '100%' },
+                  ].filter(x => !langSearch.trim() || (x.native + ' ' + x.sub).toLowerCase().includes(langSearch.trim().toLowerCase()))"
+                    :key="l.id" class="lang-row" :class="{ active: settings.lang === l.id }" @click="settings.lang = l.id">
+                    <svg v-if="l.id === 'ru'" class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="4" fill="#fff"/><rect y="4" width="18" height="4" fill="#0039a6"/><rect y="8" width="18" height="4" fill="#d52b1e"/></svg>
+                    <svg v-else class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="12" fill="#b22234"/><path d="M0 2h18M0 4.5h18M0 7h18M0 9.5h18" stroke="#fff" stroke-width="1.1"/><rect width="8" height="6.5" fill="#3c3b6e"/></svg>
+                    <span class="bold small contrast">{{ l.native }}</span>
+                    <span class="xs secondary grow" style="text-align:left">{{ l.sub }}</span>
+                    <span class="xs secondary">{{ l.pct }}</span>
+                    <span class="theme-radio" :class="{ checked: settings.lang === l.id }"></span>
+                  </button>
+                </div>
+              </template>
+
+              <!-- PROFILE -->
+              <template v-else-if="settingsTab === 'profile'">
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('profileAvatarTitle') }}</div>
+                  <div class="row gap-3" style="align-items:center">
+                    <div class="avatar" style="width:4rem;height:4rem;border-radius:999px">
+                      <div v-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
+                      <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
+                    </div>
+                    <div class="col gap-2" style="display:flex;flex-direction:column;gap:0.4rem">
+                      <button class="btn sm" @click="showAccountModal = true"><User :size="14" /> {{ t('profileChangeAccBtn') }}</button>
+                      <button class="btn sm" @click="refreshProfileAvatar"><RefreshCw :size="14" /> {{ t('profileRefreshSkinBtn') }}</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.5rem">
+                    <div class="settings-sec-title" style="margin:0">{{ t('profileUsernameTitle') }}</div>
+                    <span class="tag">{{ settings.accountType === 'elyby' && settings.elyby ? 'Ely.by' : t('accountModeOffline') }}</span>
+                  </div>
+                  <input v-if="settings.accountType !== 'elyby'" v-model="settings.username" class="input" :placeholder="t('nicknamePlaceholder')" maxlength="16" />
+                  <div v-else class="row gap-2">
+                    <input :value="settings.elyby?.username || activeUsername" readonly class="input" style="opacity:0.85" />
+                    <button class="btn" @click="showAccountModal = true">{{ t('profileChangeAccBtn') }}</button>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.5rem">{{ t('profileBioTitle') }}</div>
+                  <textarea v-model="settings.friendBio" maxlength="160" rows="3" class="input" style="height:auto;padding:0.65rem 0.85rem;resize:vertical" :placeholder="t('friendBioPh')" @change="friendsSend({ t: 'profile', bio: settings.friendBio || '' })"></textarea>
+                  <div class="row space-between xs secondary" style="margin-top:0.35rem">
+                    <span>{{ t('profileBioHint') }}</span>
+                    <span>{{ (settings.friendBio || '').length }}/160</span>
+                  </div>
+                </div>
+              </template>
+
+              <!-- SOCIAL -->
+              <template v-else-if="settingsTab === 'social'">
+                <div class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.45rem">
+                    <div class="settings-sec-title" style="margin:0">{{ t('settingsTabSocial') }}</div>
+                    <span class="xs bold" :style="{ color: friendsStatus === 'connected' ? 'var(--color-brand)' : 'var(--color-secondary)' }">
+                      {{ t('friendsStatus_' + friendsStatus) }}
+                    </span>
+                  </div>
+                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('friendBioPh') }}</div>
+                  <input v-model="settings.friendBio" maxlength="160" class="input" :placeholder="t('friendBioPh')" @change="friendsSend({ t: 'profile', bio: settings.friendBio || '' })" />
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('friendsServerTitle') }}</div>
+                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('friendsCustomServerHint') }}</div>
+                  <div class="row gap-2">
+                    <input v-model="settings.friendsServer" class="input" placeholder="wss://planet-craft.onrender.com" />
+                    <button class="btn" @click="friendsConnect">{{ t('friendsReconnect') }}</button>
+                    <button v-if="settings.friendsServer !== DEFAULT_FRIENDS_SERVER" class="btn icon" :title="t('friendsResetServer')" @click="settings.friendsServer = DEFAULT_FRIENDS_SERVER; friendsConnect()">
+                      <RotateCcw :size="15" />
+                    </button>
+                  </div>
+                </div>
+              </template>
+
+              <!-- JAVA & MEMORY -->
+              <template v-else-if="settingsTab === 'java'">
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.55rem">{{ t('javaLocationTitle') }}</div>
+                  <div class="card" style="padding:0.9rem;box-shadow:none">
+                    <div class="row gap-2" style="margin-bottom:0.55rem">
+                      <input v-model="settings.javaPath" class="input" :placeholder="t('javaAutoPlaceholder')" />
+                      <button v-if="settings.javaPath" class="btn icon" @click="copyText(settings.javaPath)"><Copy :size="15" /></button>
+                    </div>
+                    <div class="row space-between" style="flex-wrap:wrap;gap:0.5rem">
+                      <div class="xs bold" :style="{ color: javaInfo && !javaInfo.toLowerCase().includes('ошиб') && !javaInfo.toLowerCase().includes('err') ? 'var(--color-brand)' : 'var(--color-secondary)' }">
+                        {{ javaInfo || t('javaAutoNote') }}
+                      </div>
+                      <div class="row gap-2">
+                        <button v-if="settings.javaPath" class="btn sm" @click="settings.javaPath = ''; javaInfo = ''">{{ t('javaResetAuto') }}</button>
+                        <button class="btn sm" @click="testJava(settings.javaPath)"><Search :size="14" /> {{ t('detectBtn') }}</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('allocatedMemoryTitle') }}</div>
+                  <div class="row gap-3" style="align-items:flex-start">
+                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">512 MB</span>
+                    <div class="ram-slider-wrap grow">
+                      <div class="ram-track-box">
+                        <div class="ram-track">
+                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (16384 - 512)) * 100)) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (16384 - 512)) * 100)) + '%' }"></div>
+                        </div>
+                        <input v-model.number="settings.memoryMb" type="range" min="512" max="16384" step="256" class="ram-native-input" />
+                      </div>
+                      <div class="ram-marks">
+                        <button v-for="mb in [2048, 4096, 8128]" :key="mb" type="button" class="ram-mark"
+                                :class="{ active: settings.memoryMb === mb }"
+                                :style="{ left: ((mb - 512) / (16384 - 512) * 100) + '%' }"
+                                @click="settings.memoryMb = mb">
+                          <span class="ram-mark-dot"></span>
+                          <span class="ram-mark-lbl">{{ mb }}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">16 GB</span>
+                    <input v-model.number="settings.memoryMb" type="number" min="512" max="32768" step="256" class="input" style="width:5.2rem;text-align:center" />
+                  </div>
+                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('allocatedMemoryDesc') }}</div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.4rem">{{ t('jvmArgsGlobalTitle') }}</div>
+                  <input v-model="settings.defaultJvmArgs" class="input" :placeholder="t('jvmArgsGlobalPh')" />
+                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('jvmArgsGlobalDesc') }}</div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.4rem">{{ t('envVarsTitle') }}</div>
+                  <input v-model="settings.defaultEnvVars" class="input" :placeholder="t('envVarsPh')" />
+                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('envVarsDesc') }}</div>
+                </div>
+              </template>
+
+              <!-- RESOURCES -->
+              <template v-else-if="settingsTab === 'resources'">
+                <div class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.25rem">
+                    <div class="settings-sec-title" style="margin:0">{{ t('storageTitle') }}</div>
+                    <span class="xs bold contrast">{{ t('storageTotal', { size: fmtSize((storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) }) }}</span>
+                  </div>
+                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('storageDesc') }}</div>
+                  <div class="storage-bar">
+                    <div class="sb-inst" :style="{ width: ((storageStats.instances_bytes || 0) / Math.max(1, (storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) * 100) + '%' }"></div>
+                    <div class="sb-cache" :style="{ width: ((storageStats.cache_bytes || 0) / Math.max(1, (storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) * 100) + '%' }"></div>
+                  </div>
+                  <div class="row gap-4 xs secondary" style="margin:0.55rem 0 0.85rem">
+                    <span class="row gap-1"><span class="sb-dot" style="background:#4f9cff"></span> {{ t('storageInstances') }} <strong class="contrast">{{ fmtSize(storageStats.instances_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:#96a2b0"></span> {{ t('storageCache') }} <strong class="contrast">{{ fmtSize(storageStats.cache_bytes || 0) }}</strong></span>
+                  </div>
+                  <button class="btn red-soft" :disabled="clearingCache" @click="doClearCache">
+                    <RefreshCw v-if="clearingCache" :size="16" class="spin" />
+                    <Trash2 v-else :size="16" />
+                    {{ t('clearExcessBtn') }}
+                  </button>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.25rem">{{ t('appDirTitle') }}</div>
+                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('appDirDesc') }}</div>
+                  <div class="card" style="padding:0.85rem;box-shadow:none">
+                    <div class="row gap-2" style="margin-bottom:0.65rem">
+                      <input :value="storageStats.base_dir || '...'" readonly class="input" />
+                      <button class="btn icon" @click="copyText(storageStats.base_dir || '')"><Copy :size="15" /></button>
+                    </div>
+                    <div class="row gap-2" style="flex-wrap:wrap">
+                      <button class="btn" @click="openFolder('')"><FolderOpen :size="16" /> {{ t('openExplorerBtn') }}</button>
+                      <button class="btn" :disabled="checkingAppUpdate" @click="checkAppUpdate(true)">
+                        <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
+                        <ArrowUpCircle v-else :size="16" />
+                        {{ t('appUpdateCheckBtn') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
 
     <!-- ============ Account & Skins Modal (Ely.by) ============ -->
     <Transition name="modal">
@@ -3300,7 +4072,10 @@ watch(currentLogText, async () => {
               <input v-model="elyForm.totp" class="input" :placeholder="t('elybyTotpPh')" @keydown.enter="doElybyLogin" />
               <div v-if="elyForm.error" class="xs" style="color:#ff7b7b">{{ elyForm.error }}</div>
               <div class="row space-between" style="margin-top:0.4rem">
-                <button class="btn quiet sm" @click="openUrl('https://account.ely.by/register')"><ExternalLink :size="14" /> {{ t('elybyRegister') }}</button>
+                <div class="row gap-2">
+                  <button class="btn quiet sm" @click="openUrl('https://account.ely.by/login')"><ExternalLink :size="14" /> {{ t('elybyBrowserLogin') }}</button>
+                  <button class="btn quiet sm" @click="openUrl('https://account.ely.by/register')">{{ t('elybyRegister') }}</button>
+                </div>
                 <button class="btn brand" :disabled="elyForm.loading" @click="doElybyLogin">
                   <RefreshCw v-if="elyForm.loading" :size="15" class="spin" />
                   {{ t('elybySignIn') }}
@@ -3673,6 +4448,188 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
 
+    <!-- ============ Friend Mini-Profile modal ============ -->
+    <Transition name="modal">
+      <div v-if="activeFriendProfile" class="modal-back" @click.self="friendProfileName = null">
+        <div class="modal" style="width:29rem">
+          <div class="row space-between" style="margin-bottom:1rem">
+            <div class="row gap-3" style="min-width:0">
+              <div class="friend-ava lg">
+                <img :src="friendAvatar(activeFriendProfile.name, activeFriendProfile.avatar)" alt="" />
+                <span class="friend-dot" :class="{ on: activeFriendProfile.online }"></span>
+              </div>
+              <div style="min-width:0">
+                <div class="row gap-2" style="align-items:center">
+                  <h2 class="modal-title truncate">{{ activeFriendProfile.name }}</h2>
+                  <span class="tag xs">{{ activeFriendProfile.accountType === 'elyby' ? 'Ely.by' : t('offlineAccount') }}</span>
+                </div>
+                <div class="xs" :class="activeFriendProfile.playing ? 'brand-text' : 'secondary'" style="margin-top:0.2rem">
+                  {{ activeFriendProfile.playing ? t('friendPlaying', { name: activeFriendProfile.playing }) : activeFriendProfile.online ? t('friendOnline') : (activeFriendProfile.lastSeen ? t('friendLastSeen', { rel: fmtRel(activeFriendProfile.lastSeen) }) : t('friendOffline')) }}
+                </div>
+                <div v-if="activeFriendProfile.bio" class="secondary xs" style="margin-top:0.25rem">{{ activeFriendProfile.bio }}</div>
+              </div>
+            </div>
+            <button class="btn quiet icon sm" @click="friendProfileName = null"><X :size="18" /></button>
+          </div>
+
+          <div class="field">
+            <label>{{ t('friendQuickShareTitle') }}</label>
+            <div v-if="!instances.length" class="secondary small" style="padding:0.5rem 0">{{ t('friendNoBuildsToSend') }}</div>
+            <div v-else class="existing-inst-list" style="max-height:15rem">
+              <div v-for="inst in instances" :key="inst.id" class="existing-inst-row">
+                <img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" class="existing-inst-ico" />
+                <div v-else class="existing-inst-ico ph" :style="{ background: colorFor(inst.id) }">{{ inst.name.charAt(0).toUpperCase() }}</div>
+                <div class="grow" style="min-width:0">
+                  <div class="contrast bold small truncate">{{ inst.name }}</div>
+                  <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }} · {{ Object.keys(inst.installedFiles || {}).length }}</div>
+                </div>
+                <span v-if="inst.syncedTo?.includes(activeFriendProfile.name)" class="tag xs" style="color:var(--color-brand)">{{ t('friendSyncedBadge') }}</span>
+                <button class="btn brand sm" @click="sendBuildToFriend(activeFriendProfile, inst)">
+                  <LinkIcon :size="13" /> {{ t('friendSendThisBtn') }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="row space-between gap-2" style="margin-top:1.15rem">
+            <button class="btn red-soft sm" @click="friendsSend({ t: 'remove', name: activeFriendProfile.name }); friendProfileName = null">
+              <Trash2 :size="14" /> {{ t('friendRemove') }}
+            </button>
+            <button class="btn" @click="friendProfileName = null">{{ t('close') }}</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- ============ Pre-launch Missing Dependencies modal ============ -->
+    <Transition name="modal">
+      <div v-if="preLaunchDepsModal" class="modal-back" @click.self="preLaunchDepsModal = null">
+        <div class="modal" style="width:30rem">
+          <div class="row space-between" style="margin-bottom:0.6rem">
+            <h2 class="modal-title row gap-2"><AlertCircle :size="18" style="color:#f5a64b" /> {{ t('preLaunchDepsTitle') }}</h2>
+            <button class="btn quiet icon sm" @click="preLaunchDepsModal = null"><X :size="18" /></button>
+          </div>
+          <p class="secondary small" style="margin-bottom:0.85rem">{{ t('preLaunchDepsDesc', { name: preLaunchDepsModal.inst.name }) }}</p>
+          <div class="existing-inst-list" style="max-height:15rem">
+            <div v-for="d in preLaunchDepsModal.deps" :key="d.slug" class="existing-inst-row" style="cursor:default">
+              <img v-if="d.icon_url" :src="d.icon_url" alt="" class="existing-inst-ico" />
+              <div v-else class="existing-inst-ico ph"><Box :size="15" /></div>
+              <div class="grow" style="min-width:0">
+                <div class="contrast bold small truncate">{{ d.title }}</div>
+                <div class="secondary xs truncate">{{ d.required_by?.join(', ') || d.slug }}</div>
+              </div>
+            </div>
+          </div>
+          <div class="row space-between gap-2" style="margin-top:1.15rem">
+            <button class="btn sm" :disabled="preLaunchInstalling" @click="(() => { const m = preLaunchDepsModal; preLaunchDepsModal = null; play(m.inst, m.serverOverride, true); })()">
+              {{ t('launchAnyway') }}
+            </button>
+            <div class="row gap-2">
+              <button class="btn" :disabled="preLaunchInstalling" @click="preLaunchDepsModal = null">{{ t('cancel') }}</button>
+              <button class="btn brand" :disabled="preLaunchInstalling" @click="installPreLaunchDepsAndPlay">
+                <RefreshCw v-if="preLaunchInstalling" :size="15" class="spin" />
+                <Download v-else :size="15" />
+                {{ t('installAndPlay') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- ============ Pinned Server Quick-Launch modal ============ -->
+    <Transition name="modal">
+      <div v-if="activeServerModal" class="modal-back" @click.self="activeServerModal = null">
+        <div class="modal" style="width:29rem">
+          <div class="row space-between" style="margin-bottom:1rem">
+            <div class="row gap-3" style="min-width:0">
+              <img v-if="activeServerModal.iconUrl" :src="activeServerModal.iconUrl" alt="" class="task-ico" style="width:2.75rem;height:2.75rem;border-radius:10px" />
+              <div v-else class="task-ico ph" style="width:2.75rem;height:2.75rem;border-radius:10px;font-weight:800" :style="{ background: colorFor(activeServerModal.id) }">{{ activeServerModal.title.charAt(0).toUpperCase() }}</div>
+              <div style="min-width:0">
+                <h2 class="modal-title truncate">{{ activeServerModal.title }}</h2>
+                <div class="row gap-2 small secondary" style="margin-top:0.15rem; flex-wrap:wrap">
+                  <span class="truncate">{{ activeServerModal.address }}</span>
+                  <button class="btn quiet icon sm" :title="t('copyIpBtn')" @click="copyServerIp(activeServerModal.address)"><Copy :size="13" /></button>
+                  <span v-if="serverMeta[activeServerModal.slug]?.online != null" class="srv-online" style="font-size:0.78rem">
+                    <span class="srv-dot"></span>
+                    {{ serverMeta[activeServerModal.slug].online.toLocaleString('ru-RU') }}
+                    <template v-if="serverMeta[activeServerModal.slug]?.latencyMs != null"> · {{ serverMeta[activeServerModal.slug].latencyMs }} {{ t('msUnit') }}</template>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <button class="btn quiet icon sm" @click="activeServerModal = null"><X :size="18" /></button>
+          </div>
+
+          <div class="field">
+            <label>{{ t('serverSelectInstance') }}</label>
+            <div v-if="!instances.length" class="secondary small" style="padding:0.5rem 0">{{ t('serverNoInstance') }}</div>
+            <div v-else class="existing-inst-list">
+              <div v-for="inst in instances" :key="inst.id" class="existing-inst-row"
+                   :class="{ active: activeServerModal.instanceId === inst.id }"
+                   @click="activeServerModal.instanceId = inst.id">
+                <img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" class="existing-inst-ico" />
+                <div v-else class="existing-inst-ico ph" :style="{ background: colorFor(inst.id) }">{{ inst.name.charAt(0).toUpperCase() }}</div>
+                <div class="grow" style="min-width:0">
+                  <div class="contrast bold small truncate">{{ inst.name }}</div>
+                  <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
+                </div>
+                <Check v-if="activeServerModal.instanceId === inst.id" :size="16" class="brand-text" />
+              </div>
+            </div>
+          </div>
+
+          <div class="row space-between gap-2" style="margin-top:1.25rem">
+            <button class="btn red-soft sm" @click="unpinServer(activeServerModal.id)">
+              <Trash2 :size="14" /> {{ t('unpinServer') }}
+            </button>
+            <div class="row gap-2">
+              <button v-if="activeServerModal.instanceId && isRunning(activeServerModal.instanceId)" class="btn red" @click="stop(instById(activeServerModal.instanceId))">
+                <Square :size="14" fill="currentColor" /> {{ t('stop') }}
+              </button>
+              <button v-else class="btn brand" :disabled="!activeServerModal.instanceId || !instById(activeServerModal.instanceId)" @click="launchPinnedServer(activeServerModal)">
+                <Play :size="16" /> {{ t('play') }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- ============ Update Preview modal ============ -->
+    <Transition name="modal">
+      <div v-if="updatePreviewModal" class="modal-back" @click.self="updatePreviewModal = null">
+        <div class="modal" style="width:32rem">
+          <div class="row space-between" style="margin-bottom:0.75rem">
+            <h2 class="modal-title">{{ t('updatePreviewTitle') }}</h2>
+            <button class="btn quiet icon sm" @click="updatePreviewModal = null"><X :size="18" /></button>
+          </div>
+          <div class="existing-inst-list" style="max-height:20rem">
+            <label v-for="u in updatePreviewModal.items" :key="u.old_file" class="existing-inst-row" style="cursor:pointer">
+              <input type="checkbox" v-model="u.selected" style="accent-color:var(--color-brand)" />
+              <img v-if="u.icon_url" :src="u.icon_url" alt="" class="existing-inst-ico" />
+              <div v-else class="existing-inst-ico ph"><Box :size="15" /></div>
+              <div class="grow" style="min-width:0">
+                <div class="contrast bold small truncate">{{ u.title }}</div>
+                <div class="secondary xs truncate">{{ formatUpdateDiff(u, updatePreviewModal.inst.version) }}</div>
+              </div>
+            </label>
+          </div>
+          <div class="row space-between gap-2" style="margin-top:1.1rem">
+            <button class="btn sm quiet" @click="(() => { const all = updatePreviewModal.items.every(x => x.selected); updatePreviewModal.items.forEach(x => x.selected = !all); })()">
+              {{ updatePreviewModal.items.every(x => x.selected) ? t('deselectAll') : t('selectAll') }}
+            </button>
+            <div class="row gap-2">
+              <button class="btn" @click="updatePreviewModal = null">{{ t('cancel') }}</button>
+              <button class="btn brand" :disabled="!updatePreviewModal.items.some(x => x.selected)" @click="confirmUpdateSelected">
+                <ArrowUpCircle :size="16" /> {{ t('updateSelected', { n: updatePreviewModal.items.filter(x => x.selected).length }) }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <!-- ============ Screenshot lightbox ============ -->
     <Transition name="modal">
       <div v-if="lightboxShot" class="modal-back" @click="lightboxShot = null">
@@ -3782,7 +4739,7 @@ watch(currentLogText, async () => {
 
 /* sidebar */
 .sidebar { background: var(--surface-1-5); border-left: 1px solid var(--surface-4); padding: 1.25rem 1rem; overflow-y: auto; min-width: 0; }
-.side-card { background: var(--surface-3); border-radius: var(--radius-lg); padding: 0.75rem; margin-bottom: 0.5rem; box-shadow: none; }
+.side-card { background: var(--surface-card, var(--surface-3)); border: 1px solid var(--card-border, transparent); border-radius: var(--radius-lg); padding: 0.75rem; margin-bottom: 0.5rem; box-shadow: none; }
 .side-clickable { cursor: pointer; transition: background-color 0.16s ease; }
 .side-clickable:hover { background: var(--surface-3-5); }
 .avatar { width: 2.5rem; height: 2.5rem; border-radius: var(--radius-sm); position: relative; overflow: hidden; background: var(--surface-5); display: grid; place-items: center; font-weight: 800; color: var(--color-contrast); flex-shrink: 0; }
@@ -3818,7 +4775,7 @@ watch(currentLogText, async () => {
 .tab { padding: 0.6rem 1rem; font-weight: 700; color: var(--color-base); border-bottom: 2px solid transparent; margin-bottom: -2px; transition: color 0.16s ease, border-color 0.18s ease; }
 .tab:hover { color: var(--color-contrast); }
 .tab.active { color: var(--color-brand); border-bottom-color: var(--color-brand); }
-.pill-group { display: flex; flex-wrap: wrap; max-width: 100%; background: var(--surface-3); border-radius: var(--radius-lg); padding: 0.25rem; gap: 0.25rem; }
+.pill-group { display: flex; flex-wrap: wrap; max-width: 100%; background: var(--surface-card, var(--surface-3)); border: 1px solid var(--card-border, transparent); border-radius: var(--radius-lg); padding: 0.25rem; gap: 0.25rem; }
 .pill {
   padding: 0.35rem 0.9rem; border-radius: 999px; font-weight: 600; font-size: 0.875rem; white-space: nowrap;
   transition: background-color 0.16s ease, color 0.16s ease;
@@ -3949,6 +4906,33 @@ watch(currentLogText, async () => {
 .browse-controls { margin-bottom: 0.75rem; flex-wrap: wrap; }
 .select-wrap { position: relative; display: inline-flex; align-items: center; }
 .select-compact { width: auto !important; min-width: 0; padding: 0 1.85rem 0 0.75rem !important; height: 2.25rem; }
+.cselect { position: relative; display: inline-block; }
+.cselect-btn { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0 0.75rem !important; cursor: pointer; background: var(--surface-card, var(--surface-3)); color: var(--color-contrast); border: 1px solid var(--card-border, var(--surface-5)); border-radius: var(--radius-md); font-weight: 600; }
+.cselect-btn:hover { border-color: var(--color-brand); }
+.cselect-chev { transition: transform 0.16s ease; opacity: 0.75; }
+.cselect-chev.open { transform: rotate(180deg); }
+.cselect-menu { position: absolute; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content; background: var(--surface-card, var(--surface-3)); border: 1px solid var(--card-border, var(--surface-5)); border-radius: var(--radius-md); padding: 0.25rem; z-index: 90; box-shadow: var(--shadow-floating); display: flex; flex-direction: column; gap: 2px; }
+.cselect-opt { text-align: left; padding: 0.4rem 0.65rem; border-radius: var(--radius-sm); background: transparent; color: var(--color-base); font-size: 0.85rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.cselect-opt:hover { background: var(--surface-4); color: var(--color-contrast); }
+.cselect-opt.active { background: rgba(27, 217, 106, 0.16); color: var(--color-brand); }
+.nav-srv { position: relative; }
+.friend-ava { position: relative; width: 2.1rem; height: 2.1rem; border-radius: 8px; background: var(--surface-4); flex-shrink: 0; }
+.friend-ava.sm { width: 1.85rem; height: 1.85rem; border-radius: 6px; }
+.friend-ava.lg { width: 3.1rem; height: 3.1rem; border-radius: 12px; }
+.friend-ava img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.friend-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--color-secondary); border: 2px solid var(--surface-2); }
+.friend-dot.on { background: var(--color-brand); box-shadow: 0 0 6px var(--color-brand); }
+.friend-ava.lg .friend-dot { width: 12px; height: 12px; }
+.nav-srv-badge { position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px; border-radius: 50%; background: var(--surface-2); border: 1.5px solid var(--surface-5); display: flex; align-items: center; justify-content: center; color: var(--color-brand); }
+.nav-pop-enter-active { animation: navPopIn 0.36s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.nav-pop-leave-active { transition: transform 0.2s ease, opacity 0.2s ease; }
+.nav-pop-leave-to { transform: scale(0.4); opacity: 0; }
+.nav-pop-move { transition: transform 0.25s ease; }
+@keyframes navPopIn {
+  0% { opacity: 0; transform: translateX(-14px) scale(0.35); }
+  70% { opacity: 1; transform: translateX(0) scale(1.1); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
 .select-chev { position: absolute; right: 0.55rem; color: var(--color-secondary); pointer-events: none; }
 .pager { display: flex; align-items: center; gap: 0.25rem; background: var(--surface-3); border-radius: 999px; padding: 0.25rem; }
 .pg {
@@ -3962,8 +4946,8 @@ watch(currentLogText, async () => {
 .hit-list { display: flex; flex-direction: column; gap: 0.75rem; transition: opacity 0.15s ease; }
 .hit-list.dim { opacity: 0.6; pointer-events: none; }
 .hit {
-  display: flex; align-items: stretch; gap: 1rem; padding: 1rem; background: var(--surface-3);
-  border-radius: var(--radius-xl); cursor: pointer; box-shadow: var(--shadow-card);
+  display: flex; align-items: stretch; gap: 1rem; padding: 1rem; background: var(--surface-card, var(--surface-3));
+  border: 1px solid var(--card-border, transparent); border-radius: var(--radius-xl); cursor: pointer; box-shadow: var(--shadow-card);
   content-visibility: auto; contain-intrinsic-size: 128px;
   transition: background-color 0.16s ease, transform 0.12s var(--ease-out-expo);
 }
@@ -3980,8 +4964,8 @@ watch(currentLogText, async () => {
 .tag {
   display: inline-flex; align-items: center; gap: 0.35rem;
   font-size: 0.8125rem; font-weight: 600; line-height: 1.25;
-  color: #b0bac5; background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--tag-color, #b0bac5); background: var(--tag-bg, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--tag-border, rgba(255, 255, 255, 0.08));
   border-radius: 999px; padding: 0.22rem 0.62rem;
 }
 .tag-fabric { color: var(--color-platform-fabric); }
@@ -3993,7 +4977,7 @@ watch(currentLogText, async () => {
 .tag-canvas { color: var(--color-yellow); }
 .hit-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 0.5rem; flex-shrink: 0; text-align: right; }
 .hit-action-btn {
-  height: 2.35rem; min-width: 9.75rem; padding: 0 1rem; border-radius: 10px; font-size: 0.875rem; font-weight: 700;
+  height: 2.35rem; min-width: 12.25rem; padding: 0 1rem; border-radius: 10px; font-size: 0.875rem; font-weight: 700;
   justify-content: center; white-space: nowrap;
   background: transparent; border: 1.5px solid var(--color-brand); color: var(--color-brand);
 }
@@ -4085,4 +5069,153 @@ watch(currentLogText, async () => {
 .toast { padding: 0.75rem 1rem; border-radius: var(--radius-lg); background: var(--surface-4); color: var(--color-contrast); box-shadow: var(--shadow-floating); font-size: 0.9rem; border-left: 4px solid var(--color-blue); user-select: text; word-break: break-word; }
 .toast.success { border-left-color: var(--color-brand); }
 .toast.error { border-left-color: var(--color-red); }
+
+/* Modrinth-style Settings Modal */
+.settings-modal {
+  width: 54rem; max-width: calc(100vw - 2rem); height: 37rem; max-height: calc(100vh - 3rem);
+  padding: 0; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface-2); border: 1px solid var(--surface-4);
+}
+.settings-modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0.9rem 1.25rem; border-bottom: 1px solid var(--surface-3-5); flex-shrink: 0;
+}
+.settings-modal-body {
+  display: flex; flex: 1; min-height: 0;
+}
+.settings-nav {
+  width: 13.75rem; flex-shrink: 0; background: var(--surface-1-5);
+  border-right: 1px solid var(--surface-3-5); display: flex; flex-direction: column; justify-content: space-between;
+}
+.settings-nav-scroll {
+  padding: 0.75rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.2rem;
+}
+.settings-nav-group {
+  font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; color: var(--color-secondary);
+  padding: 0.65rem 0.65rem 0.25rem; text-transform: uppercase;
+}
+.settings-nav-group:first-child { padding-top: 0.2rem; }
+.settings-nav-item {
+  display: flex; align-items: center; gap: 0.6rem; width: 100%; text-align: left;
+  padding: 0.5rem 0.7rem; border-radius: var(--radius-md); font-size: 0.88rem; font-weight: 600;
+  color: var(--color-base); transition: background-color 0.14s ease, color 0.14s ease;
+}
+.settings-nav-item:hover { background: var(--surface-3); color: var(--color-contrast); }
+.settings-nav-item.active {
+  background: var(--color-brand-highlight); color: var(--color-brand);
+}
+.settings-nav-foot {
+  display: flex; align-items: center; gap: 0.65rem; padding: 0.75rem 0.9rem;
+  border-top: 1px solid var(--surface-3-5);
+}
+.settings-foot-logo { width: 1.75rem; height: 1.75rem; border-radius: 6px; object-fit: contain; }
+.settings-pane {
+  flex: 1; padding: 1.35rem 1.65rem; overflow-y: auto;
+}
+.settings-sec-title { font-size: 1rem; font-weight: 800; color: var(--color-contrast); }
+.settings-sep { height: 1px; background: var(--surface-3-5); margin: 1.25rem 0; }
+.settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+
+/* Theme preview cards (2 rows x 3 columns) */
+.theme-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem;
+}
+.theme-card {
+  border-radius: var(--radius-lg); overflow: hidden; background: var(--surface-3);
+  border: 2px solid transparent; text-align: left;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+.theme-card:hover { transform: translateY(-2px); border-color: var(--surface-5); }
+.theme-card.active { border-color: var(--color-brand); }
+.theme-preview {
+  height: 5.1rem; padding: 0.7rem; display: flex; align-items: center; justify-content: center;
+}
+.prev-dark { background: #16181c; }
+.prev-dark .tp-box { background: #222429; border: 1px solid #34363c; }
+.prev-dark .tp-sq { background: #2e3137; }
+.prev-dark .tp-l1 { background: #b0bac5; }
+.prev-dark .tp-l2 { background: #646c75; }
+
+.prev-light { background: #eef1f5; }
+.prev-light .tp-box { background: #ffffff; border: 1px solid #d3dae5; }
+.prev-light .tp-sq { background: #e8ecf2; }
+.prev-light .tp-l1 { background: #2d3643; }
+.prev-light .tp-l2 { background: #9aa5b5; }
+
+.prev-oled { background: #000000; }
+.prev-oled .tp-box { background: #0a0b0e; border: 1px solid #1a1d24; }
+.prev-oled .tp-sq { background: #14161b; }
+.prev-oled .tp-l1 { background: #b0bac5; }
+.prev-oled .tp-l2 { background: #42444a; }
+
+.prev-glass {
+  background: radial-gradient(circle at 80% 20%, rgba(190, 205, 225, 0.24), transparent 55%),
+              linear-gradient(155deg, #1b2026 0%, #090b0e 65%, #050608 100%);
+}
+.prev-glass .tp-box {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(8px);
+}
+.prev-glass .tp-sq { background: rgba(255, 255, 255, 0.22); }
+.prev-glass .tp-l1 { background: rgba(255, 255, 255, 0.85); }
+.prev-glass .tp-l2 { background: rgba(255, 255, 255, 0.45); }
+
+.tp-box {
+  width: 100%; height: 100%; border-radius: 8px; padding: 0.55rem;
+  display: flex; align-items: center; gap: 0.5rem;
+}
+.tp-sq { width: 1.5rem; height: 1.5rem; border-radius: 5px; flex-shrink: 0; }
+.tp-lines { flex: 1; display: flex; flex-direction: column; gap: 0.35rem; }
+.tp-l1 { height: 0.38rem; width: 85%; border-radius: 999px; }
+.tp-l2 { height: 0.38rem; width: 55%; border-radius: 999px; }
+
+.theme-card-foot {
+  display: flex; align-items: center; gap: 0.45rem; padding: 0.55rem 0.65rem;
+  background: var(--surface-2-5); color: var(--color-contrast);
+}
+.theme-radio {
+  width: 0.85rem; height: 0.85rem; border-radius: 999px; border: 2px solid var(--color-secondary);
+  position: relative; flex-shrink: 0;
+}
+.theme-radio.checked { border-color: var(--color-brand); }
+.theme-radio.checked::after {
+  content: ''; position: absolute; inset: 2px; border-radius: 999px; background: var(--color-brand);
+}
+
+.contents.hide-sb { grid-template-columns: 1fr; }
+.theme-card.locked { opacity: 0.65; cursor: not-allowed; }
+.theme-card.locked:hover { transform: none; border-color: transparent; }
+.prev-soon { background: #14161a; }
+.tp-lock { width: 2.4rem; height: 2.4rem; border-radius: 999px; background: rgba(255,255,255,0.08); display: grid; place-items: center; color: var(--color-secondary); }
+.lang-warn {
+  display: flex; align-items: flex-start; gap: 0.65rem; padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.42); color: var(--color-contrast);
+}
+.lang-list { display: flex; flex-direction: column; gap: 0.35rem; }
+.lang-row {
+  display: flex; align-items: center; gap: 0.65rem; width: 100%;
+  padding: 0.65rem 0.85rem; border-radius: var(--radius-md);
+  background: var(--surface-3); border: 1px solid transparent; transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.lang-row:hover { background: var(--surface-3-5); }
+.lang-row.active { border-color: var(--color-brand); background: var(--color-brand-highlight); }
+.lang-flag-svg { width: 1.25rem; height: 0.85rem; border-radius: 3px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255,255,255,0.12); }
+.ram-marks { position: relative; height: 1.5rem; margin-top: 0.25rem; }
+.ram-mark {
+  position: absolute; top: 0; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  color: var(--color-secondary); font-size: 0.72rem; font-weight: 700;
+}
+.ram-mark-dot { width: 3px; height: 6px; border-radius: 999px; background: var(--surface-5); }
+.ram-mark.active .ram-mark-dot { background: var(--color-brand); }
+.ram-mark.active .ram-mark-lbl { color: var(--color-brand); }
+.storage-bar {
+  display: flex; height: 0.55rem; width: 100%; border-radius: 999px;
+  overflow: hidden; background: var(--surface-4);
+}
+.sb-inst { background: #4f9cff; height: 100%; transition: width 0.25s ease; }
+.sb-cache { background: #96a2b0; height: 100%; transition: width 0.25s ease; }
+.sb-dot { width: 0.55rem; height: 0.55rem; border-radius: 999px; display: inline-block; }
 </style>

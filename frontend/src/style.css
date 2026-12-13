@@ -445,3 +445,135 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
   transition: left 0.15s var(--ease-soft), top 0.15s var(--ease-soft), opacity 0.12s var(--ease-soft), transform 0.14s var(--ease-soft);
 }
 .tooltip.show { opacity: 1; transform: translate(0, 0) scale(1); }
+
+
+/* ---------- Themes (OLED / Light / Liquid Glass) ---------- */
+[data-theme="oled"] {
+  --surface-1: #060606;
+  --surface-1-5: #000000;
+  --surface-2: #0c0c0c;
+  --surface-2-5: #121212;
+  --surface-3: #000000;
+  --surface-card: #0c0c0c;
+  --surface-3-5: #161616;
+  --surface-4: #171717;
+  --surface-5: #242424;
+  --card-border: #1e1e1e;
+  --color-bg: #000000;
+  --color-text-primary: #ffffff;
+  --color-text-default: #b5b5b5;
+  --color-text-tertiary: #848484;
+  --color-button-bg: #151515;
+  --color-button-border: #262626;
+  --color-divider-dark: #404040;
+  --tag-bg: #141414;
+  --tag-border: #242424;
+  --tag-color: #b5b5b5;
+}
+
+[data-theme="oled"] .card,
+[data-theme="oled"] .input,
+[data-theme="oled"] .btn:not(.brand):not(.red):not(.quiet) {
+  border: 1px solid #222222;
+}
+
+[data-theme="light"] {
+  --surface-1: #eef1f5;
+  --surface-1-5: #f6f7f9;
+  --surface-2: #ffffff;
+  --surface-2-5: #f4f6f9;
+  --surface-3: #f6f7f9;
+  --surface-card: #ffffff;
+  --surface-3-5: #f9fafb;
+  --surface-4: #ffffff;
+  --surface-5: #dde2eb;
+  --card-border: #e1e5ed;
+  --color-bg: #f6f7f9;
+  --color-text-primary: #14181f;
+  --color-text-default: #3a4454;
+  --color-text-tertiary: #647082;
+  --color-button-bg: #ffffff;
+  --color-button-border: #d8dee8;
+  --color-accent-contrast: #ffffff;
+  --color-divider-dark: #c5ccd8;
+  --tag-bg: #f3f5f8;
+  --tag-border: #e2e6ee;
+  --tag-color: #4a5565;
+  --shadow-card: 0 3px 10px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-floating: 0 12px 32px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .card,
+[data-theme="light"] .input,
+[data-theme="light"] .btn:not(.brand):not(.red):not(.quiet) {
+  border: 1px solid #dde2eb;
+}
+
+[data-theme="light"] .btn.brand:hover:not(:disabled) {
+  background: #009950;
+}
+
+[data-theme="liquid-glass"] {
+  --surface-1: rgba(10, 10, 12, 0.16);
+  --surface-1-5: rgba(12, 12, 14, 0.34);
+  --surface-2: rgba(14, 14, 16, 0.64);
+  --surface-2-5: rgba(255, 255, 255, 0.06);
+  --surface-3: transparent;
+  --surface-card: rgba(14, 14, 16, 0.12);
+  --surface-3-5: rgba(255, 255, 255, 0.10);
+  --surface-4: rgba(255, 255, 255, 0.09);
+  --surface-5: rgba(255, 255, 255, 0.22);
+  --card-border: rgba(255, 255, 255, 0.24);
+  --color-bg: transparent;
+  --color-button-border: rgba(255, 255, 255, 0.22);
+  --tag-bg: rgba(255, 255, 255, 0.09);
+  --tag-border: rgba(255, 255, 255, 0.20);
+  --tag-color: #ececec;
+  --shadow-card:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    0 10px 30px rgba(0, 0, 0, 0.34);
+  --shadow-floating:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.50),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.14),
+    0 22px 58px rgba(0, 0, 0, 0.50);
+}
+
+.lg-canvas {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  z-index: 0; pointer-events: none;
+}
+
+[data-theme="liquid-glass"] .titlebar,
+[data-theme="liquid-glass"] .navbar,
+[data-theme="liquid-glass"] .contents {
+  position: relative; z-index: 1;
+}
+
+[data-theme="liquid-glass"] .shell {
+  background: transparent !important;
+}
+
+[data-theme="liquid-glass"] .sidebar {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+[data-theme="liquid-glass"] .hit,
+[data-theme="liquid-glass"] .pop-card,
+[data-theme="liquid-glass"] .inst-card,
+[data-theme="liquid-glass"] .card,
+[data-theme="liquid-glass"] .side-card,
+[data-theme="liquid-glass"] .cselect-menu,
+[data-theme="liquid-glass"] .tasks-pop {
+  background-color: rgba(12, 12, 14, 0.12);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--shadow-card);
+}
+
+[data-theme="liquid-glass"] .modal {
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  background-color: rgba(12, 12, 14, 0.58);
+  box-shadow: var(--shadow-floating);
+}
