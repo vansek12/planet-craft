@@ -202,7 +202,7 @@ export const MESSAGES = {
     friendsOnlineTotal: 'онлайн: {n}',
     friendsStatus_error: 'нет связи',
     friendsSetup: 'Укажите адрес сервера друзей в',
-    friendAddPlaceholder: 'Ник#1234',
+    friendAddPlaceholder: '@логин',
     friendRequestNew: 'Новая заявка в друзья',
     friendShareNew: '{name} прислал(а) сборку',
     friendWantsToAdd: 'хочет добавить вас в друзья',

@@ -1895,6 +1895,24 @@ function launchPinnedServer(srv) {
   activeServerModal.value = null;
   play(inst, srv.address);
 }
+async function copyText(text) {
+  const s = String(text ?? '');
+  if (!s) return;
+  try {
+    await navigator.clipboard.writeText(s);
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = s;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {}
+  }
+}
 async function copyServerIp(hOrAddr) {
   const addr = typeof hOrAddr === 'string' ? hOrAddr : await resolveServerAddress(hOrAddr);
   if (!addr) { notify(t('serverNoAddress'), 'error'); return; }
