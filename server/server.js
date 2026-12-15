@@ -9,9 +9,17 @@ const path = require('path');
 const PORT = Number(process.env.PORT) || 8787;
 const FILE = path.join(__dirname, 'data.json');
 const NAME_RE = /^[\w\-]{2,24}(?:#\d{4})?$/;
+const LOGIN_RE = /^[a-zA-Z0-9_.\-]{3,24}$/;
 
-let db = { users: {}, friends: {}, pending: {}, inbox: {}, syncs: {} };
-try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* первый запуск */ }
+let db = { schema: 2, users: {}, friends: {}, pending: {}, inbox: {}, syncs: {} };
+try {
+  const loaded = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  if (loaded && loaded.schema === 2) {
+    db = { ...db, ...loaded };
+  } else {
+    fs.writeFileSync(FILE, JSON.stringify(db));
+  }
+} catch { /* первый запуск */ }
 let saveTimer = null;
 const save = () => {
   clearTimeout(saveTimer);
@@ -26,20 +34,45 @@ const cleanAvatar = (v) => {
 };
 const key = (n) => String(n || '').trim().toLowerCase();
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const hashPass = (pw) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(pw), salt, 32).toString('hex');
+  return `${salt}:${hash}`;
+};
+const verifyPass = (pw, stored) => {
+  if (typeof stored !== 'string' || !stored.includes(':')) return false;
+  const [salt, orig] = stored.split(':');
+  const hash = crypto.scryptSync(String(pw), salt, 32).toString('hex');
+  try { return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(orig, 'hex')); } catch { return false; }
+};
 const online = new Map(); // key -> { ws, name, playing }
 
 const list = (o, k) => (o[k] ||= []);
 const areFriends = (a, b) => list(db.friends, a).includes(b);
+const addUniqueFriend = (a, b) => {
+  if (!a || !b || a === b) return;
+  if (!list(db.friends, a).includes(b)) list(db.friends, a).push(b);
+  if (!list(db.friends, b).includes(a)) list(db.friends, b).push(a);
+};
 
 function stateFor(k) {
+  const seen = new Set();
+  const uniqueFriends = [];
+  for (const f of list(db.friends, k)) {
+    const fk = key(f);
+    if (!fk || fk === k || seen.has(fk)) continue;
+    seen.add(fk);
+    uniqueFriends.push(fk);
+  }
   return {
     t: 'state',
     onlineCount: online.size,
-    friends: list(db.friends, k).map((f) => {
+    friends: uniqueFriends.map((f) => {
       const u = db.users[f] || {};
       const on = online.get(f);
       return {
         name: u.name || f,
+        login: u.login || u.name || f,
         nick: u.nick || (u.name || f).split('#')[0],
         online: Boolean(on),
         playing: on?.playing || null,
@@ -85,36 +118,86 @@ wss.on('connection', (ws) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
 
-    if (m.t === 'hello') {
-      if (typeof m.name !== 'string' || !NAME_RE.test(m.name) || typeof m.token !== 'string' || m.token.length < 16) {
-        return err('Неверное имя или токен');
+    const finishAuth = (k, displayName, m) => {
+      const prev = online.get(k);
+      if (prev && prev.ws !== ws) prev.ws.close();
+      me = k;
+      online.set(k, { ws, name: displayName, playing: null });
+      push(k);
+      pushFriendsOf(k);
+      broadcastStats();
+    };
+
+    if (m.t === 'register') {
+      const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
+      const pw = typeof m.password === 'string' ? m.password : '';
+      if (!LOGIN_RE.test(login)) return err('Логин: 3–24 символа (латиница, цифры, _ . -)');
+      if (pw.length < 4 || pw.length > 64) return err('Пароль должен быть от 4 до 64 символов');
+      const k = key(login);
+      if (db.users[k] && (db.users[k].pwHash || db.users[k].h)) {
+        return err('Этот логин уже занят');
       }
-      const k = key(m.name);
-      const u = db.users[k];
-      if (u && u.h && u.h !== sha(m.token)) return err('Этот ник уже занят другим устройством');
-      const avatar = typeof m.avatar === 'string' ? (cleanAvatar(m.avatar) || (m.avatar === '' ? '' : (u?.avatar || ''))) : (u?.avatar || '');
+      const token = crypto.randomBytes(24).toString('hex');
+      const nick = typeof m.nick === 'string' && m.nick.trim() ? m.nick.trim().slice(0, 24) : login;
+      const avatar = typeof m.avatar === 'string' ? cleanAvatar(m.avatar) : '';
       const accountType = m.accountType === 'elyby' ? 'elyby' : 'offline';
-      const bio = typeof m.bio === 'string' ? m.bio.slice(0, 160) : (u?.bio || '');
-      const nick = typeof m.nick === 'string' && m.nick.trim() ? m.nick.trim().slice(0, 24) : m.name.split('#')[0];
+      const bio = typeof m.bio === 'string' ? m.bio.slice(0, 160) : '';
       db.users[k] = {
-        name: m.name,
+        name: login,
+        login,
         nick,
-        h: u && u.h ? u.h : sha(m.token),
+        pwHash: hashPass(pw),
+        h: sha(token),
         avatar,
         accountType,
         bio,
         lastSeen: now,
       };
       save();
-      const prev = online.get(k);
-      if (prev && prev.ws !== ws) prev.ws.close();
-      me = k;
-      online.set(k, { ws, name: m.name, playing: null });
-      push(k);
-      pushFriendsOf(k);
-      broadcastStats();
+      ws.send(JSON.stringify({ t: 'auth_ok', login, token }));
+      finishAuth(k, login, m);
       return;
     }
+
+    if (m.t === 'login') {
+      const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
+      const pw = typeof m.password === 'string' ? m.password : '';
+      const k = key(login);
+      const u = db.users[k];
+      if (!u || !u.pwHash || !verifyPass(pw, u.pwHash)) {
+        return err('Неверный логин или пароль');
+      }
+      const token = crypto.randomBytes(24).toString('hex');
+      u.h = sha(token);
+      if (typeof m.nick === 'string' && m.nick.trim()) u.nick = m.nick.trim().slice(0, 24);
+      if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : u.avatar);
+      if (m.accountType === 'elyby' || m.accountType === 'offline') u.accountType = m.accountType;
+      u.lastSeen = now;
+      save();
+      ws.send(JSON.stringify({ t: 'auth_ok', login: u.login || u.name, token }));
+      finishAuth(k, u.login || u.name, m);
+      return;
+    }
+
+    if (m.t === 'auth_token') {
+      const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
+      const token = typeof m.token === 'string' ? m.token : '';
+      const k = key(login);
+      const u = db.users[k];
+      if (!u || !token || u.h !== sha(token)) {
+        ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
+        return;
+      }
+      if (typeof m.nick === 'string' && m.nick.trim()) u.nick = m.nick.trim().slice(0, 24);
+      if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : u.avatar);
+      if (m.accountType === 'elyby' || m.accountType === 'offline') u.accountType = m.accountType;
+      if (typeof m.bio === 'string') u.bio = m.bio.slice(0, 160);
+      u.lastSeen = now;
+      save();
+      finishAuth(k, u.login || u.name, m);
+      return;
+    }
+
     if (!me) return err('Сначала войдите');
     const self = online.get(me);
 
@@ -159,17 +242,16 @@ wss.on('connection', (ws) => {
       }
       if (changed) { save(); push(me); }
     } else if (m.t === 'add') {
-      const rawTo = typeof m.to === 'string' ? m.to.trim() : '';
+      const rawTo = typeof m.to === 'string' ? m.to.trim().replace(/^@+/, '') : '';
       const to = key(rawTo);
       if (to === me) return err('Нельзя добавить самого себя');
       if (!db.users[to]) {
-        if (!rawTo.includes('#')) return err('Укажите тег игрока, например Steve#7452');
-        return err('Игрок не найден (он должен хотя бы раз зайти в лаунчер)');
+        return err('Игрок не найден (проверьте логин или тег Nick#1234)');
       }
       if (areFriends(me, to)) return err('Вы уже друзья');
       if (list(db.pending, me).includes(to)) {
         db.pending[me] = db.pending[me].filter((x) => x !== to);
-        list(db.friends, me).push(to); list(db.friends, to).push(me);
+        addUniqueFriend(me, to);
       } else if (!list(db.pending, to).includes(me)) {
         list(db.pending, to).push(me);
       }
@@ -178,7 +260,7 @@ wss.on('connection', (ws) => {
       const from = typeof m.from === 'string' ? key(m.from) : '';
       if (!list(db.pending, me).includes(from)) return;
       db.pending[me] = db.pending[me].filter((x) => x !== from);
-      if (m.t === 'accept') { list(db.friends, me).push(from); list(db.friends, from).push(me); }
+      if (m.t === 'accept') { addUniqueFriend(me, from); }
       save(); push(me); push(from);
     } else if (m.t === 'remove') {
       const f = typeof m.name === 'string' ? key(m.name) : '';

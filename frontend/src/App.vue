@@ -46,6 +46,7 @@ const settings = ref({
   defaultJvmArgs: '', defaultEnvVars: '', offlineAvatar: '', customAvatar: '',
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
+  pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '',
   cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
   ..._loadedSettings,
   friendsServer: (_loadedSettings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
@@ -135,7 +136,7 @@ watch(() => settings.value.accentColor, applyAccent, { immediate: true });
 watch(() => settings.value.theme, applyTheme, { immediate: true });
 const showSettingsModal = ref(false);
 const settingsTab = ref('appearance');
-const appVersion = ref('0.2.5');
+const appVersion = ref('');
 const langSearch = ref('');
 const storageStats = ref({
   base_dir: '',
@@ -216,10 +217,7 @@ const activeUsername = computed(() =>
   settings.value.accountType === 'elyby' && settings.value.elyby?.username
     ? settings.value.elyby.username
     : (settings.value.username || 'Steve'));
-const friendHandle = computed(() => {
-  const tag = /^\d{4}$/.test(String(settings.value.friendTag || '')) ? settings.value.friendTag : '0000';
-  return `${activeUsername.value}#${tag}`;
-});
+const friendHandle = computed(() => settings.value.pcLogin ? `@${settings.value.pcLogin}` : '');
 const onboardNick = ref(settings.value.username || 'Steve');
 function completeOnboarding() {
   const clean = (onboardNick.value || '').trim().replace(/[^\w\-]/g, '').slice(0, 16) || 'Steve';
@@ -379,6 +377,14 @@ async function hydrateFromDisk() {
       }
     }
   } catch { /* ignore */ }
+  if (!settings.value.pcAccountV2) {
+    settings.value.pcLogin = '';
+    settings.value.pcToken = '';
+    settings.value.friendsToken = '';
+    settings.value.friendTag = '';
+    settings.value.pcAccountV2 = true;
+    try { localStorage.removeItem('mcl.friends'); } catch {}
+  }
   diskReady = true;
   if (appVersion.value) checkPostUpdateChangelog(appVersion.value);
   setTimeout(() => checkAppUpdate(false), 1800);
@@ -1103,17 +1109,58 @@ let fFirstState = true;
 let fRestoredSent = false;
 let fHelloAcked = false;
 let fTriedLegacyName = false;
+const pcAuthForm = ref({ mode: 'login', login: '', password: '', loading: false, error: '' });
+let pendingPcAuthPayload = null;
 const friendsSend = (o) => { if (fws?.readyState === 1) fws.send(JSON.stringify(o)); };
 function sendPresence() {
   const name = runningIds.value.length ? instById(runningIds.value[0])?.name : null;
   friendsSend({ t: 'presence', playing: name || null });
 }
+function submitPcAuth() {
+  const login = (pcAuthForm.value.login || '').trim().replace(/^@+/, '');
+  const password = pcAuthForm.value.password || '';
+  if (!/^[a-zA-Z0-9_.\-]{3,24}$/.test(login)) {
+    pcAuthForm.value.error = lang.value === 'ru' ? 'Логин: 3–24 символа (латиница, цифры, _ . -)' : 'Login: 3–24 chars (a-z, 0-9, _ . -)';
+    return;
+  }
+  if (password.length < 4) {
+    pcAuthForm.value.error = lang.value === 'ru' ? 'Пароль минимум 4 символа' : 'Password must be at least 4 chars';
+    return;
+  }
+  pcAuthForm.value.error = '';
+  pcAuthForm.value.loading = true;
+  pendingPcAuthPayload = {
+    t: pcAuthForm.value.mode === 'register' ? 'register' : 'login',
+    login,
+    password,
+    nick: activeUsername.value,
+    avatar: selfFriendAvatar(),
+    accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
+    bio: settings.value.friendBio || '',
+  };
+  if (fws?.readyState === 1) {
+    fws.send(JSON.stringify(pendingPcAuthPayload));
+    pendingPcAuthPayload = null;
+  } else {
+    friendsConnect();
+  }
+}
+function logoutPcAccount() {
+  settings.value.pcLogin = '';
+  settings.value.pcToken = '';
+  pcAuthForm.value.password = '';
+  pcAuthForm.value.error = '';
+  persistToDisk(true);
+  friendsConnect();
+}
 function friendsConnect() {
   clearTimeout(fTimer);
   if (fws) { fws.onclose = null; fws.close(); fws = null; }
   if (!settings.value.onboarded) return;
-  if (!/^\d{4}$/.test(String(settings.value.friendTag || ''))) {
-    settings.value.friendTag = String(1000 + Math.floor(Math.random() * 9000));
+  if (!pendingPcAuthPayload && (!settings.value.pcLogin || !settings.value.pcToken)) {
+    friendsStatus.value = 'auth_required';
+    friendsState.value = { friends: [], requests: [], inbox: [] };
+    return;
   }
   const url = (settings.value.friendsServer || '').trim().replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
   if (!/^wss?:\/\//i.test(url)) {
@@ -1127,6 +1174,18 @@ function friendsConnect() {
   try { ws = new WebSocket(url); } catch { friendsStatus.value = 'error'; return; }
   fws = ws;
   const sendHello = (nameStr) => {
+    if (settings.value.pcLogin && settings.value.pcToken) {
+      ws.send(JSON.stringify({
+        t: 'auth_token',
+        login: settings.value.pcLogin,
+        token: settings.value.pcToken,
+        nick: activeUsername.value,
+        avatar: selfFriendAvatar(),
+        accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
+        bio: settings.value.friendBio || '',
+      }));
+      return;
+    }
     ws.send(JSON.stringify({
       t: 'hello',
       name: nameStr,
@@ -1142,13 +1201,37 @@ function friendsConnect() {
     fRestoredSent = false;
     fHelloAcked = false;
     fTriedLegacyName = false;
-    sendHello(friendHandle.value);
+    if (pendingPcAuthPayload) {
+      ws.send(JSON.stringify(pendingPcAuthPayload));
+      pendingPcAuthPayload = null;
+    } else {
+      sendHello(friendHandle.value);
+    }
   };
   ws.onmessage = (e) => {
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'stats') {
       if (Number.isFinite(m.onlineCount)) friendsOnlineCount.value = m.onlineCount;
+      return;
+    }
+    if (m.t === 'auth_ok') {
+      pcAuthForm.value.loading = false;
+      pcAuthForm.value.error = '';
+      pcAuthForm.value.password = '';
+      settings.value.pcLogin = m.login || '';
+      settings.value.pcToken = m.token || '';
+      persistToDisk(true);
+      notify(t('pcAuthSuccess', { login: settings.value.pcLogin }), 'success');
+      return;
+    }
+    if (m.t === 'auth_expired') {
+      pcAuthForm.value.loading = false;
+      settings.value.pcToken = '';
+      friendsStatus.value = 'auth_required';
+      pcAuthForm.value.error = m.msg || '';
+      persistToDisk(true);
+      notify(m.msg || 'Session expired', 'error');
       return;
     }
     if (m.t === 'state') {
@@ -1159,7 +1242,14 @@ function friendsConnect() {
       }
       if (Number.isFinite(m.onlineCount)) friendsOnlineCount.value = m.onlineCount;
       const prev = friendsState.value;
-      friendsState.value = { friends: m.friends, requests: m.requests, inbox: m.inbox };
+      const seenF = new Set();
+      const dedupFriends = (m.friends || []).filter((f) => {
+        const k = String(f?.name || '').toLowerCase();
+        if (!k || seenF.has(k)) return false;
+        seenF.add(k);
+        return true;
+      });
+      friendsState.value = { friends: dedupFriends, requests: m.requests, inbox: m.inbox };
       const cached = load('mcl.friends', []);
       const serverKeys = new Set((m.friends || []).map(f => String(f.name || '').toLowerCase()));
       const missing = Array.isArray(cached) ? cached.filter(c => c?.name && !serverKeys.has(String(c.name).toLowerCase())) : [];
@@ -1196,6 +1286,10 @@ function friendsConnect() {
         sendHello(activeUsername.value);
         return;
       }
+      if (pcAuthForm.value.loading) {
+        pcAuthForm.value.loading = false;
+        pcAuthForm.value.error = m.msg || '';
+      }
       notify(m.msg, 'error');
     }
   };
@@ -1222,13 +1316,14 @@ watch(() => [settings.value.accountType, settings.value.elyby?.username, setting
 });
 watch(runningIds, sendPresence, { deep: true });
 function addFriend() {
-  const n = friendInput.value.trim();
+  const n = friendInput.value.trim().replace(/^@+/, '');
   if (!n) return;
   const low = n.toLowerCase();
-  const selfHandle = String(friendHandle.value || '').trim().toLowerCase();
+  const selfLogin = String(settings.value.pcLogin || '').trim().toLowerCase();
+  const selfHandle = String(friendHandle.value || '').trim().replace(/^@+/, '').toLowerCase();
   const selfNick = String(activeUsername.value || '').trim().toLowerCase();
   const selfTag = String(settings.value.friendTag || '').trim().toLowerCase();
-  if (low === selfHandle || low === selfNick || (selfTag && (low === `#${selfTag}` || low === selfTag))) {
+  if ((selfLogin && low === selfLogin) || low === selfHandle || low === selfNick || (selfTag && (low === `#${selfTag}` || low === selfTag))) {
     notify(t('cantAddSelf'), 'error');
     return;
   }
@@ -1447,6 +1542,9 @@ async function play(inst, serverOverride = '', skipDepCheck = false) {
       auth: settings.value.accountType === 'elyby' && settings.value.elyby?.accessToken
         ? { kind: 'elyby', uuid: settings.value.elyby.uuid, access_token: settings.value.elyby.accessToken }
         : { kind: 'offline' },
+      discordRpc: settings.value.discordRpc !== false,
+      discordLabel: inst.name || '',
+      discordClientId: (settings.value.discordClientId || '').trim() || null,
     });
   } catch (e) {
     appendInstanceLog(inst.id, `ERROR: ${e}`);
@@ -2998,25 +3096,31 @@ async function openAppChangelog(ver = appVersion.value, preloadedBody = '', isPo
   }
 }
 
+let postUpdateChecked = false;
 function checkPostUpdateChangelog(ver) {
-  const cleanVer = String(ver || '').replace(/^v/i, '');
+  if (postUpdateChecked) return;
+  const cleanVer = String(ver || '').replace(/^v/i, '').trim();
   if (!cleanVer) return;
+  postUpdateChecked = true;
   let pending = null;
   try { pending = JSON.parse(localStorage.getItem('mcl.pendingChangelog') || 'null'); } catch {}
-  const prev = String(settings.value.lastSeenAppVersion || '').replace(/^v/i, '');
-  if (pending && (!pending.version || String(pending.version).replace(/^v/i, '') === cleanVer)) {
+  const prev = String(settings.value.lastSeenAppVersion || '').replace(/^v/i, '').trim();
+  if (pending && (!pending.version || String(pending.version).replace(/^v/i, '').trim() === cleanVer)) {
     localStorage.removeItem('mcl.pendingChangelog');
     settings.value.lastSeenAppVersion = cleanVer;
+    persistToDisk(true);
     openAppChangelog(cleanVer, pending.body || '', true);
     return;
   }
   if (prev && prev !== cleanVer) {
     settings.value.lastSeenAppVersion = cleanVer;
+    persistToDisk(true);
     openAppChangelog(cleanVer, '', true);
     return;
   }
   if (!prev) {
     settings.value.lastSeenAppVersion = cleanVer;
+    persistToDisk(true);
   }
 }
 
@@ -4370,7 +4474,7 @@ watch(currentLogText, async () => {
               <span v-if="!settings.customAvatar && !elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
             </div>
             <div class="grow" style="min-width:0">
-              <div class="contrast xbold truncate">{{ activeUsername }} <span class="secondary xs" style="font-weight:500">#{{ settings.friendTag }}</span></div>
+              <div class="contrast xbold truncate">{{ activeUsername }} <span v-if="settings.pcLogin" class="secondary xs" style="font-weight:500">@{{ settings.pcLogin }}</span></div>
               <div class="secondary xs">{{ settings.accountType === 'elyby' && settings.elyby ? t('elybyAccount') : t('offlineAccount') }}</div>
             </div>
           </div>
@@ -4405,7 +4509,11 @@ watch(currentLogText, async () => {
               <button class="btn brand sm icon" :disabled="shareBusy" :title="t('shareImportBtn')" @click="importFromInbox(i)"><Download :size="14" /></button>
               <button class="btn quiet sm icon" @click="friendsSend({ t: 'inbox_clear', id: i.id })"><X :size="14" /></button>
             </div>
-            <div v-if="!friendsState.friends.length" class="secondary small">{{ t('friendsEmpty') }}</div>
+            <div v-if="friendsStatus === 'auth_required'" class="card side-card col gap-2" style="padding:0.75rem">
+              <div class="xs secondary">{{ t('pcAuthNeedHint') }}</div>
+              <button class="btn brand sm" @click="openSettings('profile')">{{ t('pcAuthOpenBtn') }}</button>
+            </div>
+            <div v-else-if="!friendsState.friends.length" class="secondary small">{{ t('friendsEmpty') }}</div>
             <div v-for="f in friendsState.friends" :key="f.name" class="card side-card side-clickable row gap-2" @click="friendProfileName = f.name">
               <div class="friend-ava">
                 <div v-if="friendElySkin(f)" class="skin-head-ely" :style="{ backgroundImage: `url(${friendElySkin(f)})` }"></div>
@@ -4618,6 +4726,16 @@ watch(currentLogText, async () => {
                   </div>
                   <button class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
                 </div>
+                <div class="settings-toggle-row" style="margin-top:0.9rem">
+                  <div class="grow">
+                    <div class="bold contrast small">{{ t('discordRpcTitle') }}</div>
+                    <div class="secondary xs">{{ t('discordRpcDesc') }}</div>
+                  </div>
+                  <button class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"></button>
+                </div>
+                <div v-if="settings.discordRpc !== false" style="margin-top:0.55rem">
+                  <input v-model="settings.discordClientId" class="input" :placeholder="t('discordClientIdPh')" />
+                </div>
 
                 <div class="settings-sep"></div>
 
@@ -4699,13 +4817,15 @@ watch(currentLogText, async () => {
                           <span class="ely-badge" title="Ely.by">E</span>
                         </span>
                         <button
+                          v-if="settings.pcLogin"
                           class="profile-tag-pill"
-                          :title="`${t('copyBtn')}: ${friendHandle}`"
-                          @click="copyText(friendHandle); notify(`${t('friendTagCopied')}: ${friendHandle}`, 'success')"
+                          :title="`${t('copyBtn')}: @${settings.pcLogin}`"
+                          @click="copyText('@' + settings.pcLogin); notify(`${t('friendTagCopied')}: @${settings.pcLogin}`, 'success')"
                         >
-                          <span>#{{ settings.friendTag }}</span>
+                          <span>@{{ settings.pcLogin }}</span>
                           <Copy :size="11" />
                         </button>
+                        <span v-else class="badge xs secondary">{{ t('pcNotSignedIn') }}</span>
                       </div>
                       <div class="profile-actions-row">
                         <button class="btn sm profile-action-btn" @click="showAccountModal = true"><User :size="13" /> {{ t('profileChangeAccBtn') }}</button>
@@ -4713,6 +4833,34 @@ watch(currentLogText, async () => {
                         <button v-else-if="settings.accountType !== 'elyby'" class="btn sm profile-action-btn" @click="refreshProfileAvatar"><RefreshCw :size="13" /> {{ t('profileRefreshSkinBtn') }}</button>
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('pcAccountTitle') }}</div>
+                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('pcAccountDesc') }}</div>
+                  <div v-if="settings.pcLogin" class="card row space-between gap-2" style="padding:0.7rem 0.85rem;box-shadow:none">
+                    <div class="row gap-2" style="align-items:center;min-width:0">
+                      <span class="contrast bold truncate">@{{ settings.pcLogin }}</span>
+                      <span class="badge green xs">{{ t('pcAccountSignedIn') }}</span>
+                    </div>
+                    <button class="btn sm" @click="logoutPcAccount">{{ t('pcAccountLogout') }}</button>
+                  </div>
+                  <div v-else class="card auth-card">
+                    <div class="auth-seg">
+                      <button type="button" class="auth-seg-btn" :class="{ active: pcAuthForm.mode === 'login' }" @click="pcAuthForm.mode = 'login'; pcAuthForm.error = ''">{{ t('pcAccountLoginTab') }}</button>
+                      <button type="button" class="auth-seg-btn" :class="{ active: pcAuthForm.mode === 'register' }" @click="pcAuthForm.mode = 'register'; pcAuthForm.error = ''">{{ t('pcAccountRegisterTab') }}</button>
+                    </div>
+                    <div class="auth-form-grid">
+                      <input v-model="pcAuthForm.login" class="input" :placeholder="t('pcLoginPlaceholder')" maxlength="24" @keyup.enter="submitPcAuth" />
+                      <input v-model="pcAuthForm.password" type="password" class="input" :placeholder="t('pcPasswordPlaceholder')" maxlength="64" @keyup.enter="submitPcAuth" />
+                      <button class="btn brand" :disabled="pcAuthForm.loading" @click="submitPcAuth">
+                        {{ pcAuthForm.mode === 'register' ? t('pcRegisterBtn') : t('pcLoginBtn') }}
+                      </button>
+                    </div>
+                    <div v-if="pcAuthForm.error" class="xs" style="color:var(--color-danger)">{{ pcAuthForm.error }}</div>
                   </div>
                 </div>
 

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod catalog;
+mod discord;
 mod java;
 mod runner;
 mod versions;
@@ -244,6 +245,9 @@ async fn launch_instance(
     shared_data: Option<bool>,
     launch_opts: Option<runner::LaunchOptions>,
     auth: Option<runner::AuthPayload>,
+    discord_rpc: Option<bool>,
+    discord_label: Option<String>,
+    discord_client_id: Option<String>,
 ) -> Result<(), String> {
     let id = safe_segment(&instance_id)?;
     let client = state.client.clone();
@@ -323,9 +327,23 @@ async fn launch_instance(
                 ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
             );
             let _ = app.emit("mc-status", format!("Запущено: {spec}"));
+            if discord_rpc.unwrap_or(true) {
+                let d_details = format!("Minecraft {spec}");
+                let d_state = discord_label.as_deref().unwrap_or("").trim().to_string();
+                let d_cid = discord_client_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    discord::set_presence(d_cid.as_deref(), &d_details, &d_state, None);
+                });
+            }
             let opts = launch_opts.unwrap_or_default();
-            runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
-                .await
+            let game_res = runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
+                .await;
+            if discord_rpc.unwrap_or(true) {
+                tokio::task::spawn_blocking(|| {
+                    discord::clear_presence();
+                });
+            }
+            game_res
         }
         Ok(None) => Ok(()),
         Err(e) => Err(e),
@@ -1585,7 +1603,9 @@ fn main() -> anyhow::Result<()> {
             check_java,
             set_window_icon,
             get_launch_on_boot,
-            set_launch_on_boot
+            set_launch_on_boot,
+            set_discord_presence,
+            clear_discord_presence
         ])
         .run(tauri::generate_context!())
         .context("Ошибка запуска Tauri")?;
@@ -1602,4 +1622,32 @@ fn set_downloads_paused(paused: bool) {
 fn cancel_downloads() {
     versions::DOWNLOAD_CANCELLED.store(true, std::sync::atomic::Ordering::Relaxed);
     versions::DOWNLOAD_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn set_discord_presence(
+    enabled: bool,
+    details: String,
+    state_text: String,
+    start_ts: Option<u64>,
+    client_id: Option<String>,
+) {
+    tokio::task::spawn_blocking(move || {
+        if enabled {
+            discord::set_presence(client_id.as_deref(), &details, &state_text, start_ts);
+        } else {
+            discord::clear_presence();
+        }
+    })
+    .await
+    .ok();
+}
+
+#[tauri::command]
+async fn clear_discord_presence() {
+    tokio::task::spawn_blocking(|| {
+        discord::clear_presence();
+    })
+    .await
+    .ok();
 }
