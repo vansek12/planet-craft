@@ -218,7 +218,7 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 .toggle.on:active::after { transform: translateX(0.8rem); }
 .tasks-popover { transform-origin: top right; animation: popIn 0.28s var(--ease-soft); }
 @keyframes popIn { from { opacity: 0; transform: scale(0.96) translateY(-6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
-.nav-btn:active, .tab:active, .pill:active { transform: scale(0.96); }
+.tab:active, .pill:active { transform: scale(0.96); }
 .inst-card:active { transform: scale(0.99); }
 
 /* Toast transitions */
@@ -356,7 +356,7 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 .ver-dropdown-item { width: 100%; text-align: left; padding: 0.45rem 0.65rem; border-radius: var(--radius-md); background: transparent; border: none; color: var(--color-contrast); font: inherit; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
 .ver-dropdown-item:hover, .ver-dropdown-item.active { background: var(--surface-3); color: var(--color-brand); }
 
-.existing-inst-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: 15rem; overflow-y: auto; }
+.existing-inst-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: min(50vh, 28rem); min-height: 0; overflow-y: auto; padding-right: 0.2rem; scrollbar-gutter: stable; }
 .existing-inst-row { display: flex; align-items: center; gap: 0.7rem; padding: 0.55rem 0.75rem; border-radius: var(--radius-lg); background: var(--surface-3); border: 1.5px solid transparent; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
 .existing-inst-row:hover { background: var(--surface-3-5); }
 .existing-inst-row.active { border-color: var(--color-brand); background: color-mix(in srgb, var(--color-brand) 10%, transparent); }
@@ -398,7 +398,7 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 }
 :is(.hit-icon, .pop-icon, .proj-icon, .task-ico, .modpack-card-ico) { animation: imgIn 0.5s ease backwards; }
 .hit-icon, .inst-icon, .pop-icon { transition: scale 0.45s var(--ease-soft); }
-.hit:hover .hit-icon, .inst-card:hover .inst-icon { scale: 1.03; }
+.inst-card:hover .inst-icon { scale: 1.03; }
 
 .btn { transition: filter 0.25s var(--ease-soft), background-color 0.25s var(--ease-soft), color 0.25s var(--ease-soft), box-shadow 0.3s var(--ease-soft), scale 0.35s var(--ease-spring), opacity 0.25s ease; }
 .btn:active:not(:disabled), .tb-arrow:active:not(:disabled), .pg:active:not(:disabled) { scale: 0.97; transition-duration: 0.12s; }
@@ -417,8 +417,7 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 .inst-card:hover .grow, .inst-card:has(.play-fab.stop) .grow { padding-right: 2.9rem; }
 
 .nav-btn { position: relative; }
-.nav-btn svg, .tb-arrow svg, .win-btn svg { transition: scale 0.35s var(--ease-soft); }
-.nav-btn:hover svg { scale: 1.08; }
+.tb-arrow svg, .win-btn svg { transition: scale 0.35s var(--ease-soft); }
 .nav-btn:focus, .nav-btn:focus-visible { outline: none; }
 .nav-inst.running::after, .status-pill .dot.on { animation: softPulse 2s ease-out infinite; }
 
@@ -629,8 +628,8 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 
 /* ---------- App Launch & Expand Animation (WebView2 GPU-safe) ---------- */
 @keyframes appUnfold {
-  0% { opacity: 0; transform: scale(0.92); }
-  100% { opacity: 1; transform: scale(1); }
+  0% { transform: scale(0.96); }
+  100% { transform: scale(1); }
 }
 @keyframes appExpand {
   0% { opacity: 0.86; transform: scale(0.97); }
@@ -641,4 +640,22 @@ select.input option { background: var(--surface-3); color: var(--color-base); }
 }
 .shell.shell-expanding {
   animation: appExpand 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Smooth text & anti-aliased avatars/icons */
+html, body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+img {
+  image-rendering: auto;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+.skin-head-ely {
+  image-rendering: pixelated;
+}
+.avatar, .nav-avatar, .friend-ava, .inst-icon, .hit-icon, .proj-icon, .content-ico, .existing-inst-ico {
+  transform: translateZ(0);
 }

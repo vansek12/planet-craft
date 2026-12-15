@@ -55,10 +55,15 @@ pub struct ModHit {
 
 #[derive(Deserialize)]
 struct ModVersion {
+    #[allow(dead_code)]
     version_number: String,
     #[serde(default)]
     version_type: String,
+    #[allow(dead_code)]
+    #[serde(default)]
     loaders: Vec<String>,
+    #[serde(default)]
+    game_versions: Vec<String>,
     files: Vec<ModFile>,
     #[serde(default)]
     dependencies: Vec<Dependency>,
@@ -68,6 +73,8 @@ struct ModVersion {
 pub struct Dependency {
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub version_id: Option<String>,
     #[serde(default)]
     pub dependency_type: String,
 }
@@ -272,6 +279,150 @@ async fn project_title(client: &reqwest::Client, id: &str) -> String {
     fetched.unwrap_or_else(|| id.to_string())
 }
 
+fn mc_series_prefix(game_version: &str) -> &str {
+    let parts: Vec<&str> = game_version.split('.').collect();
+    if parts.len() >= 3 && parts[0] == "1" {
+        let end = parts[0].len() + 1 + parts[1].len();
+        &game_version[..end]
+    } else if parts.len() >= 2 && parts[0] != "1" {
+        parts[0]
+    } else {
+        game_version
+    }
+}
+
+fn version_matches_series(v: &ModVersion, series: &str) -> bool {
+    let prefix = format!("{series}.");
+    v.game_versions.iter().any(|gv| gv == series || gv.starts_with(&prefix))
+}
+
+fn pick_best_version(versions: Vec<ModVersion>) -> Option<ModVersion> {
+    if versions.is_empty() {
+        return None;
+    }
+    let idx = versions
+        .iter()
+        .position(|v| v.version_type == "release")
+        .unwrap_or(0);
+    versions.into_iter().nth(idx)
+}
+
+async fn resolve_best_version(
+    client: &reqwest::Client,
+    project: &str,
+    game_version: &str,
+    loader: LoaderKind,
+    use_loader_filter: bool,
+    ignore_version: bool,
+    allow_series_fallback: bool,
+) -> Result<ModVersion> {
+    let url = format!("{API}/project/{project}/version");
+    let loader_q = if use_loader_filter { loader_filter(loader) } else { None };
+
+    // 1. Точное совпадение game_version (+ loader)
+    if !ignore_version {
+        let mut params: Vec<(&str, String)> = vec![("game_versions", format!("[\"{game_version}\"]"))];
+        if let Some(ref f) = loader_q {
+            params.push(("loaders", f.clone()));
+        }
+        let versions: Vec<ModVersion> = client
+            .get(&url)
+            .query(&params)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(v) = pick_best_version(versions) {
+            return Ok(v);
+        }
+    }
+
+    // 2. Фоллбэк: та же ветка Minecraft (например 26.1/26.2 для 26.3 или 1.21.x для 1.21.4) + тот же загрузчик
+    if ignore_version || allow_series_fallback {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(ref f) = loader_q {
+            params.push(("loaders", f.clone()));
+        }
+        let versions: Vec<ModVersion> = client
+            .get(&url)
+            .query(&params)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        if !ignore_version {
+            let series = mc_series_prefix(game_version);
+            let same_series: Vec<ModVersion> = versions
+                .into_iter()
+                .filter(|v| version_matches_series(v, series))
+                .collect();
+            if let Some(v) = pick_best_version(same_series) {
+                return Ok(v);
+            }
+        } else if let Some(v) = pick_best_version(versions) {
+            return Ok(v);
+        }
+    }
+
+    // 3. Последняя доступная версия под этот загрузчик (если allow_series_fallback)
+    if allow_series_fallback {
+        let mut params: Vec<(&str, String)> = Vec::new();
+        if let Some(ref f) = loader_q {
+            params.push(("loaders", f.clone()));
+        }
+        let versions: Vec<ModVersion> = client
+            .get(&url)
+            .query(&params)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(v) = pick_best_version(versions) {
+            return Ok(v);
+        }
+    }
+
+    bail!("Не найдена версия '{project}' под {game_version}")
+}
+
+fn normalize_project_for_loader(project: &str, loader: LoaderKind) -> &str {
+    if matches!(loader, LoaderKind::Fabric | LoaderKind::Quilt) {
+        match project {
+            "kotlin-lang-forge" | "1vrSzlao" | "kotlin-for-forge" | "ordsPCFz" => {
+                return "Ha28R6CL"; // Fabric Language Kotlin
+            }
+            _ => {}
+        }
+    }
+    project
+}
+
+async fn resolve_dep_project_id(client: &reqwest::Client, dep: &Dependency) -> Option<String> {
+    if let Some(ref pid) = dep.project_id {
+        if !pid.is_empty() {
+            return Some(pid.clone());
+        }
+    }
+    if let Some(ref vid) = dep.version_id {
+        #[derive(Deserialize)]
+        struct VerPid {
+            project_id: String,
+        }
+        if let Ok(resp) = client.get(format!("{API}/version/{vid}")).send().await {
+            if let Ok(ok) = resp.error_for_status() {
+                if let Ok(v) = ok.json::<VerPid>().await {
+                    return Some(v.project_id);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Скачивает последнюю подходящую версию проекта и все её обязательные зависимости.
 pub async fn install_mod(
     app: &tauri::AppHandle,
@@ -292,47 +443,28 @@ pub async fn install_mod(
     let mut root_file = String::new();
     let mut titles: Vec<String> = Vec::new();
 
-    while let Some(current) = queue.pop_front() {
+    while let Some(raw_current) = queue.pop_front() {
+        let current = normalize_project_for_loader(&raw_current, loader).to_string();
         if !seen.insert(current.clone()) {
             continue;
         }
         let is_root = installed.is_empty();
 
-        let url = format!("{API}/project/{current}/version");
-        let mut params: Vec<(&str, String)> = Vec::new();
-        if !ignore_version {
-            params.push(("game_versions", format!("[\"{game_version}\"]")));
-        }
-        if use_loader_filter {
-            if let Some(f) = loader_filter(loader) {
-                params.push(("loaders", f));
-            }
-        }
-
-        let result: Result<ModVersion> = async {
-            let versions: Vec<ModVersion> = client
-                .get(&url)
-                .query(&params)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            let chosen = versions
-                .iter()
-                .position(|v| v.version_type == "release")
-                .unwrap_or(0);
-            versions
-                .into_iter()
-                .nth(chosen)
-                .with_context(|| format!("Не найдена версия '{current}' под {version_spec}"))
-        }
+        let result = resolve_best_version(
+            client,
+            &current,
+            game_version,
+            loader,
+            use_loader_filter,
+            ignore_version,
+            true,
+        )
         .await;
 
         let version = match result {
             Ok(v) => v,
             Err(e) if is_root => return Err(e),
-            Err(_) => continue, // нет совместимой версии зависимости — пропускаем
+            Err(_) => continue,
         };
 
         let file = version
@@ -344,15 +476,17 @@ pub async fn install_mod(
 
         tokio::fs::create_dir_all(target_dir).await?;
         let dest = target_dir.join(&file.filename);
-        let emit_key = task_key.unwrap_or(slug).to_string();
-        let emit_name = file.filename.clone();
-        download_with_sha1_progress(client, &file.url, &dest, &file.hashes.sha1, |done, total| {
-            let _ = app.emit(
-                "mc-mod-progress",
-                serde_json::json!({ "key": emit_key, "filename": emit_name, "done": done, "total": total }),
-            );
-        })
-        .await?;
+        if is_root || !dest.exists() {
+            let emit_key = task_key.unwrap_or(slug).to_string();
+            let emit_name = file.filename.clone();
+            download_with_sha1_progress(client, &file.url, &dest, &file.hashes.sha1, |done, total| {
+                let _ = app.emit(
+                    "mc-mod-progress",
+                    serde_json::json!({ "key": emit_key, "filename": emit_name, "done": done, "total": total }),
+                );
+            })
+            .await?;
+        }
 
         if is_root {
             root_file = file.filename.clone();
@@ -362,8 +496,8 @@ pub async fn install_mod(
 
         for dep in &version.dependencies {
             if dep.dependency_type == "required" {
-                if let Some(pid) = &dep.project_id {
-                    queue.push_back(pid.clone());
+                if let Some(pid) = resolve_dep_project_id(client, dep).await {
+                    queue.push_back(pid);
                 }
             }
         }
@@ -679,35 +813,40 @@ pub async fn check_content_updates(
         sha1: String,
     }
 
-    let mut all_files: Vec<LocalFile> = Vec::new();
-    for sub in ["mods", "resourcepacks", "shaderpacks"] {
-        let dir = instance_dir.join(sub);
-        if !dir.exists() {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let meta = entry.metadata()?;
-            if !meta.is_file() {
+    let inst_owned = instance_dir.to_path_buf();
+    let all_files: Vec<LocalFile> = tokio::task::spawn_blocking(move || -> Result<Vec<LocalFile>> {
+        let mut out = Vec::new();
+        for sub in ["mods", "resourcepacks", "shaderpacks"] {
+            let dir = inst_owned.join(sub);
+            if !dir.exists() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let lower = name.to_lowercase();
-            let enabled = !lower.ends_with(".disabled");
-            let base = lower.trim_end_matches(".disabled");
-            if !(base.ends_with(".jar") || base.ends_with(".zip")) {
-                continue;
-            }
-            if let Ok(h) = sha1_file(&entry.path()) {
-                all_files.push(LocalFile {
-                    folder: sub.to_string(),
-                    file_name: name,
-                    enabled,
-                    sha1: h,
-                });
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                let meta = entry.metadata()?;
+                if !meta.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                let enabled = !lower.ends_with(".disabled");
+                let base = lower.trim_end_matches(".disabled");
+                if !(base.ends_with(".jar") || base.ends_with(".zip")) {
+                    continue;
+                }
+                if let Ok(h) = sha1_file(&entry.path()) {
+                    out.push(LocalFile {
+                        folder: sub.to_string(),
+                        file_name: name,
+                        enabled,
+                        sha1: h,
+                    });
+                }
             }
         }
-    }
+        Ok(out)
+    })
+    .await??;
 
     if all_files.is_empty() {
         return Ok(UpdateCheckResult {
@@ -1413,11 +1552,13 @@ pub struct MissingDep {
     pub slug: String,
     pub title: String,
     pub icon_url: Option<String>,
+    pub required_by: Vec<String>,
 }
 
 pub async fn check_missing_deps(
     client: &reqwest::Client,
     instance_dir: &Path,
+    version_spec: Option<&str>,
 ) -> Result<Vec<MissingDep>> {
     let mods_dir = instance_dir.join("mods");
     if !mods_dir.is_dir() {
@@ -1450,7 +1591,7 @@ pub async fn check_missing_deps(
     }
 
     let mut installed_pids: HashSet<String> = HashSet::new();
-    let mut required_pids: HashSet<String> = HashSet::new();
+    let mut initial_edges: Vec<(String, Dependency)> = Vec::new();
 
     for chunk in hashes.chunks(100) {
         let body = serde_json::json!({ "hashes": chunk, "algorithm": "sha1" });
@@ -1460,24 +1601,85 @@ pub async fn check_missing_deps(
         let Ok(ok) = resp.error_for_status() else { continue; };
         let Ok(map) = ok.json::<HashMap<String, VerInfo>>().await else { continue; };
         for (_h, v) in map {
-            installed_pids.insert(v.project_id);
+            installed_pids.insert(v.project_id.clone());
             for d in v.dependencies {
                 if d.dependency_type == "required" {
-                    if let Some(pid) = d.project_id {
-                        required_pids.insert(pid);
+                    initial_edges.push((v.project_id.clone(), d));
+                }
+            }
+        }
+    }
+
+    let parsed_spec = version_spec.and_then(|s| parse_version_spec(s).ok());
+    let mut req_by_pids: HashMap<String, Vec<String>> = HashMap::new();
+    let mut expanded_pids: HashSet<String> = installed_pids.clone();
+    let mut queue: VecDeque<String> = VecDeque::new();
+
+    let target_loader = parsed_spec.map(|(_, l)| l).unwrap_or(LoaderKind::Vanilla);
+    for (parent_pid, dep) in initial_edges {
+        if let Some(raw_pid) = resolve_dep_project_id(client, &dep).await {
+            let dep_pid = normalize_project_for_loader(&raw_pid, target_loader).to_string();
+            if !installed_pids.contains(&dep_pid) {
+                let list = req_by_pids.entry(dep_pid.clone()).or_default();
+                if !list.contains(&parent_pid) {
+                    list.push(parent_pid);
+                }
+                if expanded_pids.insert(dep_pid.clone()) {
+                    queue.push_back(dep_pid);
+                }
+            }
+        }
+    }
+
+    // Транзитивный обход (BFS) недостающих зависимостей, чтобы сразу показать ВСЕ зависимости
+    let mut steps = 0usize;
+    while let Some(pid) = queue.pop_front() {
+        if steps >= 60 {
+            break;
+        }
+        steps += 1;
+
+        let ver_res = match parsed_spec {
+            Some((gv, loader)) => {
+                resolve_best_version(client, &pid, gv, loader, true, false, true).await
+            }
+            None => {
+                resolve_best_version(client, &pid, "", LoaderKind::Vanilla, false, true, true).await
+            }
+        };
+
+        if let Ok(ver) = ver_res {
+            for d in &ver.dependencies {
+                if d.dependency_type == "required" {
+                    if let Some(raw_sub) = resolve_dep_project_id(client, d).await {
+                        let sub_pid = normalize_project_for_loader(&raw_sub, target_loader).to_string();
+                        if !installed_pids.contains(&sub_pid) {
+                            let list = req_by_pids.entry(sub_pid.clone()).or_default();
+                            if !list.contains(&pid) {
+                                list.push(pid.clone());
+                            }
+                            if expanded_pids.insert(sub_pid.clone()) {
+                                queue.push_back(sub_pid);
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    let missing_ids: Vec<String> = required_pids
-        .into_iter()
-        .filter(|pid| !installed_pids.contains(pid))
-        .collect();
+    let missing_ids: Vec<String> = req_by_pids.keys().cloned().collect();
     if missing_ids.is_empty() {
         return Ok(Vec::new());
     }
+
+    let mut all_meta_ids: HashSet<String> = missing_ids.iter().cloned().collect();
+    for parents in req_by_pids.values() {
+        for p in parents {
+            all_meta_ids.insert(p.clone());
+        }
+    }
+    let all_meta_vec: Vec<String> = all_meta_ids.into_iter().collect();
 
     #[derive(Deserialize)]
     struct ProjBrief {
@@ -1488,23 +1690,46 @@ pub async fn check_missing_deps(
         icon_url: Option<String>,
     }
 
-    let ids_param = serde_json::to_string(&missing_ids)?;
-    let projs: Vec<ProjBrief> = client
-        .get(format!("{API}/projects"))
-        .query(&[("ids", ids_param)])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let mut proj_map: HashMap<String, ProjBrief> = HashMap::new();
+    for chunk in all_meta_vec.chunks(100) {
+        let ids_param = serde_json::to_string(&chunk)?;
+        if let Ok(resp) = client
+            .get(format!("{API}/projects"))
+            .query(&[("ids", ids_param)])
+            .send()
+            .await
+        {
+            if let Ok(ok) = resp.error_for_status() {
+                if let Ok(projs) = ok.json::<Vec<ProjBrief>>().await {
+                    for p in projs {
+                        proj_map.insert(p.id.clone(), p);
+                    }
+                }
+            }
+        }
+    }
 
-    Ok(projs
-        .into_iter()
-        .map(|p| MissingDep {
-            project_id: p.id,
-            slug: p.slug,
-            title: p.title,
-            icon_url: p.icon_url,
-        })
-        .collect())
+    let mut result = Vec::new();
+    for mid in missing_ids {
+        if let Some(p) = proj_map.get(&mid) {
+            let required_by = req_by_pids
+                .get(&mid)
+                .map(|parents| {
+                    parents
+                        .iter()
+                        .filter_map(|pid| proj_map.get(pid).map(|pp| pp.title.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            result.push(MissingDep {
+                project_id: p.id.clone(),
+                slug: p.slug.clone(),
+                title: p.title.clone(),
+                icon_url: p.icon_url.clone(),
+                required_by,
+            });
+        }
+    }
+    result.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    Ok(result)
 }

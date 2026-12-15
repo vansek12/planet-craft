@@ -1006,6 +1006,27 @@ pub async fn download_with_sha1(
     download_checked(client, url, path, Some(expected_sha1)).await
 }
 
+pub static DOWNLOAD_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DOWNLOAD_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reset_download_controls() {
+    DOWNLOAD_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    DOWNLOAD_CANCELLED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub async fn wait_if_paused_or_cancelled() -> Result<()> {
+    if DOWNLOAD_CANCELLED.load(std::sync::atomic::Ordering::Relaxed) {
+        anyhow::bail!("Загрузка отменена");
+    }
+    while DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
+        if DOWNLOAD_CANCELLED.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("Загрузка отменена");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    }
+    Ok(())
+}
+
 pub async fn download_with_sha1_progress<F>(
     client: &reqwest::Client,
     url: &str,
@@ -1016,6 +1037,7 @@ pub async fn download_with_sha1_progress<F>(
 where
     F: FnMut(u64, u64),
 {
+    wait_if_paused_or_cancelled().await?;
     if path.exists() {
         let existing = tokio::fs::read(path).await?;
         if sha1_hex(&existing) == expected_sha1 {
@@ -1041,6 +1063,7 @@ where
     on_bytes(0, total);
 
     while let Some(chunk) = resp.chunk().await? {
+        wait_if_paused_or_cancelled().await?;
         buf.extend_from_slice(&chunk);
         downloaded += chunk.len() as u64;
         if last_emit.elapsed().as_millis() >= 60 {

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import {
-  Play, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
+  Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
   Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Lock, Gauge, PanelRight, AlertTriangle, EyeOff,
@@ -45,7 +45,8 @@ const settings = ref({
   launchOnBoot: false, compactLibrary: false, showPlaytime: false, warnThirdParty: true,
   defaultJvmArgs: '', defaultEnvVars: '', offlineAvatar: '', customAvatar: '',
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
-  friendTag: '', onboarded: false,
+  friendTag: '', onboarded: false, lastSeenAppVersion: '',
+  cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
   ..._loadedSettings,
   friendsServer: (_loadedSettings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
   friendTag: /^\d{4}$/.test(String(_loadedSettings.friendTag || '')) ? String(_loadedSettings.friendTag) : String(1000 + Math.floor(Math.random() * 9000)),
@@ -136,7 +137,48 @@ const showSettingsModal = ref(false);
 const settingsTab = ref('appearance');
 const appVersion = ref('0.2.5');
 const langSearch = ref('');
-const storageStats = ref({ base_dir: '', instances_bytes: 0, cache_bytes: 0, loading: false });
+const storageStats = ref({
+  base_dir: '',
+  instances_bytes: 0,
+  saves_bytes: 0,
+  versions_bytes: 0,
+  assets_bytes: 0,
+  libraries_bytes: 0,
+  runtime_bytes: 0,
+  cache_bytes: 0,
+  logs_bytes: 0,
+  other_bytes: 0,
+  total_bytes: 0,
+  downloaded_versions: [],
+  instance_folders: [],
+  loading: false,
+});
+const deletingVersionId = ref('');
+const cleaningKey = ref('');
+const cleanupOptions = computed(() => [
+  { key: 'cache', label: t('cleanupOptCache'), bytes: storageStats.value.cache_bytes || 0, hint: '' },
+  { key: 'logs', label: t('cleanupOptLogs'), bytes: storageStats.value.logs_bytes || 0, hint: '' },
+  { key: 'assets', label: t('cleanupOptAssets'), bytes: storageStats.value.assets_bytes || 0, hint: t('cleanupRedownloadHint') },
+  { key: 'libraries', label: t('cleanupOptLibraries'), bytes: storageStats.value.libraries_bytes || 0, hint: t('cleanupRedownloadHint') },
+  { key: 'runtime', label: t('cleanupOptRuntime'), bytes: storageStats.value.runtime_bytes || 0, hint: t('cleanupRedownloadHint') },
+]);
+const safeCleanupBytes = computed(() => (storageStats.value.cache_bytes || 0) + (storageStats.value.logs_bytes || 0));
+const orphanedFolders = computed(() => (storageStats.value.instance_folders || []).filter(f => f.orphaned));
+const orphanedBytes = computed(() => orphanedFolders.value.reduce((s, f) => s + (f.size_bytes || 0), 0));
+const deletingOrphanId = ref('');
+async function deleteOrphanedFolders(ids) {
+  if (!tauri || !ids.length || deletingOrphanId.value) return;
+  deletingOrphanId.value = ids.length === 1 ? ids[0] : 'all';
+  try {
+    const freed = await invoke('delete_orphaned_instances', { ids });
+    notify(t('orphanedDeletedMsg', { size: fmtSize(freed) }), 'success');
+    await loadStorageStats();
+  } catch (e) {
+    notify(String(e), 'error');
+  } finally {
+    deletingOrphanId.value = '';
+  }
+}
 async function loadStorageStats() {
   if (!tauri) return;
   storageStats.value.loading = true;
@@ -162,6 +204,7 @@ async function toggleLaunchOnBoot() {
     notify(String(e), 'error');
   }
 }
+watch(settingsTab, (v) => { if (v === 'resources') loadStorageStats(); });
 function openSettings(tab = 'appearance') {
   settingsTab.value = tab || 'appearance';
   showSettingsModal.value = true;
@@ -202,16 +245,18 @@ function onCustomAvatarSelected(e) {
   reader.onload = () => {
     const img = new Image();
     img.onload = () => {
-      const size = 64;
+      const size = 128;
       const cv = document.createElement('canvas');
       cv.width = size;
       cv.height = size;
       const ctx = cv.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       const minSide = Math.min(img.width, img.height);
       const sx = (img.width - minSide) / 2;
       const sy = (img.height - minSide) / 2;
       ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-      settings.value.customAvatar = cv.toDataURL('image/jpeg', 0.85);
+      settings.value.customAvatar = cv.toDataURL('image/jpeg', 0.92);
     };
     img.src = reader.result;
   };
@@ -335,6 +380,7 @@ async function hydrateFromDisk() {
     }
   } catch { /* ignore */ }
   diskReady = true;
+  if (appVersion.value) checkPostUpdateChangelog(appVersion.value);
   setTimeout(() => checkAppUpdate(false), 1800);
   if (!selectedId.value && instances.value[0]) selectedId.value = instances.value[0].id;
   if (!targetId.value) targetId.value = selectedId.value;
@@ -572,6 +618,25 @@ const showProgress = computed(() => progress.value.stage !== 'done' && progress.
 /* Tasks popover */
 const tasks = ref([]);
 const tasksOpen = ref(false);
+const tasksPaused = ref(false);
+async function toggleTasksPause() {
+  tasksPaused.value = !tasksPaused.value;
+  if (tauri) {
+    try { await invoke('set_downloads_paused', { paused: tasksPaused.value }); } catch {}
+  }
+}
+async function cancelTaskItem(tk) {
+  if (!tk) return;
+  if (tk.onCancel) {
+    tk.onCancel();
+    return;
+  }
+  if (tauri) {
+    try { await invoke('cancel_downloads'); } catch {}
+  }
+  tasksPaused.value = false;
+  removeTask(tk.id);
+}
 const activeTasks = computed(() => tasks.value.filter(x => x.status === 'active'));
 const issueTasks = computed(() => tasks.value.filter(x => x.status === 'error'));
 const doneTasks = computed(() => tasks.value.filter(x => x.status === 'done'));
@@ -611,20 +676,34 @@ function updateTaskSpeed(tk, newBytes) {
   }
 }
 function startTask(title, subtitle, iconUrl = '', key = '', cancellable = false, onCancel = null) {
+  tasksPaused.value = false;
   const id = newId();
   tasks.value.unshift({
     id, key, title, subtitle, iconUrl, cancellable, onCancel,
     done: 0, total: 0, bytesDone: 0, bytesTotal: 0, speedBps: 0,
-    _lastTs: 0, _lastBytes: 0, status: 'active', error: '',
+    _lastTs: 0, _lastBytes: 0, _startedAt: performance.now(), status: 'active', error: '',
   });
   return id;
 }
 function finishTask(id, ok = true, errMsg = '') {
   const tItem = tasks.value.find(x => x.id === id);
-  if (tItem) {
-    tItem.status = ok ? 'done' : 'error';
+  if (!tItem) return;
+  if (!ok) {
+    tItem.status = 'error';
     if (errMsg) tItem.error = String(errMsg);
-    if (tItem.total > 0 && ok) tItem.done = tItem.total;
+    return;
+  }
+  if (tItem.total > 0) tItem.done = tItem.total;
+  if (tItem.bytesTotal > 0) tItem.bytesDone = tItem.bytesTotal;
+  const elapsed = performance.now() - (tItem._startedAt || 0);
+  const holdMs = Math.max(0, 450 - elapsed);
+  if (holdMs > 30) {
+    setTimeout(() => {
+      const cur = tasks.value.find(x => x.id === id);
+      if (cur && cur.status === 'active') cur.status = 'done';
+    }, holdMs);
+  } else {
+    tItem.status = 'done';
   }
 }
 function removeTask(id) {
@@ -668,6 +747,46 @@ const libraryList = computed(() => {
 const showCreate = ref(false);
 const createStep = ref('menu');
 const createSearch = ref('');
+const createSearchResults = ref([]);
+const createSearchLoading = ref(false);
+let createSearchTimer = null;
+let createSearchSeq = 0;
+async function runCreateSearch(q = createSearch.value.trim()) {
+  const seq = ++createSearchSeq;
+  if (!q) {
+    createSearchResults.value = [];
+    createSearchLoading.value = false;
+    return;
+  }
+  createSearchLoading.value = true;
+  try {
+    const res = await invoke('search_mods', {
+      query: q,
+      facets: JSON.stringify([['project_type:modpack', 'project_type:mod', 'project_type:resourcepack', 'project_type:shader', 'project_type:datapack']]),
+      index: 'relevance',
+      limit: 8,
+      offset: 0,
+    });
+    if (seq !== createSearchSeq) return;
+    createSearchResults.value = res?.hits || [];
+  } catch {
+    if (seq === createSearchSeq) createSearchResults.value = [];
+  } finally {
+    if (seq === createSearchSeq) createSearchLoading.value = false;
+  }
+}
+watch(createSearch, (val) => {
+  clearTimeout(createSearchTimer);
+  const q = String(val || '').trim();
+  if (!q) {
+    createSearchSeq++;
+    createSearchResults.value = [];
+    createSearchLoading.value = false;
+    return;
+  }
+  createSearchLoading.value = true;
+  createSearchTimer = setTimeout(() => runCreateSearch(q), 260);
+});
 const mrpackInputRef = ref(null);
 const newInst = ref({ name: '', loader: 'fabric', version: '1.21.4', iconUrl: '' });
 const showSnapshots = ref(false);
@@ -681,6 +800,8 @@ const createFilteredVers = computed(() => {
 async function openCreate() {
   createStep.value = 'menu';
   createSearch.value = '';
+  createSearchResults.value = [];
+  createSearchLoading.value = false;
   createVerOpen.value = false;
   createVerQuery.value = '';
   const preset = await randomIconPreset();
@@ -1102,7 +1223,16 @@ watch(() => [settings.value.accountType, settings.value.elyby?.username, setting
 watch(runningIds, sendPresence, { deep: true });
 function addFriend() {
   const n = friendInput.value.trim();
-  if (n) friendsSend({ t: 'add', to: n });
+  if (!n) return;
+  const low = n.toLowerCase();
+  const selfHandle = String(friendHandle.value || '').trim().toLowerCase();
+  const selfNick = String(activeUsername.value || '').trim().toLowerCase();
+  const selfTag = String(settings.value.friendTag || '').trim().toLowerCase();
+  if (low === selfHandle || low === selfNick || (selfTag && (low === `#${selfTag}` || low === selfTag))) {
+    notify(t('cantAddSelf'), 'error');
+    return;
+  }
+  friendsSend({ t: 'add', to: n });
   friendInput.value = '';
 }
 function sendBuildToFriend(f, instOverride = null) {
@@ -1265,12 +1395,20 @@ async function installPreLaunchDepsAndPlay() {
   const modal = preLaunchDepsModal.value;
   if (!modal || preLaunchInstalling.value) return;
   preLaunchInstalling.value = true;
+  let allOk = true;
   try {
     for (const d of modal.deps) {
-      await installProject(d.slug, 'mod', d.title, d.icon_url || '', modal.inst, { silent: true });
+      const ok = await installProject(d.slug, 'mod', d.title, d.icon_url || '', modal.inst, { silent: false, force: true, skipSync: true });
+      if (!ok) allOk = false;
     }
-    preLaunchDepsModal.value = null;
-    play(modal.inst, modal.serverOverride, true);
+    pushBuildSync(modal.inst);
+    if (allOk) {
+      preLaunchDepsModal.value = null;
+      play(modal.inst, modal.serverOverride, true);
+    } else {
+      await checkMissingDeps(modal.inst);
+      preLaunchDepsModal.value = missingDeps.value.length ? { ...modal, deps: missingDeps.value } : null;
+    }
   } finally {
     preLaunchInstalling.value = false;
   }
@@ -1279,7 +1417,7 @@ async function play(inst, serverOverride = '', skipDepCheck = false) {
   if (isRunning(inst.id)) return;
   if (!skipDepCheck && tauri && inst.loader !== 'vanilla') {
     try {
-      const deps = await invoke('check_missing_deps', { instanceId: inst.id });
+      const deps = await invoke('check_missing_deps', { instanceId: inst.id, spec: specOf(inst) });
       if (Array.isArray(deps) && deps.length > 0) {
         preLaunchDepsModal.value = { inst, serverOverride, deps };
         return;
@@ -1338,9 +1476,13 @@ function fmtRel(iso) {
 }
 const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString(lang.value, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 const fmtSize = (b) => {
+  const unitGb = lang.value === 'ru' ? 'ГБ' : 'GB';
   const unitMb = lang.value === 'ru' ? 'МБ' : 'MB';
   const unitKb = lang.value === 'ru' ? 'КБ' : 'KB';
-  return b > 1048576 ? `${(b / 1048576).toFixed(1)} ${unitMb}` : `${Math.max(1, Math.round(b / 1024))} ${unitKb}`;
+  if (!b || b <= 0) return `0 ${unitKb}`;
+  if (b >= 1073741824) return `${(b / 1073741824).toFixed(2)} ${unitGb}`;
+  if (b >= 1048576) return `${(b / 1048576).toFixed(1)} ${unitMb}`;
+  return `${Math.max(1, Math.round(b / 1024))} ${unitKb}`;
 };
 
 const tagLabel = (c) => {
@@ -1505,11 +1647,37 @@ const limit = ref(20);
 const page = ref(0);
 const totalHits = ref(0);
 const hits = ref([]);
+const DEFAULT_CUSTOM_SERVERS = [{"slug": "custom-funtime", "title": "FunTime", "address": "mc.funtime.su", "description": "Популярный СНГ-сервер с анархией, уникальными ивентами, кастомными предметами и высоким онлайном.", "categories": ["anarchy", "pvp", "survival"], "display_categories": ["anarchy", "pvp", "survival"], "follows": 95000}, {"slug": "custom-holyworld", "title": "HolyWorld", "address": "mc.holyworld.ru", "description": "Крупный русскоязычный сервер: лайт-анархия, классическое выживание, ивенты и кланы.", "categories": ["anarchy", "survival", "pvp"], "display_categories": ["anarchy", "survival", "pvp"], "follows": 88000}, {"slug": "custom-reallyworld", "title": "ReallyWorld", "address": "mc.reallyworld.ru", "description": "Гриферское выживание, дуэли, боссы и постоянные турниры для СНГ-сообщества.", "categories": ["pvp", "survival", "minigames"], "display_categories": ["pvp", "survival"], "follows": 82000}, {"slug": "custom-sunworld", "title": "SunWorld", "address": "mc.sunworld.ru", "description": "СНГ-сервер с анархией, кастомными боссами и сезонами вайпов.", "categories": ["anarchy", "pvp", "survival"], "display_categories": ["anarchy", "pvp"], "follows": 45000}, {"slug": "custom-surebox", "title": "SureBox", "address": "play.surebox.ru", "description": "Бокс-ПВП и мини-игры с быстрым подбором и кастомной прокачкой.", "categories": ["pvp", "minigames"], "display_categories": ["pvp", "minigames"], "follows": 30000}, {"slug": "custom-dexland", "title": "DexLand", "address": "mc.dexland.ru", "description": "Выживание, BedWars, SkyWars и классические мини-игры.", "categories": ["minigames", "survival", "pvp"], "display_categories": ["minigames", "survival"], "follows": 38000}, {"slug": "custom-hypixel", "title": "Hypixel", "address": "mc.hypixel.net", "description": "Крупнейший международный сервер с SkyBlock, BedWars, SkyWars и десятками мини-игр.", "categories": ["minigames", "pvp", "rpg"], "display_categories": ["minigames", "pvp"], "follows": 150000}, {"slug": "custom-2b2t", "title": "2b2t", "address": "connect.2b2t.org", "description": "Старейший анархический сервер Minecraft без правил и вайпов.", "categories": ["anarchy", "survival"], "display_categories": ["anarchy", "survival"], "follows": 70000}];
+let customServersCache = null;
+async function getCustomServers() {
+  if (customServersCache) return customServersCache;
+  let list = DEFAULT_CUSTOM_SERVERS;
+  try {
+    const res = await fetch('https://raw.githubusercontent.com/vansek12/planet-craft/main/servers.json', { cache: 'no-store' });
+    if (res.ok) {
+      const remote = await res.json();
+      if (Array.isArray(remote) && remote.length) list = remote;
+    }
+  } catch {}
+  customServersCache = list.map((s, idx) => ({
+    ...s,
+    slug: s.slug || `custom-${idx}`,
+    project_id: '',
+    isCustom: true,
+    icon_url: s.icon_url || '',
+    categories: s.categories || [],
+    display_categories: s.display_categories || s.categories || [],
+    downloads: s.follows || 0,
+  }));
+  return customServersCache;
+}
+
 const loadingHits = ref(false);
 const serverMeta = ref({});
 async function loadServerMeta(list) {
-  const ids = [...new Set((list || []).map(h => h.project_id).filter(Boolean))];
-  if (!ids.length) return;
+  const items = list || [];
+  const ids = [...new Set(items.filter(h => !h.isCustom).map(h => h.project_id).filter(Boolean))];
+  const customs = items.filter(h => h.isCustom && h.address);
   try {
     const next = { ...serverMeta.value };
     for (let i = 0; i < ids.length; i += 20) {
@@ -1530,10 +1698,29 @@ async function loadServerMeta(list) {
         };
       }
     }
+    await Promise.all(customs.map(async (h) => {
+      if (next[h.slug]?.online != null && h.icon_url) return;
+      next[h.slug] = { ...(next[h.slug] || {}), address: h.address };
+      try {
+        const t0 = performance.now();
+        const r = await fetch(`https://api.mcstatus.io/v2/status/java/${encodeURIComponent(h.address)}`);
+        const dt = Math.round(performance.now() - t0);
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d?.icon && !h.icon_url) h.icon_url = d.icon;
+        next[h.slug] = {
+          address: h.address,
+          online: d?.players?.online ?? null,
+          latencyMs: d?.online ? dt : null,
+          plays: null,
+        };
+      } catch {}
+    }));
     serverMeta.value = next;
   } catch { /* ignore network errors */ }
 }
 async function resolveServerAddress(h) {
+  if (h?.address) return h.address;
   const cached = serverMeta.value[h.slug]?.address;
   if (cached) return cached;
   try {
@@ -1738,7 +1925,17 @@ async function searchMods() {
             if (!byId.has(h.project_id)) byId.set(h.project_id, h);
           }
         }
-        const merged = [...byId.values()];
+        const customs = await getCustomServers();
+        const seenAddr = new Set();
+        const merged = [];
+        for (const c of customs) {
+          if (fCategories.value.length && !fCategories.value.some(cat => c.categories.includes(cat))) continue;
+          seenAddr.add((c.address || '').toLowerCase());
+          merged.push(c);
+        }
+        for (const m of byId.values()) {
+          if (!seenAddr.has(m.slug.toLowerCase())) merged.push(m);
+        }
         await loadServerMeta(merged);
         if (seq !== searchSeq) return;
         merged.sort((a, b) => {
@@ -1762,9 +1959,25 @@ async function searchMods() {
       limit: Number(limit.value), offset: page.value * Number(limit.value),
     });
     if (seq !== searchSeq) return;
-    hits.value = res.hits;
-    totalHits.value = res.total_hits;
-    if (isSrv) loadServerMeta(res.hits);
+    let outHits = res.hits || [];
+    let outTotal = res.total_hits || 0;
+    if (isSrv && page.value === 0) {
+      const qLower = query.value.trim().toLowerCase();
+      const customs = (await getCustomServers()).filter(c => {
+        if (fCategories.value.length && !fCategories.value.some(cat => c.categories.includes(cat))) return false;
+        if (!qLower) return true;
+        return c.title.toLowerCase().includes(qLower) || c.address.toLowerCase().includes(qLower) || c.description.toLowerCase().includes(qLower);
+      });
+      if (customs.length) {
+        const exist = new Set(outHits.map(x => x.slug));
+        const extra = customs.filter(c => !exist.has(c.slug));
+        outHits = [...extra, ...outHits];
+        outTotal += extra.length;
+      }
+    }
+    hits.value = outHits;
+    totalHits.value = outTotal;
+    if (isSrv) loadServerMeta(outHits);
   } catch (e) {
     if (seq === searchSeq) notify(t('errSearch', { e }), 'error');
   } finally {
@@ -1858,10 +2071,11 @@ const folderFor = (type, inst) => {
 };
 async function installProject(slug, type = projectType.value, title = slug, iconUrl = '', instOverride = null, opts = {}) {
   const inst = instOverride || targetInstance.value;
-  if (!inst) { notify(t('errCreateFirst'), 'error'); return; }
-  if (installing.value.includes(slug) || installedSet.value.has(slug)) return;
+  if (!inst) { notify(t('errCreateFirst'), 'error'); return false; }
+  if (installing.value.includes(slug)) return false;
+  if (!opts?.force && Object.prototype.hasOwnProperty.call(inst.installedFiles || {}, slug)) return true;
   const folder = folderFor(type, inst);
-  if (!folder) { notify(t('errCantInstallDirect'), 'error'); return; }
+  if (!folder) { notify(t('errCantInstallDirect'), 'error'); return false; }
   installing.value.push(slug);
   const taskId = startTask(title, t('downloadingContent'), iconUrl || '', slug);
   customStatus.value = t('downloadingMod', { title });
@@ -1875,6 +2089,7 @@ async function installProject(slug, type = projectType.value, title = slug, icon
     if (!opts?.silent) notify(res.message, 'success');
     if (!opts?.skipSync) pushBuildSync(inst);
     if (!opts?.silent && route.value.name === 'instance') refreshContent();
+    return true;
   } catch (e) {
     finishTask(taskId, false, e);
     if (type === 'shader' && !opts?.ignoreVersion && !opts?.silent && String(e).includes('Не найдена версия')) {
@@ -1882,6 +2097,7 @@ async function installProject(slug, type = projectType.value, title = slug, icon
     } else if (!opts?.silent) {
       notify(t('errInstall', { e }), 'error');
     }
+    return false;
   } finally {
     installing.value = installing.value.filter(s => s !== slug);
     const mp = { ...modProgress.value };
@@ -1891,27 +2107,106 @@ async function installProject(slug, type = projectType.value, title = slug, icon
   }
 }
 
-async function installModpack(slug, title = slug, versionId = null, iconUrl = '') {
+const modpackInstallModal = ref(null);
+async function openModpackInstall(slug, title = slug, preselectedVersionId = null, iconUrl = '') {
+  const target = targetInstance.value;
+  modpackInstallModal.value = {
+    slug,
+    title,
+    iconUrl: iconUrl || '',
+    loading: true,
+    versions: [],
+    versionId: preselectedVersionId || '',
+    mode: target ? 'existing' : 'new',
+    targetId: target ? target.id : '',
+  };
+  try {
+    const res = await fetch(`https://api.modrinth.com/v2/project/${encodeURIComponent(slug)}/version`);
+    const list = res.ok ? await res.json() : [];
+    const cur = modpackInstallModal.value;
+    if (!cur || cur.slug !== slug) return;
+    const parseVer = (str) => {
+      const s = String(str || '').replace(/^v/i, '');
+      const [coreRaw, preRaw = ''] = s.split('-', 2);
+      const core = coreRaw.split('.').map(x => parseInt(x, 10) || 0);
+      const preRank = !preRaw ? 3 : /rc/i.test(preRaw) ? 2 : /beta/i.test(preRaw) ? 1 : 0;
+      const preNums = preRaw.split(/[._-]/).map(x => parseInt(x, 10)).filter(n => !Number.isNaN(n));
+      return { core, preRank, preNums };
+    };
+    const cmpVerDesc = (a, b) => {
+      const va = parseVer(a.version_number);
+      const vb = parseVer(b.version_number);
+      const len = Math.max(va.core.length, vb.core.length);
+      for (let i = 0; i < len; i++) {
+        const diff = (vb.core[i] || 0) - (va.core[i] || 0);
+        if (diff !== 0) return diff;
+      }
+      if (vb.preRank !== va.preRank) return vb.preRank - va.preRank;
+      const plen = Math.max(va.preNums.length, vb.preNums.length);
+      for (let i = 0; i < plen; i++) {
+        const diff = (vb.preNums[i] || 0) - (va.preNums[i] || 0);
+        if (diff !== 0) return diff;
+      }
+      return String(b.date_published || '').localeCompare(String(a.date_published || ''));
+    };
+    cur.versions = (Array.isArray(list) ? list : []).slice().sort(cmpVerDesc);
+    if (!cur.versionId && cur.versions.length) {
+      let picked = null;
+      if (target) {
+        picked = cur.versions.find(v =>
+          v.game_versions?.includes(target.version) &&
+          (target.loader === 'vanilla' || v.loaders?.includes(target.loader))
+        ) || cur.versions.find(v => v.game_versions?.includes(target.version));
+      }
+      if (!picked) {
+        picked = cur.versions.find(v => v.version_type === 'release') || cur.versions[0];
+      }
+      cur.versionId = picked?.id || '';
+    }
+  } catch {
+  } finally {
+    if (modpackInstallModal.value?.slug === slug) {
+      modpackInstallModal.value.loading = false;
+    }
+  }
+}
+async function confirmModpackInstall() {
+  const m = modpackInstallModal.value;
+  if (!m) return;
+  modpackInstallModal.value = null;
+  await installModpack(
+    m.slug,
+    m.title,
+    m.versionId || null,
+    m.iconUrl || '',
+    m.mode === 'existing' ? (m.targetId || null) : null
+  );
+}
+
+async function installModpack(slug, title = slug, versionId = null, iconUrl = '', intoInstanceId = null) {
   const key = versionId || slug;
   if (installing.value.includes(key)) return;
-  const id = newId();
+  const isExisting = !!(intoInstanceId && instById(intoInstanceId));
+  const id = isExisting ? intoInstanceId : newId();
   installing.value.push(key);
   const taskId = startTask(title, t('downloadingContent'), iconUrl || '');
   customStatus.value = t('installingModpack', { title });
-  instances.value.push({
-    id,
-    name: title,
-    version: '...',
-    loader: 'fabric',
-    iconUrl: iconUrl || '',
-    created: Date.now(),
-    lastPlayed: null,
-    memoryMb: 0,
-    javaPath: '',
-    installedFiles: {},
-    installing: true,
-    modpack: { slug, title, iconUrl: iconUrl || '' },
-  });
+  if (!isExisting) {
+    instances.value.push({
+      id,
+      name: title,
+      version: '...',
+      loader: 'fabric',
+      iconUrl: iconUrl || '',
+      created: Date.now(),
+      lastPlayed: null,
+      memoryMb: 0,
+      javaPath: '',
+      installedFiles: {},
+      installing: true,
+      modpack: { slug, title, iconUrl: iconUrl || '' },
+    });
+  }
   selectedId.value = id;
   targetId.value = id;
   go('instance', { id, tab: 'content' });
@@ -1920,7 +2215,7 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
       slug, instanceId: id, versionId: versionId || null,
     }));
     const inst = instById(id);
-    if (inst) {
+    if (inst && !isExisting) {
       inst.name = res.name || title;
       inst.version = res.version;
       inst.loader = res.loader;
@@ -1929,13 +2224,24 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
     }
     finishTask(taskId, true);
     notify(t('installedModpack', { name: res.name || title, n: res.files_count }), 'success');
-    if (route.value.name === 'instance' && route.value.id === id) refreshContent();
+    if (inst) {
+      scannedInstances.delete(id);
+      await scanInstalled(inst);
+      if (route.value.name === 'instance' && route.value.id === id) {
+        await refreshContent();
+        invalidateUpdatesCache(id);
+        checkUpdates(inst);
+        checkMissingDeps(inst);
+      }
+    }
   } catch (e) {
     finishTask(taskId, false, e);
-    instances.value = instances.value.filter(i => i.id !== id);
-    try { await invoke('delete_instance_dir', { instanceId: id }); } catch { /* ignore */ }
+    if (!isExisting) {
+      instances.value = instances.value.filter(i => i.id !== id);
+      try { await invoke('delete_instance_dir', { instanceId: id }); } catch { /* ignore */ }
+      if (route.value.name === 'instance' && route.value.id === id) go('home');
+    }
     notify(t('errInstall', { e }), 'error');
-    if (route.value.name === 'instance' && route.value.id === id) go('home');
   } finally {
     installing.value = installing.value.filter(s => s !== key);
     customStatus.value = '';
@@ -2196,14 +2502,71 @@ const updatingFiles = ref([]);
 const versionDirty = ref(false);
 const changelogModal = ref(null);
 
-const tabUpdates = computed(() => updatesList.value.filter(u => u.folder === contentKind.value));
+const tabUpdates = computed(() => {
+  const list = updatesList.value.filter(u => u.folder === contentKind.value);
+  if (contentLoading.value) return list;
+  const files = new Set(contentList.value.map(c => c.file_name));
+  return list.filter(u => files.has(u.old_file));
+});
 const tabIncompatible = computed(() => incompatibleList.value.filter(x => x.folder === contentKind.value));
+const tabEnabledIncompatible = computed(() => tabIncompatible.value.filter(x => x.enabled));
 
 const updateForFile = (fileName) =>
   tabUpdates.value.find(u => u.old_file === fileName);
 
 const incompatForFile = (fileName) =>
   tabIncompatible.value.find(x => x.file_name === fileName);
+
+const projectIconCache = ref({});
+let iconResolveInFlight = new Set();
+function iconForFile(fileName) {
+  if (!fileName) return '';
+  const clean = fileName.replace(/\.disabled$/, '');
+  const u = updateForFile(fileName) || updateForFile(clean);
+  if (u?.icon_url) return u.icon_url;
+  const inc = incompatForFile(fileName) || incompatForFile(clean);
+  if (inc?.icon_url) return inc.icon_url;
+  const slug = slugForFile(fileName);
+  return slug ? (projectIconCache.value[slug] || '') : '';
+}
+async function resolveContentIcons() {
+  const slugs = new Set();
+  for (const c of contentList.value) {
+    const s = slugForFile(c.file_name);
+    if (s && !(s in projectIconCache.value) && !iconResolveInFlight.has(s)) slugs.add(s);
+  }
+  for (const u of updatesList.value) {
+    if (u.slug && u.icon_url && !(u.slug in projectIconCache.value)) {
+      projectIconCache.value = { ...projectIconCache.value, [u.slug]: u.icon_url };
+    }
+  }
+  const list = [...slugs];
+  if (!list.length) return;
+  for (const s of list) iconResolveInFlight.add(s);
+  try {
+    for (let i = 0; i < list.length; i += 60) {
+      const chunk = list.slice(i, i + 60);
+      const r = await fetch(`https://api.modrinth.com/v2/projects?ids=${encodeURIComponent(JSON.stringify(chunk))}`);
+      if (!r.ok) continue;
+      const arr = await r.json();
+      const patch = {};
+      for (const s of chunk) patch[s] = '';
+      for (const p of (arr || [])) {
+        if (p?.slug) patch[p.slug] = p.icon_url || '';
+        if (p?.id) patch[p.id] = p.icon_url || '';
+      }
+      projectIconCache.value = { ...projectIconCache.value, ...patch };
+    }
+  } catch {
+  } finally {
+    for (const s of list) iconResolveInFlight.delete(s);
+  }
+}
+watch([contentList, () => routeInstance.value?.installedFiles], () => {
+  if (route.value.name === 'instance' && instTab.value === 'content') {
+    resolveContentIcons();
+  }
+}, { deep: false });
 
 function slugForFile(fileName) {
   const inst = routeInstance.value;
@@ -2308,28 +2671,39 @@ function formatUpdateDiff(u, targetMcVer = '') {
 }
 
 const updatesCache = new Map();
+let updatesReqSeq = 0;
+function invalidateUpdatesCache(instId) {
+  for (const k of updatesCache.keys()) {
+    if (k.startsWith(`${instId}:`)) updatesCache.delete(k);
+  }
+}
 async function checkUpdates(inst = routeInstance.value, showToast = false) {
-  if (!inst || checkingUpdates.value || !tauri) return;
-  const cacheKey = `${inst.id}:${specOf(inst)}`;
+  if (!inst || !tauri) return;
+  const reqId = ++updatesReqSeq;
+  const targetId = inst.id;
+  const cacheKey = `${targetId}:${specOf(inst)}`;
   const cached = updatesCache.get(cacheKey);
   if (!showToast && cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-    updatesList.value = cached.list;
-    incompatibleList.value = cached.incompat;
+    if (routeInstance.value?.id === targetId) {
+      updatesList.value = cached.list;
+      incompatibleList.value = cached.incompat;
+    }
     return;
   }
   checkingUpdates.value = true;
   try {
-    const res = await invoke('check_content_updates', { instanceId: inst.id, spec: specOf(inst) });
+    const res = await invoke('check_content_updates', { instanceId: targetId, spec: specOf(inst) });
     const list = Array.isArray(res) ? res : (res.updates || []);
     const incompat = Array.isArray(res) ? [] : (res.incompatible || []);
+    updatesCache.set(cacheKey, { ts: Date.now(), list, incompat });
+    if (reqId !== updatesReqSeq || routeInstance.value?.id !== targetId) return;
     updatesList.value = list;
     incompatibleList.value = incompat;
-    updatesCache.set(cacheKey, { ts: Date.now(), list, incompat });
     if (showToast && !list.length && !incompat.length) notify(t('noUpdatesFound'), 'info');
   } catch (e) {
-    if (showToast) notify(e, 'error');
+    if (showToast && reqId === updatesReqSeq) notify(e, 'error');
   } finally {
-    checkingUpdates.value = false;
+    if (reqId === updatesReqSeq) checkingUpdates.value = false;
   }
 }
 
@@ -2346,6 +2720,7 @@ async function disableAllIncompatible(inst = routeInstance.value) {
       count++;
     } catch { /* ignore */ }
   }
+  invalidateUpdatesCache(inst.id);
   await refreshContent();
   notify(t('disabledIncompatible', { n: count }), 'success');
 }
@@ -2360,11 +2735,13 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
     const cleanNew = newFile.replace(/\.disabled$/, '');
     inst.installedFiles = { ...(inst.installedFiles || {}), [u.slug]: cleanNew };
     updatesList.value = updatesList.value.filter(x => !(x.folder === u.folder && x.old_file === u.old_file));
+    invalidateUpdatesCache(inst.id);
     if (!skipSync) pushBuildSync(inst);
     finishTask(taskId, true);
     if (!silent) {
       notify(t('updatedItem', { title: u.title, ver: u.new_version_number }), 'success');
       await refreshContent();
+      await checkMissingDeps(inst);
     }
     return true;
   } catch (e) {
@@ -2399,6 +2776,7 @@ async function confirmUpdateSelected() {
     if (await applyUpdate(u, modal.inst, true)) count++;
   }
   await refreshContent();
+  await checkMissingDeps(modal.inst);
   notify(t('updatedAllDone', { n: count }), 'success');
 }
 async function updateAll(inst = routeInstance.value) {
@@ -2434,6 +2812,15 @@ async function toggleContent(c) {
   const inst = routeInstance.value;
   try {
     await invoke('toggle_content', { folder: `instances/${inst.id}/${contentKind.value}`, fileName: c.file_name });
+    const nextEnabled = !c.enabled;
+    const nextName = nextEnabled ? c.file_name.replace(/\.disabled$/, '') : `${c.file_name}.disabled`;
+    incompatibleList.value = incompatibleList.value.map(x =>
+      x.folder === contentKind.value && x.file_name === c.file_name ? { ...x, enabled: nextEnabled, file_name: nextName } : x
+    );
+    updatesList.value = updatesList.value.map(u =>
+      u.folder === contentKind.value && u.old_file === c.file_name ? { ...u, enabled: nextEnabled, old_file: nextName } : u
+    );
+    invalidateUpdatesCache(inst.id);
     await refreshContent();
   } catch (e) { notify(e, 'error'); }
 }
@@ -2443,6 +2830,9 @@ async function removeContent(c) {
     await invoke('remove_content', { folder: `instances/${inst.id}/${contentKind.value}`, fileName: c.file_name });
     const base = c.file_name.replace(/\.disabled$/, '');
     inst.installedFiles = Object.fromEntries(Object.entries(inst.installedFiles || {}).filter(([, f]) => f !== base));
+    incompatibleList.value = incompatibleList.value.filter(x => !(x.folder === contentKind.value && x.file_name === c.file_name));
+    updatesList.value = updatesList.value.filter(u => !(u.folder === contentKind.value && u.old_file === c.file_name));
+    invalidateUpdatesCache(inst.id);
     await refreshContent();
   } catch (e) { notify(e, 'error'); }
 }
@@ -2458,15 +2848,23 @@ function setInstTab(tabName) {
 const missingDeps = ref([]);
 const checkingDeps = ref(false);
 const installingDeps = ref(false);
+let depsReqSeq = 0;
 async function checkMissingDeps(inst = routeInstance.value) {
-  if (!inst || !tauri || inst.loader === 'vanilla' || checkingDeps.value) return;
+  if (!inst || !tauri || inst.loader === 'vanilla') return;
+  const reqId = ++depsReqSeq;
+  const targetId = inst.id;
   checkingDeps.value = true;
   try {
-    missingDeps.value = await invoke('check_missing_deps', { instanceId: inst.id });
+    const deps = await invoke('check_missing_deps', { instanceId: targetId, spec: specOf(inst) });
+    if (reqId === depsReqSeq && routeInstance.value?.id === targetId) {
+      missingDeps.value = deps;
+    }
   } catch {
-    missingDeps.value = [];
+    if (reqId === depsReqSeq && routeInstance.value?.id === targetId) {
+      missingDeps.value = [];
+    }
   } finally {
-    checkingDeps.value = false;
+    if (reqId === depsReqSeq) checkingDeps.value = false;
   }
 }
 async function installAllMissingDeps(inst = routeInstance.value) {
@@ -2474,8 +2872,9 @@ async function installAllMissingDeps(inst = routeInstance.value) {
   installingDeps.value = true;
   try {
     for (const d of [...missingDeps.value]) {
-      await installProject(d.slug, 'mod', d.title, d.icon_url || '', inst);
+      await installProject(d.slug, 'mod', d.title, d.icon_url || '', inst, { force: true, skipSync: true });
     }
+    pushBuildSync(inst);
     await refreshContent();
     await checkMissingDeps(inst);
     if (!missingDeps.value.length) notify(t('allDepsInstalled'), 'success');
@@ -2551,30 +2950,134 @@ async function checkAppUpdate(manual = false) {
     checkingAppUpdate.value = false;
   }
 }
+const appChangelogModal = ref(null);
+function fmtReleaseDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Intl.DateTimeFormat(lang.value === 'ru' ? 'ru-RU' : 'en-US', {
+      day: 'numeric', month: 'long', year: 'numeric',
+    }).format(new Date(iso));
+  } catch { return ''; }
+}
+async function openAppChangelog(ver = appVersion.value, preloadedBody = '', isPostUpdate = false) {
+  const cleanVer = String(ver || appVersion.value || '').replace(/^v/i, '');
+  const fallbackList = preloadedBody
+    ? [{ version: cleanVer, date: new Date().toISOString(), body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` }]
+    : [];
+  appChangelogModal.value = {
+    version: cleanVer,
+    releases: fallbackList,
+    loading: true,
+    isPostUpdate,
+  };
+  try {
+    const res = await fetch('https://api.github.com/repos/vansek12/planet-craft/releases?per_page=15');
+    if (res.ok) {
+      const raw = await res.json();
+      if (Array.isArray(raw) && raw.length) {
+        const list = raw
+          .filter(r => !r.draft)
+          .map(r => ({
+            version: String(r.tag_name || r.name || '').replace(/^v/i, ''),
+            date: r.published_at || r.created_at || '',
+            body: (r.body || '').trim(),
+            url: r.html_url || 'https://github.com/vansek12/planet-craft/releases',
+          }));
+        if (preloadedBody && cleanVer && !list.some(r => r.version === cleanVer)) {
+          list.unshift({ version: cleanVer, date: new Date().toISOString(), body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` });
+        }
+        if (appChangelogModal.value) {
+          appChangelogModal.value = { ...appChangelogModal.value, releases: list, loading: false };
+        }
+        return;
+      }
+    }
+  } catch { /* offline */ }
+  if (appChangelogModal.value) {
+    appChangelogModal.value = { ...appChangelogModal.value, loading: false };
+  }
+}
+
+function checkPostUpdateChangelog(ver) {
+  const cleanVer = String(ver || '').replace(/^v/i, '');
+  if (!cleanVer) return;
+  let pending = null;
+  try { pending = JSON.parse(localStorage.getItem('mcl.pendingChangelog') || 'null'); } catch {}
+  const prev = String(settings.value.lastSeenAppVersion || '').replace(/^v/i, '');
+  if (pending && (!pending.version || String(pending.version).replace(/^v/i, '') === cleanVer)) {
+    localStorage.removeItem('mcl.pendingChangelog');
+    settings.value.lastSeenAppVersion = cleanVer;
+    openAppChangelog(cleanVer, pending.body || '', true);
+    return;
+  }
+  if (prev && prev !== cleanVer) {
+    settings.value.lastSeenAppVersion = cleanVer;
+    openAppChangelog(cleanVer, '', true);
+    return;
+  }
+  if (!prev) {
+    settings.value.lastSeenAppVersion = cleanVer;
+  }
+}
+
 async function installAppUpdate() {
   if (!tauri || installingAppUpdate.value) return;
   installingAppUpdate.value = true;
   try {
+    if (appUpdate.value) {
+      localStorage.setItem('mcl.pendingChangelog', JSON.stringify({
+        version: appUpdate.value.version,
+        body: appUpdate.value.body || '',
+      }));
+    }
     await invoke('install_app_update');
   } catch (e) {
+    localStorage.removeItem('mcl.pendingChangelog');
     notify(String(e), 'error');
     installingAppUpdate.value = false;
   }
 }
 
-/* Clear cache */
+/* Clear cache & storage cleanup */
 const clearingCache = ref(false);
-async function doClearCache() {
-  if (!tauri || clearingCache.value) return;
+async function doCleanTargets(targets, key = 'all') {
+  if (!tauri || clearingCache.value || !targets.length) return;
   clearingCache.value = true;
+  cleaningKey.value = key;
   try {
-    const freed = await invoke('clear_cache');
+    const freed = await invoke('cleanup_storage', { targets });
     notify(t('cacheCleared', { size: fmtSize(freed) }), 'success');
-    loadStorageStats();
+    await loadStorageStats();
   } catch (e) {
     notify(String(e), 'error');
   } finally {
     clearingCache.value = false;
+    cleaningKey.value = '';
+  }
+}
+async function changeAppDir() {
+  if (!tauri) return;
+  try {
+    const picked = await invoke('pick_app_dir');
+    if (!picked) return;
+    const saved = await invoke('set_app_dir', { path: picked });
+    storageStats.value.base_dir = saved;
+    notify(t('dirChangedMsg', { path: saved }), 'success');
+  } catch (e) {
+    notify(String(e), 'error');
+  }
+}
+async function deleteDownloadedVersion(verId) {
+  if (!tauri || deletingVersionId.value) return;
+  deletingVersionId.value = verId;
+  try {
+    const freed = await invoke('delete_downloaded_version', { versionId: verId });
+    notify(t('versionDeletedMsg', { id: verId, size: fmtSize(freed) }), 'success');
+    await loadStorageStats();
+  } catch (e) {
+    notify(String(e), 'error');
+  } finally {
+    deletingVersionId.value = '';
   }
 }
 function addContent() {
@@ -2671,6 +3174,15 @@ onMounted(() => {
     if (e?.detail) notify(String(e.detail), 'error');
   });
   window.addEventListener('blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
+  const triggerRepaint = () => {
+    if (document.hidden) return;
+    requestAnimationFrame(() => {
+      document.documentElement.style.opacity = '0.999';
+      requestAnimationFrame(() => { document.documentElement.style.opacity = ''; });
+    });
+  };
+  document.addEventListener('visibilitychange', triggerRepaint);
+  window.addEventListener('focus', triggerRepaint);
   window.addEventListener('resize', () => { if (route.value.name === 'browse') updateBrowsePill(false); });
   if (route.value.name === 'browse') nextTick(() => updateBrowsePill(false));
   hydrateFromDisk();
@@ -2691,10 +3203,12 @@ onMounted(() => {
       openDropdown.value = null; createVerOpen.value = false; installVerOpen.value = false; return;
     }
     if (tasksOpen.value) { tasksOpen.value = false; return; }
+    if (modpackInstallModal.value) { modpackInstallModal.value = null; return; }
     if (updatePreviewModal.value) { updatePreviewModal.value = null; return; }
     if (preLaunchDepsModal.value) { preLaunchDepsModal.value = null; return; }
     if (friendProfileName.value) { friendProfileName.value = null; return; }
     if (activeServerModal.value) { activeServerModal.value = null; return; }
+    if (appChangelogModal.value) { appChangelogModal.value = null; return; }
     if (changelogModal.value) { changelogModal.value = null; return; }
     if (confirmUninstall.value) { confirmUninstall.value = null; return; }
     if (confirmDelete.value) { confirmDelete.value = null; return; }
@@ -2704,7 +3218,7 @@ onMounted(() => {
     if (showAccountModal.value) { showAccountModal.value = false; return; }
     if (showSettingsModal.value) { showSettingsModal.value = false; return; }
   });
-  tauri?.app?.getVersion?.().then((v) => { if (v) appVersion.value = v; }).catch(() => {});
+  tauri?.app?.getVersion?.().then((v) => { if (v) { appVersion.value = v; if (diskReady) checkPostUpdateChangelog(v); } }).catch(() => {});
   syncLiquidGlass();
   loadMcVersions('vanilla');
   loadPopular();
@@ -2802,7 +3316,8 @@ watch(currentLogText, async () => {
           <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
           <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
         </button>
-        <!-- Split Tasks pill (when tasks exist or busy) -->
+        <!-- Split Tasks pill + popover anchored directly under it -->
+        <div class="tb-tasks-anchor">
         <button v-if="activeTasks.length || issueTasks.length || tasks.length" class="tb-task-pill"
                 :class="{ active: activeTasks.length > 0, issue: !activeTasks.length && issueTasks.length > 0 }"
                 :title="t('tasksTitle')" @click="tasksOpen = !tasksOpen">
@@ -2837,12 +3352,6 @@ watch(currentLogText, async () => {
           </template>
         </button>
 
-        <!-- Separate Running Instance pill -->
-        <button class="status-pill" :class="{ running: runningIds.length > 0 }" :title="statusText"
-                @click="runningIds.length ? go('instance', { id: runningIds[0], tab: 'logs' }) : go('library')">
-          <span class="dot" :class="{ on: runningIds.length > 0 }"></span>
-          <span class="truncate">{{ runningIds.length ? statusText : t('noActiveInstances') }}</span>
-        </button>
 
         <Transition name="fade">
           <div v-if="tasksOpen" class="tasks-popover" @click.stop>
@@ -2860,9 +3369,17 @@ watch(currentLogText, async () => {
                     <div v-else class="task-ico ph"><Box :size="16" /></div>
                     <div class="grow" style="min-width:0">
                       <div class="contrast bold small truncate">{{ tk.title }}</div>
-                      <div class="secondary xs">{{ tk.subtitle }}</div>
+                      <div class="secondary xs">{{ tasksPaused ? (lang === 'ru' ? 'На паузе' : 'Paused') : tk.subtitle }}</div>
                     </div>
-                    <button v-if="tk.cancellable" class="btn quiet icon sm" :title="t('cancelImport')" @click.stop="tk.onCancel?.()"><X :size="14" /></button>
+                    <div class="row gap-1" style="flex-shrink:0">
+                      <button v-if="!tk.cancellable" class="btn quiet icon sm task-mini-btn" :title="tasksPaused ? (lang === 'ru' ? 'Продолжить' : 'Resume') : (lang === 'ru' ? 'Пауза' : 'Pause')" @click.stop="toggleTasksPause">
+                        <Play v-if="tasksPaused" :size="12" />
+                        <Pause v-else :size="12" />
+                      </button>
+                      <button class="btn quiet icon sm task-mini-btn" :title="t('cancel')" @click.stop="cancelTaskItem(tk)">
+                        <X :size="13" />
+                      </button>
+                    </div>
                   </div>
                   <div class="bar" style="margin:0.5rem 0 0.25rem"><div class="bar-fill" :style="{ width: (tk.bytesTotal > 0 ? Math.min(100, Math.round((tk.bytesDone / tk.bytesTotal) * 100)) : tk.total > 0 ? Math.round((tk.done / tk.total) * 100) : 15) + '%' }"></div></div>
                   <div class="row space-between secondary xs" v-if="tk.bytesTotal > 0">
@@ -2909,6 +3426,15 @@ watch(currentLogText, async () => {
             </template>
           </div>
         </Transition>
+        </div>
+
+        <!-- Separate Running Instance pill -->
+        <button class="status-pill" :class="{ running: runningIds.length > 0 }" :title="statusText"
+                @click="runningIds.length ? go('instance', { id: runningIds[0], tab: 'logs' }) : go('library')">
+          <span class="dot" :class="{ on: runningIds.length > 0 }"></span>
+          <span class="truncate">{{ runningIds.length ? statusText : t('noActiveInstances') }}</span>
+        </button>
+
         <button class="tb-arrow" :title="t('hideSidebarTitle')" @click="settings.hideSidebar = !settings.hideSidebar"><PanelRight :size="15" /></button>
         <div class="win-controls">
           <button class="win-btn" @click="appWin?.minimize()"><Minus :size="16" /></button>
@@ -3130,16 +3656,16 @@ watch(currentLogText, async () => {
                 <div v-if="tabUpdates.length" class="target-banner update-banner">
                   <ArrowUpCircle :size="16" class="brand-text" />
                   <span class="grow contrast bold">{{ t('updatesFoundBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabUpdates.length }) }}</span>
-                  <button class="btn brand sm" :disabled="updatingFiles.length > 0" @click="updateAll(routeInstance)">
+                  <button class="btn brand sm compact-action-btn" :disabled="updatingFiles.length > 0" @click="updateAll(routeInstance)">
                     <RefreshCw v-if="updatingFiles.length > 0" :size="14" class="spin" />
                     <ArrowUpCircle v-else :size="14" />
                     {{ t('updateAll') }}
                   </button>
                 </div>
-                <div v-if="tabIncompatible.length" class="target-banner incompat-banner">
+                <div v-if="tabEnabledIncompatible.length" class="target-banner incompat-banner">
                   <Info :size="16" class="incompat-icon" />
-                  <span class="grow contrast bold">{{ t('incompatibleBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabIncompatible.length }) }}</span>
-                  <button v-if="tabIncompatible.some(x => x.enabled)" class="btn sm incompat-btn" @click="disableAllIncompatible(routeInstance)">
+                  <span class="grow contrast bold">{{ t('incompatibleBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabEnabledIncompatible.length }) }}</span>
+                  <button class="btn sm incompat-btn" @click="disableAllIncompatible(routeInstance)">
                     {{ t('disableIncompatible') }}
                   </button>
                 </div>
@@ -3149,7 +3675,7 @@ watch(currentLogText, async () => {
                     <div class="contrast bold">{{ t('missingDepsBanner', { n: missingDeps.length }) }}</div>
                     <div class="secondary xs truncate">{{ missingDeps.map(d => d.title).join(', ') }}</div>
                   </div>
-                  <button class="btn brand sm" :disabled="installingDeps" @click="installAllMissingDeps(routeInstance)">
+                  <button class="btn brand sm compact-action-btn" :disabled="installingDeps" @click="installAllMissingDeps(routeInstance)">
                     <RefreshCw v-if="installingDeps" :size="14" class="spin" />
                     <Download v-else :size="14" />
                     {{ installingDeps ? t('installingDeps') : t('installMissingDeps') }}
@@ -3163,7 +3689,8 @@ watch(currentLogText, async () => {
                 </div>
                 <div v-else class="content-list">
                   <div v-for="c in filteredContent" :key="c.file_name" class="content-row" :class="{ disabled: !c.enabled }">
-                    <div class="content-ico"><Box :size="20" /></div>
+                    <img v-if="iconForFile(c.file_name)" :src="iconForFile(c.file_name)" alt="" decoding="async" class="content-ico content-ico-img" />
+                    <div v-else class="content-ico"><Box :size="20" /></div>
                     <div class="grow" style="min-width:0">
                       <div
                         v-if="slugForFile(c.file_name)"
@@ -3503,8 +4030,8 @@ watch(currentLogText, async () => {
             </div>
             <div v-else-if="!hits.length" class="empty"><Search :size="40" class="secondary" /><p>{{ t('nothingFound') }}</p></div>
             <div v-else class="hit-list" :class="{ dim: loadingHits }">
-              <article v-for="h in hits" :key="h.slug" class="hit" @click="openProject(h.slug)">
-                <img v-if="h.icon_url" :src="h.icon_url" alt="" loading="lazy" class="hit-icon" />
+              <article v-for="h in hits" :key="h.slug" class="hit" @click="h.isCustom ? copyServerIp(h) : openProject(h.slug)">
+                <img v-if="h.icon_url" :src="h.icon_url" alt="" decoding="async" class="hit-icon" />
                 <div v-else class="hit-icon ph"><Box :size="36" /></div>
 
                 <template v-if="projectType === 'minecraft_java_server'">
@@ -3550,7 +4077,15 @@ watch(currentLogText, async () => {
                   <div class="hit-body">
                     <div class="row gap-2" style="align-items:baseline">
                       <h3 class="hit-title truncate">{{ h.title }}</h3>
-                      <span class="secondary small truncate">{{ t('byAuthor', { author: h.author }) }}</span>
+                      <span v-if="h.author" class="secondary small truncate hit-author-wrap">
+                        <span>{{ lang === 'ru' ? 'от' : 'by' }}</span>
+                        <button
+                          type="button"
+                          class="hit-author-link"
+                          :title="`https://modrinth.com/user/${h.author}`"
+                          @click.stop="openUrl(`https://modrinth.com/user/${encodeURIComponent(h.author)}`)"
+                        >{{ h.author }}</button>
+                      </span>
                       <ExternalLink :size="14" class="hit-ext secondary" />
                     </div>
                     <p class="hit-desc clamp-2">{{ h.description }}</p>
@@ -3569,7 +4104,7 @@ watch(currentLogText, async () => {
                   </div>
                   <div class="hit-side">
                     <button v-if="projectType === 'modpack'" class="btn hit-action-btn" :disabled="installing.includes(h.slug)"
-                            @click.stop="installModpack(h.slug, h.title, null, h.icon_url || '')">
+                            @click.stop="openModpackInstall(h.slug, h.title, null, h.icon_url || '')">
                       <RefreshCw v-if="installing.includes(h.slug)" :size="15" class="spin" />
                       <Download v-else :size="15" />
                       {{ t('installModpack') }}
@@ -3639,7 +4174,7 @@ watch(currentLogText, async () => {
                   </div>
                 </div>
                 <button v-if="project.project_type === 'modpack'" class="btn brand lg"
-                        :disabled="installing.includes(project.slug)" @click="installModpack(project.slug, project.title, null, project.icon_url || '')">
+                        :disabled="installing.includes(project.slug)" @click="openModpackInstall(project.slug, project.title, null, project.icon_url || '')">
                   <RefreshCw v-if="installing.includes(project.slug)" :size="18" class="spin" />
                   <Download v-else :size="18" />
                   {{ t('installModpack') }}
@@ -3712,7 +4247,7 @@ watch(currentLogText, async () => {
                       <button v-if="['mod', 'resourcepack', 'shader'].includes(project.project_type)" class="btn sm" :disabled="installing.includes(v.id)" @click="isVersionInstalled(v) ? askUninstall(project.slug, project.project_type, project.title) : installVersion(v)">
                         <RefreshCw v-if="installing.includes(v.id)" :size="14" class="spin" /><Check v-else-if="isVersionInstalled(v)" :size="14" /><Download v-else :size="14" /> {{ installing.includes(v.id) ? (modPct(v.id) ? `${modPct(v.id)}%` : t('installingBtn')) : isVersionInstalled(v) ? t('installed') : t('install') }}
                       </button>
-                      <button v-else-if="project.project_type === 'modpack'" class="btn brand sm" :disabled="installing.includes(v.id)" @click="installModpack(project.slug, project.title, v.id, project.icon_url || '')">
+                      <button v-else-if="project.project_type === 'modpack'" class="btn brand sm" :disabled="installing.includes(v.id)" @click="openModpackInstall(project.slug, project.title, v.id, project.icon_url || '')">
                         <RefreshCw v-if="installing.includes(v.id)" :size="14" class="spin" /><Download v-else :size="14" /> {{ t('installModpack') }}
                       </button>
                     </div>
@@ -3845,7 +4380,7 @@ watch(currentLogText, async () => {
             <span class="xs" :class="friendsStatus === 'online' ? 'brand-text' : 'secondary'">{{ t('friendsStatus_' + friendsStatus) }}<template v-if="friendsStatus === 'online' && friendsOnlineCount > 0"> · {{ t('friendsOnlineTotal', { n: friendsOnlineCount }) }}</template></span>
           </div>
           <div v-if="friendsStatus === 'off'" class="secondary small">
-            {{ t('friendsSetup') }} <button class="btn quiet sm" @click="openSettings('social')">{{ t('settingsTitle') }}</button>
+            {{ t('friendsSetup') }} <button class="btn quiet sm" @click="openSettings('profile')">{{ t('settingsTitle') }}</button>
           </div>
           <template v-else>
             <div class="row gap-2" style="margin-bottom:0.5rem">
@@ -3878,7 +4413,10 @@ watch(currentLogText, async () => {
                 <span class="friend-dot" :class="{ on: f.online }"></span>
               </div>
               <div class="grow" style="min-width:0">
-                <div class="contrast bold small truncate">{{ friendDisplayName(f) }}</div>
+                <div class="row gap-1" style="min-width:0;align-items:center">
+                  <span class="contrast bold small truncate">{{ friendDisplayName(f) }}</span>
+                  <span v-if="f.accountType === 'elyby'" class="ely-badge" title="Ely.by">E</span>
+                </div>
                 <div class="xs truncate" :class="f.playing ? 'brand-text' : 'secondary'">
                   {{ f.playing ? t('friendPlaying', { name: f.playing }) : f.online ? t('friendOnline') : (f.lastSeen ? t('friendLastSeen', { rel: fmtRel(f.lastSeen) }) : t('friendOffline')) }}
                 </div>
@@ -3939,7 +4477,7 @@ watch(currentLogText, async () => {
                 <button class="settings-nav-item" :class="{ active: settingsTab === 'profile' }" @click="settingsTab = 'profile'">
                   <User :size="16" /> {{ t('settingsTabProfile') }}
                 </button>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'social' }" @click="settingsTab = 'social'">
+                <button class="settings-nav-item disabled" disabled tabindex="-1">
                   <MessageCircle :size="16" /> {{ t('settingsTabSocial') }}
                 </button>
 
@@ -3953,13 +4491,13 @@ watch(currentLogText, async () => {
                   <Gauge :size="16" /> {{ t('settingsTabResources') }}
                 </button>
               </div>
-              <div class="settings-nav-foot">
+              <button class="settings-nav-foot settings-nav-foot-btn" :title="t('appChangelogBtn')" @click="openAppChangelog(appVersion)">
                 <img :src="tintedLogoUrl || '/logo.png'" alt="" class="settings-foot-logo" />
                 <div class="settings-foot-meta">
                   <div class="xs contrast bold">Planet Craft {{ appVersion }}</div>
-                  <div class="xs secondary">Windows</div>
+                  <div class="xs secondary">{{ t('appChangelogBtn') }}</div>
                 </div>
-              </div>
+              </button>
             </aside>
 
             <div class="settings-pane">
@@ -4141,44 +4679,40 @@ watch(currentLogText, async () => {
                 <div class="settings-block">
                   <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('profileAvatarTitle') }}</div>
                   <div class="row gap-3" style="align-items:center">
-                    <div class="avatar" style="width:4rem;height:4rem;border-radius:999px">
+                    <button type="button" class="avatar avatar-editable" :title="t('uploadAvatarBtn')" @click="pickCustomAvatar">
                       <img v-if="settings.customAvatar" :src="settings.customAvatar" alt="" />
                       <div v-else-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
                       <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
-                    </div>
-                    <div class="col gap-2" style="display:flex;flex-direction:column;gap:0.4rem">
-                      <button class="btn sm" @click="showAccountModal = true"><User :size="14" /> {{ t('profileChangeAccBtn') }}</button>
-                      <div class="row gap-2" style="flex-wrap:wrap">
-                        <button class="btn sm" @click="pickCustomAvatar"><ImageIcon :size="14" /> {{ t('uploadAvatarBtn') }}</button>
-                        <button v-if="settings.customAvatar" class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
-                        <button v-else class="btn sm" @click="refreshProfileAvatar"><RefreshCw :size="14" /> {{ t('profileRefreshSkinBtn') }}</button>
+                      <span class="avatar-hover-overlay"><ImageIcon :size="18" /></span>
+                    </button>
+                    <div style="display:flex;flex-direction:column;gap:0.45rem;min-width:0;flex:1">
+                      <div class="row gap-2" style="align-items:center;flex-wrap:wrap">
+                        <input
+                          v-if="settings.accountType !== 'elyby'"
+                          v-model="settings.username"
+                          class="input profile-nick-input"
+                          :placeholder="t('nicknamePlaceholder')"
+                          maxlength="16"
+                        />
+                        <span v-else class="row gap-1" style="align-items:center">
+                          <span class="contrast bold">{{ activeUsername }}</span>
+                          <span class="ely-badge" title="Ely.by">E</span>
+                        </span>
+                        <button
+                          class="profile-tag-pill"
+                          :title="`${t('copyBtn')}: ${friendHandle}`"
+                          @click="copyText(friendHandle); notify(`${t('friendTagCopied')}: ${friendHandle}`, 'success')"
+                        >
+                          <span>#{{ settings.friendTag }}</span>
+                          <Copy :size="11" />
+                        </button>
+                      </div>
+                      <div class="profile-actions-row">
+                        <button class="btn sm profile-action-btn" @click="showAccountModal = true"><User :size="13" /> {{ t('profileChangeAccBtn') }}</button>
+                        <button v-if="settings.customAvatar" class="btn sm profile-action-btn" @click="settings.customAvatar = ''"><RotateCcw :size="13" /> {{ t('resetAvatarBtn') }}</button>
+                        <button v-else-if="settings.accountType !== 'elyby'" class="btn sm profile-action-btn" @click="refreshProfileAvatar"><RefreshCw :size="13" /> {{ t('profileRefreshSkinBtn') }}</button>
                       </div>
                     </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.5rem">
-                    <div class="settings-sec-title" style="margin:0">{{ t('profileUsernameTitle') }}</div>
-                    <span class="tag">{{ settings.accountType === 'elyby' && settings.elyby ? 'Ely.by' : t('accountModeOffline') }}</span>
-                  </div>
-                  <input v-if="settings.accountType !== 'elyby'" v-model="settings.username" class="input" :placeholder="t('nicknamePlaceholder')" maxlength="16" />
-                  <div v-else class="row gap-2">
-                    <input :value="settings.elyby?.username || activeUsername" readonly class="input" style="opacity:0.85" />
-                    <button class="btn" @click="showAccountModal = true">{{ t('profileChangeAccBtn') }}</button>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('profileFriendTagTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.55rem">{{ t('profileFriendTagHint') }}</div>
-                  <div class="row gap-2">
-                    <input :value="friendHandle" readonly class="input" style="font-weight:700;letter-spacing:0.02em" />
-                    <button class="btn" @click="copyText(friendHandle); notify(t('friendTagCopied'), 'success')"><Copy :size="15" /> {{ t('copyBtn') }}</button>
                   </div>
                 </div>
 
@@ -4190,34 +4724,6 @@ watch(currentLogText, async () => {
                   <div class="row space-between xs secondary" style="margin-top:0.35rem">
                     <span>{{ t('profileBioHint') }}</span>
                     <span>{{ (settings.friendBio || '').length }}/160</span>
-                  </div>
-                </div>
-              </template>
-
-              <!-- SOCIAL -->
-              <template v-else-if="settingsTab === 'social'">
-                <div class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.45rem">
-                    <div class="settings-sec-title" style="margin:0">{{ t('settingsTabSocial') }}</div>
-                    <span class="xs bold" :style="{ color: friendsStatus === 'connected' ? 'var(--color-brand)' : 'var(--color-secondary)' }">
-                      {{ t('friendsStatus_' + friendsStatus) }}
-                    </span>
-                  </div>
-                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('friendBioPh') }}</div>
-                  <input v-model="settings.friendBio" maxlength="160" class="input" :placeholder="t('friendBioPh')" @change="friendsSend({ t: 'profile', bio: settings.friendBio || '' })" />
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('friendsServerTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('friendsCustomServerHint') }}</div>
-                  <div class="row gap-2">
-                    <input v-model="settings.friendsServer" class="input" placeholder="wss://planet-craft.onrender.com" />
-                    <button class="btn" @click="friendsConnect">{{ t('friendsReconnect') }}</button>
-                    <button v-if="settings.friendsServer !== DEFAULT_FRIENDS_SERVER" class="btn icon" :title="t('friendsResetServer')" @click="settings.friendsServer = DEFAULT_FRIENDS_SERVER; friendsConnect()">
-                      <RotateCcw :size="15" />
-                    </button>
                   </div>
                 </div>
               </template>
@@ -4295,22 +4801,136 @@ watch(currentLogText, async () => {
                 <div class="settings-block">
                   <div class="row space-between" style="margin-bottom:0.25rem">
                     <div class="settings-sec-title" style="margin:0">{{ t('storageTitle') }}</div>
-                    <span class="xs bold contrast">{{ t('storageTotal', { size: fmtSize((storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) }) }}</span>
+                    <div class="row gap-2">
+                      <span class="xs bold contrast">{{ t('storageTotal', { size: fmtSize(storageStats.total_bytes || 0) }) }}</span>
+                      <button class="btn quiet icon sm" :disabled="storageStats.loading" @click="loadStorageStats">
+                        <RefreshCw :size="14" :class="{ spin: storageStats.loading }" />
+                      </button>
+                    </div>
                   </div>
                   <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('storageDesc') }}</div>
-                  <div class="storage-bar">
-                    <div class="sb-inst" :style="{ width: ((storageStats.instances_bytes || 0) / Math.max(1, (storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) * 100) + '%' }"></div>
-                    <div class="sb-cache" :style="{ width: ((storageStats.cache_bytes || 0) / Math.max(1, (storageStats.instances_bytes || 0) + (storageStats.cache_bytes || 0)) * 100) + '%' }"></div>
+                  <div class="storage-bar" :class="{ loading: storageStats.loading }">
+                    <div class="sb-inst" :style="{ width: ((storageStats.instances_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
+                    <div style="background:#f5a64b;height:100%" :style="{ width: ((storageStats.saves_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
+                    <div style="background:var(--color-brand);height:100%" :style="{ width: (((storageStats.versions_bytes || 0) + (storageStats.assets_bytes || 0) + (storageStats.libraries_bytes || 0)) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
+                    <div style="background:#a78bfa;height:100%" :style="{ width: ((storageStats.runtime_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
+                    <div class="sb-cache" :style="{ width: (((storageStats.cache_bytes || 0) + (storageStats.logs_bytes || 0)) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
+                    <div style="background:var(--surface-5);height:100%" :style="{ width: ((storageStats.other_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
                   </div>
-                  <div class="row gap-4 xs secondary" style="margin:0.55rem 0 0.85rem">
+                  <div class="storage-legend">
                     <span class="row gap-1"><span class="sb-dot" style="background:#4f9cff"></span> {{ t('storageInstances') }} <strong class="contrast">{{ fmtSize(storageStats.instances_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:#96a2b0"></span> {{ t('storageCache') }} <strong class="contrast">{{ fmtSize(storageStats.cache_bytes || 0) }}</strong></span>
+                    <span v-if="storageStats.saves_bytes > 0" class="row gap-1"><span class="sb-dot" style="background:#f5a64b"></span> {{ t('storageSaves') }} <strong class="contrast">{{ fmtSize(storageStats.saves_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand)"></span> {{ t('storageVersions') }} <strong class="contrast">{{ fmtSize(storageStats.versions_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand);opacity:0.65"></span> {{ t('storageAssets') }} <strong class="contrast">{{ fmtSize(storageStats.assets_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand);opacity:0.4"></span> {{ t('storageLibraries') }} <strong class="contrast">{{ fmtSize(storageStats.libraries_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:#a78bfa"></span> {{ t('storageRuntime') }} <strong class="contrast">{{ fmtSize(storageStats.runtime_bytes || 0) }}</strong></span>
+                    <span class="row gap-1"><span class="sb-dot" style="background:#96a2b0"></span> {{ t('storageLogs') }} / {{ t('storageCache') }} <strong class="contrast">{{ fmtSize((storageStats.logs_bytes || 0) + (storageStats.cache_bytes || 0)) }}</strong></span>
+                    <span v-if="storageStats.other_bytes > 0" class="row gap-1"><span class="sb-dot" style="background:var(--surface-5)"></span> {{ t('storageOther') }} <strong class="contrast">{{ fmtSize(storageStats.other_bytes || 0) }}</strong></span>
                   </div>
-                  <button class="btn red-soft" :disabled="clearingCache" @click="doClearCache">
-                    <RefreshCw v-if="clearingCache" :size="16" class="spin" />
-                    <Trash2 v-else :size="16" />
-                    {{ t('clearExcessBtn') }}
-                  </button>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.25rem; gap:0.75rem; flex-wrap:wrap">
+                    <div>
+                      <div class="settings-sec-title" style="margin:0">{{ t('cleanupTitle') }}</div>
+                      <div class="secondary xs" style="margin-top:0.2rem">{{ t('cleanupDesc') }}</div>
+                    </div>
+                    <button v-if="safeCleanupBytes > 0" class="btn red-soft sm" :disabled="clearingCache" @click="doCleanTargets(['cache', 'logs'], 'safe')">
+                      <RefreshCw v-if="clearingCache && cleaningKey === 'safe'" :size="14" class="spin" />
+                      <Trash2 v-else :size="14" />
+                      {{ t('cleanSafeBtn', { size: fmtSize(safeCleanupBytes) }) }}
+                    </button>
+                  </div>
+                  <div class="storage-cleanup-list" style="margin-top:0.65rem">
+                    <div v-for="opt in cleanupOptions" :key="opt.key" class="storage-cleanup-row" :class="{ muted: opt.bytes === 0 }">
+                      <div class="grow" style="min-width:0">
+                        <div class="small bold contrast">{{ opt.label }}</div>
+                        <div class="xs secondary">
+                          {{ fmtSize(opt.bytes) }}<template v-if="opt.hint"> · {{ opt.hint }}</template>
+                        </div>
+                      </div>
+                      <button class="btn red-soft sm" :disabled="clearingCache || opt.bytes === 0" @click="doCleanTargets([opt.key], opt.key)">
+                        <RefreshCw v-if="clearingCache && cleaningKey === opt.key" :size="14" class="spin" />
+                        <Trash2 v-else :size="14" />
+                        {{ t('cleanBtn') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.25rem">
+                    <div class="settings-sec-title" style="margin:0">{{ t('downloadedVersionsTitle') }}</div>
+                    <span class="xs secondary">{{ (storageStats.downloaded_versions || []).length }} · {{ fmtSize(storageStats.versions_bytes || 0) }}</span>
+                  </div>
+                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('downloadedVersionsDesc') }}</div>
+                  <div v-if="!(storageStats.downloaded_versions || []).length" class="card secondary xs" style="padding:0.85rem;box-shadow:none">
+                    {{ t('noDownloadedVersions') }}
+                  </div>
+                  <div v-else class="storage-ver-list">
+                    <div v-for="v in storageStats.downloaded_versions" :key="v.id" class="storage-ver-row">
+                      <div class="grow" style="min-width:0">
+                        <div class="small bold contrast truncate">{{ v.id }}</div>
+                        <div class="xs secondary">{{ fmtSize(v.size_bytes) }}</div>
+                      </div>
+                      <button class="btn red-soft sm" :disabled="deletingVersionId === v.id" @click="deleteDownloadedVersion(v.id)">
+                        <RefreshCw v-if="deletingVersionId === v.id" :size="14" class="spin" />
+                        <Trash2 v-else :size="14" />
+                        {{ t('delete') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div v-if="(storageStats.instance_folders || []).length" class="settings-block">
+                  <div class="row space-between" style="margin-bottom:0.25rem; gap:0.75rem; flex-wrap:wrap">
+                    <div>
+                      <div class="settings-sec-title" style="margin:0">{{ t('instanceFoldersTitle') }}</div>
+                      <div class="secondary xs" style="margin-top:0.2rem">{{ t('instanceFoldersDesc') }}</div>
+                    </div>
+                    <button v-if="orphanedFolders.length" class="btn red-soft sm" :disabled="!!deletingOrphanId" @click="deleteOrphanedFolders(orphanedFolders.map(f => f.id))">
+                      <RefreshCw v-if="deletingOrphanId === 'all'" :size="14" class="spin" />
+                      <Trash2 v-else :size="14" />
+                      {{ t('cleanOrphanedBtn', { size: fmtSize(orphanedBytes) }) }}
+                    </button>
+                  </div>
+                  <div class="storage-ver-list" style="margin-top:0.65rem">
+                    <div v-for="f in storageStats.instance_folders" :key="f.id" class="storage-ver-row">
+                      <div class="grow" style="min-width:0">
+                        <div class="row gap-2" style="min-width:0">
+                          <span class="small bold contrast truncate">{{ f.name }}</span>
+                          <span v-if="f.orphaned" class="incompat-badge" style="flex-shrink:0">{{ t('orphanedBadge') }}</span>
+                        </div>
+                        <div class="xs secondary truncate">{{ f.id }} · {{ fmtSize(f.size_bytes) }}</div>
+                      </div>
+                      <button v-if="f.orphaned" class="btn red-soft sm" :disabled="!!deletingOrphanId" @click="deleteOrphanedFolders([f.id])">
+                        <RefreshCw v-if="deletingOrphanId === f.id" :size="14" class="spin" />
+                        <Trash2 v-else :size="14" />
+                        {{ t('delete') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="(storageStats.instance_folders || []).length" class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="row space-between" style="gap:1rem">
+                    <div>
+                      <div class="settings-sec-title" style="margin-bottom:0.2rem">{{ t('cacheLimitTitle') }}</div>
+                      <div class="secondary xs">{{ t('cacheLimitDesc') }}</div>
+                    </div>
+                    <div class="input-unit-box">
+                      <input v-model.number="settings.cacheLimitGb" type="number" min="0" max="100" step="1" class="input" style="width:6rem" />
+                      <span class="input-unit-lbl">{{ t('gibUnit') }}</span>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="settings-sep"></div>
@@ -4325,6 +4945,11 @@ watch(currentLogText, async () => {
                     </div>
                     <div class="row gap-2" style="flex-wrap:wrap">
                       <button class="btn" @click="openFolder('')"><FolderOpen :size="16" /> {{ t('openExplorerBtn') }}</button>
+                      <button class="btn" @click="changeAppDir"><FolderInput :size="16" /> {{ t('changeDirBtn') }}</button>
+                      <button class="btn" @click="openAppChangelog(appVersion)">
+                        <FileText :size="16" />
+                        {{ t('appChangelogBtn') }}
+                      </button>
                       <button class="btn" :disabled="checkingAppUpdate" @click="checkAppUpdate(true)">
                         <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
                         <ArrowUpCircle v-else :size="16" />
@@ -4332,6 +4957,48 @@ watch(currentLogText, async () => {
                       </button>
                     </div>
                   </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('maxDlTitle') }}</div>
+                  <div class="row gap-3" style="align-items:center">
+                    <span class="xs secondary">1</span>
+                    <div class="ram-slider-wrap grow">
+                      <div class="ram-track-box">
+                        <div class="ram-track">
+                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
+                        </div>
+                        <input v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
+                      </div>
+                    </div>
+                    <span class="xs secondary">10</span>
+                    <input v-model.number="settings.maxConcurrentDownloads" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
+                  </div>
+                  <div class="secondary xs" style="margin-top:0.45rem">{{ t('maxDlDesc') }}</div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('maxWrTitle') }}</div>
+                  <div class="row gap-3" style="align-items:center">
+                    <span class="xs secondary">1</span>
+                    <div class="ram-slider-wrap grow">
+                      <div class="ram-track-box">
+                        <div class="ram-track">
+                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentWrites - 1) / 49) * 100)) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentWrites - 1) / 49) * 100)) + '%' }"></div>
+                        </div>
+                        <input v-model.number="settings.maxConcurrentWrites" type="range" min="1" max="50" step="1" class="ram-native-input" />
+                      </div>
+                    </div>
+                    <span class="xs secondary">50</span>
+                    <input v-model.number="settings.maxConcurrentWrites" type="number" min="1" max="50" step="1" class="input" style="width:4.5rem;text-align:center" />
+                  </div>
+                  <div class="secondary xs" style="margin-top:0.45rem">{{ t('maxWrDesc') }}</div>
                 </div>
               </template>
             </div>
@@ -4343,7 +5010,7 @@ watch(currentLogText, async () => {
     <!-- ============ Account & Skins Modal (Ely.by) ============ -->
     <Transition name="modal">
       <div v-if="showAccountModal" class="modal-back" @click.self="showAccountModal = false">
-        <div class="modal" style="max-width:28rem">
+        <div class="modal" style="width:clamp(24rem, 30vw, 32rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.85rem">
             <h2 style="margin:0">{{ t('accountModalTitle') }}</h2>
             <button class="btn quiet icon" @click="showAccountModal = false"><X :size="18" /></button>
@@ -4365,9 +5032,8 @@ watch(currentLogText, async () => {
               </div>
               <div class="col gap-2" style="display:flex;flex-direction:column;gap:0.4rem">
                 <div class="secondary xs">{{ t('customAvatarHint') }}</div>
-                <div class="row gap-2" style="flex-wrap:wrap">
-                  <button class="btn sm" @click="pickCustomAvatar"><ImageIcon :size="14" /> {{ t('uploadAvatarBtn') }}</button>
-                  <button v-if="settings.customAvatar" class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
+                <div v-if="settings.customAvatar" class="row gap-2" style="flex-wrap:wrap">
+                  <button class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 </div>
               </div>
             </div>
@@ -4388,8 +5054,6 @@ watch(currentLogText, async () => {
               </div>
               <div class="row gap-2" style="flex-wrap:wrap">
                 <button class="btn brand sm" @click="openUrl('https://ely.by/skins')"><ExternalLink :size="14" /> {{ t('elybyChangeSkin') }}</button>
-                <button class="btn sm" @click="skinBust++"><RefreshCw :size="14" /> {{ t('elybyRefreshSkin') }}</button>
-                <button class="btn sm" @click="pickCustomAvatar"><ImageIcon :size="14" /> {{ t('uploadAvatarBtn') }}</button>
                 <button v-if="settings.customAvatar" class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 <button class="btn red-soft sm" @click="signOutElyby">{{ t('elybySignOut') }}</button>
               </div>
@@ -4445,7 +5109,7 @@ watch(currentLogText, async () => {
     <!-- ============ Install Project modal ============ -->
     <Transition name="modal">
       <div v-if="installModal" class="modal-back" @click.self="installModal = null">
-        <div class="modal" style="width:31rem">
+        <div class="modal" style="width:clamp(26rem, 34vw, 36rem);max-width:calc(100vw - 2rem)">
           <div class="row" style="justify-content:space-between; margin-bottom:1rem">
             <h2 class="modal-title">{{ t('installProjectTitle') }}</h2>
             <button class="btn quiet icon sm" @click="installModal = null"><X :size="18" /></button>
@@ -4596,7 +5260,7 @@ watch(currentLogText, async () => {
     <!-- ============ Create modal ============ -->
     <Transition name="modal">
       <div v-if="showCreate" class="modal-back" @click.self="showCreate = false">
-        <div class="modal" style="width:32rem">
+        <div class="modal" style="width:clamp(27rem, 35vw, 37rem);max-width:calc(100vw - 2rem)">
           <input ref="mrpackInputRef" type="file" accept=".mrpack" style="display:none" @change="onLocalMrpack" />
           <div class="row" style="justify-content:space-between; margin-bottom:1rem">
             <h2 class="modal-title">{{ t('createModalTitle') }}</h2>
@@ -4605,9 +5269,47 @@ watch(currentLogText, async () => {
 
           <template v-if="createStep === 'menu'">
             <div class="bold small contrast" style="margin-bottom:0.4rem">{{ t('createSearchTitle') }}</div>
-            <div class="input-icon" style="margin-bottom:0.75rem">
-              <Search :size="16" />
-              <input v-model="createSearch" class="input" :placeholder="t('createSearchPlaceholder')" @keydown.enter="submitCreateSearch" />
+            <div class="create-search-wrap">
+              <div class="row gap-2">
+                <div class="input-icon grow">
+                  <Search :size="16" />
+                  <input v-model="createSearch" class="input" :placeholder="t('createSearchPlaceholder')" @keydown.enter="submitCreateSearch" />
+                  <button v-if="createSearch" class="input-clear" @click="createSearch = ''"><X :size="14" /></button>
+                </div>
+                <button class="btn brand sm" :disabled="!createSearch.trim()" @click="runCreateSearch()">
+                  <Search :size="14" />
+                </button>
+              </div>
+              <div v-if="createSearch.trim()" class="create-search-results">
+                <div v-if="createSearchLoading" class="row gap-2 secondary small" style="padding:0.65rem 0.75rem">
+                  <RefreshCw :size="14" class="spin" /> {{ lang === 'ru' ? 'Поиск...' : 'Searching...' }}
+                </div>
+                <div v-else-if="!createSearchResults.length" class="secondary small" style="padding:0.65rem 0.75rem">
+                  {{ lang === 'ru' ? 'Ничего не найдено' : 'Nothing found' }}
+                </div>
+                <template v-else>
+                  <div v-for="h in createSearchResults" :key="h.slug" class="create-search-row" @click="showCreate = false; openProject(h.slug, h.project_type || 'mod')">
+                    <img v-if="h.icon_url" :src="h.icon_url" alt="" class="create-search-ico" />
+                    <div v-else class="create-search-ico ph"><Box :size="16" /></div>
+                    <div class="grow" style="min-width:0">
+                      <div class="row gap-1" style="align-items:center">
+                        <span class="contrast bold small truncate">{{ h.title }}</span>
+                        <span class="tag xs" style="padding:0.08rem 0.4rem;font-size:0.68rem">{{ h.project_type === 'modpack' ? (lang === 'ru' ? 'Сборка' : 'Modpack') : h.project_type === 'resourcepack' ? (lang === 'ru' ? 'Ресурспак' : 'Resource Pack') : h.project_type === 'shader' ? (lang === 'ru' ? 'Шейдер' : 'Shader') : h.project_type === 'datapack' ? (lang === 'ru' ? 'Датапак' : 'Datapack') : (lang === 'ru' ? 'Мод' : 'Mod') }}</span>
+                      </div>
+                      <div class="secondary xs truncate">{{ h.author }} · {{ fmtCount(h.downloads) }}</div>
+                    </div>
+                    <button v-if="h.project_type === 'modpack'" class="btn brand sm" :disabled="installing.includes(h.slug)" @click.stop="showCreate = false; openModpackInstall(h.slug, h.title, null, h.icon_url || '')">
+                      {{ t('installModpack') }}
+                    </button>
+                    <button v-else-if="targetInstance" class="btn brand sm" :disabled="installing.includes(h.slug)" @click.stop="showCreate = false; onInstallClick(h.slug, h.project_type || 'mod', h.title, h.icon_url || '')">
+                      {{ t('install') }}
+                    </button>
+                  </div>
+                  <button class="btn quiet sm" style="width:100%;justify-content:center;margin-top:0.25rem" @click="submitCreateSearch">
+                    {{ lang === 'ru' ? 'Открыть все результаты в каталоге' : 'Open all results in catalog' }}
+                  </button>
+                </template>
+              </div>
             </div>
             <div class="create-divider"><span>{{ t('orDivider') }}</span></div>
             <div class="bold small contrast" style="margin-bottom:0.6rem">{{ t('chooseInstanceType') }}</div>
@@ -4741,7 +5443,7 @@ watch(currentLogText, async () => {
     <!-- ============ Delete confirm ============ -->
     <Transition name="modal">
       <div v-if="confirmDelete" class="modal-back" @click.self="confirmDelete = null">
-        <div class="modal" style="width:26rem">
+        <div class="modal" style="width:clamp(23rem, 28vw, 30rem);max-width:calc(100vw - 2rem)">
           <h2 class="modal-title" style="margin-bottom:0.5rem">{{ t('deleteInstModalTitle', { name: confirmDelete.name }) }}</h2>
           <p class="secondary">{{ t('deleteInstModalBody') }}</p>
           <div class="row gap-2" style="justify-content:flex-end; margin-top:1.25rem">
@@ -4754,7 +5456,7 @@ watch(currentLogText, async () => {
 
     <Transition name="modal">
       <div v-if="confirmUninstall" class="modal-back" @click.self="confirmUninstall = null">
-        <div class="modal" style="width:26rem">
+        <div class="modal" style="width:clamp(23rem, 28vw, 30rem);max-width:calc(100vw - 2rem)">
           <h2 class="modal-title" style="margin-bottom:0.5rem">{{ t('uninstallModalTitle', { title: confirmUninstall.title }) }}</h2>
           <p class="secondary">{{ t('uninstallModalBody', { inst: confirmUninstall.instName }) }}</p>
           <div class="row gap-2" style="justify-content:flex-end; margin-top:1.25rem">
@@ -4768,7 +5470,7 @@ watch(currentLogText, async () => {
     <!-- ============ Changelog modal ============ -->
     <Transition name="modal">
       <div v-if="changelogModal" class="modal-back" @click.self="changelogModal = null">
-        <div class="modal" style="width:38rem">
+        <div class="modal" style="width:clamp(30rem, 44vw, 46rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.5rem; align-items:flex-start">
             <div>
               <h2 class="modal-title">{{ changelogModal.title }}</h2>
@@ -4801,10 +5503,41 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
 
+    <!-- ============ Launcher Post-Update Changelog modal ============ -->
+    <Transition name="modal">
+      <div v-if="appChangelogModal" class="modal-back" @click.self="appChangelogModal = null">
+        <div class="modal app-cl-modal">
+          <div class="row space-between app-cl-head">
+            <h2 class="modal-title">{{ t('appChangelogTitle') }}</h2>
+            <button class="btn quiet icon sm" @click="appChangelogModal = null"><X :size="18" /></button>
+          </div>
+          <div v-if="appChangelogModal.loading && !appChangelogModal.releases.length" class="app-cl-scroll row gap-2 secondary small" style="padding:2rem 0">
+            <RefreshCw :size="16" class="spin" /> {{ t('appChangelogLoading') }}
+          </div>
+          <div v-else-if="appChangelogModal.releases.length" class="app-cl-scroll">
+            <div v-for="(rel, idx) in appChangelogModal.releases" :key="rel.version + idx" class="app-cl-entry">
+              <div class="app-cl-divider">
+                <span class="app-cl-pill">
+                  <span class="app-cl-ver">{{ rel.version }}</span>
+                  <template v-if="rel.date">
+                    <span class="app-cl-dot">•</span>
+                    <span class="app-cl-date">{{ fmtReleaseDate(rel.date) }}</span>
+                  </template>
+                </span>
+              </div>
+              <div v-if="rel.body" class="app-cl-body markdown selectable" @click="onBodyClick" v-html="renderMarkdown(rel.body)"></div>
+              <div v-else class="app-cl-body secondary small">{{ t('appChangelogEmpty') }}</div>
+            </div>
+          </div>
+          <div v-else class="app-cl-scroll secondary small" style="padding:1.5rem 0">{{ t('appChangelogEmpty') }}</div>
+        </div>
+      </div>
+    </Transition>
+
     <!-- ============ Friend Mini-Profile modal ============ -->
     <Transition name="modal">
       <div v-if="activeFriendProfile" class="modal-back" @click.self="friendProfileName = null">
-        <div class="modal" style="width:31rem;max-width:calc(100vw - 2rem)">
+        <div class="modal" style="width:clamp(27rem, 35vw, 38rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:1rem">
             <div class="row gap-3" style="min-width:0">
               <div class="friend-ava lg">
@@ -4860,7 +5593,7 @@ watch(currentLogText, async () => {
     <!-- ============ Shader Version Mismatch Warning Modal ============ -->
     <Transition name="modal">
       <div v-if="shaderWarnModal" class="modal-back" @click.self="shaderWarnModal = null">
-        <div class="modal" style="max-width:27rem">
+        <div class="modal" style="width:clamp(24rem, 30vw, 32rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.6rem">
             <h2 class="modal-title row gap-2"><AlertCircle :size="18" style="color:#f5a64b" /> {{ t('shaderMismatchTitle') }}</h2>
             <button class="btn quiet icon sm" @click="shaderWarnModal = null"><X :size="18" /></button>
@@ -4881,13 +5614,13 @@ watch(currentLogText, async () => {
     <!-- ============ Pre-launch Missing Dependencies modal ============ -->
     <Transition name="modal">
       <div v-if="preLaunchDepsModal" class="modal-back" @click.self="preLaunchDepsModal = null">
-        <div class="modal" style="width:30rem">
+        <div class="modal" style="width:clamp(28rem, 40vw, 44rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.6rem">
             <h2 class="modal-title row gap-2"><AlertCircle :size="18" style="color:#f5a64b" /> {{ t('preLaunchDepsTitle') }}</h2>
             <button class="btn quiet icon sm" @click="preLaunchDepsModal = null"><X :size="18" /></button>
           </div>
           <p class="secondary small" style="margin-bottom:0.85rem">{{ t('preLaunchDepsDesc', { name: preLaunchDepsModal.inst.name }) }}</p>
-          <div class="existing-inst-list" style="max-height:15rem">
+          <div class="existing-inst-list">
             <div v-for="d in preLaunchDepsModal.deps" :key="d.slug" class="existing-inst-row" style="cursor:default">
               <img v-if="d.icon_url" :src="d.icon_url" alt="" class="existing-inst-ico" />
               <div v-else class="existing-inst-ico ph"><Box :size="15" /></div>
@@ -4897,15 +5630,15 @@ watch(currentLogText, async () => {
               </div>
             </div>
           </div>
-          <div class="row space-between gap-2" style="margin-top:1.15rem">
-            <button class="btn sm" :disabled="preLaunchInstalling" @click="(() => { const m = preLaunchDepsModal; preLaunchDepsModal = null; play(m.inst, m.serverOverride, true); })()">
+          <div class="row space-between gap-2" style="margin-top:1.15rem;flex-wrap:wrap">
+            <button class="btn sm compact-action-btn" :disabled="preLaunchInstalling" @click="(() => { const m = preLaunchDepsModal; preLaunchDepsModal = null; play(m.inst, m.serverOverride, true); })()">
               {{ t('launchAnyway') }}
             </button>
-            <div class="row gap-2">
-              <button class="btn" :disabled="preLaunchInstalling" @click="preLaunchDepsModal = null">{{ t('cancel') }}</button>
-              <button class="btn brand" :disabled="preLaunchInstalling" @click="installPreLaunchDepsAndPlay">
-                <RefreshCw v-if="preLaunchInstalling" :size="15" class="spin" />
-                <Download v-else :size="15" />
+            <div class="row gap-2" style="flex-wrap:wrap">
+              <button class="btn sm compact-action-btn" :disabled="preLaunchInstalling" @click="preLaunchDepsModal = null">{{ t('cancel') }}</button>
+              <button class="btn brand sm compact-action-btn" :disabled="preLaunchInstalling" @click="installPreLaunchDepsAndPlay">
+                <RefreshCw v-if="preLaunchInstalling" :size="14" class="spin" />
+                <Download v-else :size="14" />
                 {{ t('installAndPlay') }}
               </button>
             </div>
@@ -4917,7 +5650,7 @@ watch(currentLogText, async () => {
     <!-- ============ Pinned Server Quick-Launch modal ============ -->
     <Transition name="modal">
       <div v-if="activeServerModal" class="modal-back" @click.self="activeServerModal = null">
-        <div class="modal" style="width:29rem">
+        <div class="modal" style="width:clamp(26rem, 32vw, 34rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:1rem">
             <div class="row gap-3" style="min-width:0">
               <img v-if="activeServerModal.iconUrl" :src="activeServerModal.iconUrl" alt="" class="task-ico" style="width:2.75rem;height:2.75rem;border-radius:10px" />
@@ -4973,18 +5706,89 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
 
+    <!-- ============ Modpack Install Choice modal ============ -->
+    <Transition name="modal">
+      <div v-if="modpackInstallModal" class="modal-back" @click.self="modpackInstallModal = null">
+        <div class="modal" style="width:clamp(26rem, 34vw, 35rem);max-width:calc(100vw - 2rem)">
+          <div class="row space-between" style="margin-bottom:0.75rem">
+            <div class="row gap-2" style="min-width:0;align-items:center">
+              <img v-if="modpackInstallModal.iconUrl" :src="modpackInstallModal.iconUrl" alt="" class="existing-inst-ico" />
+              <div v-else class="existing-inst-ico ph"><Package :size="16" /></div>
+              <div class="grow" style="min-width:0">
+                <h2 class="modal-title truncate" style="font-size:1.1rem">{{ modpackInstallModal.title }}</h2>
+                <div class="secondary xs">{{ lang === 'ru' ? 'Установка готовой сборки' : 'Install modpack' }}</div>
+              </div>
+            </div>
+            <button class="btn quiet icon sm" @click="modpackInstallModal = null"><X :size="18" /></button>
+          </div>
+
+          <div class="field" style="margin-bottom:0.85rem">
+            <label class="small">{{ lang === 'ru' ? 'Версия сборки' : 'Modpack version' }}</label>
+            <div v-if="modpackInstallModal.loading" class="row gap-2 secondary small" style="padding:0.45rem 0">
+              <RefreshCw :size="14" class="spin" /> {{ lang === 'ru' ? 'Поиск подходящей версии...' : 'Finding matching version...' }}
+            </div>
+            <select v-else v-model="modpackInstallModal.versionId" class="input">
+              <option v-for="v in modpackInstallModal.versions" :key="v.id" :value="v.id">
+                {{ v.version_number }} · {{ (v.game_versions || []).slice(0, 2).join(', ') }} {{ v.loaders?.length ? `(${v.loaders.join(', ')})` : '' }}
+              </option>
+            </select>
+          </div>
+
+          <div class="field" style="margin-bottom:0.25rem">
+            <label class="small">{{ lang === 'ru' ? 'Куда установить' : 'Destination' }}</label>
+            <div class="col gap-2">
+              <button
+                v-if="targetInstance"
+                type="button"
+                class="mp-dest-opt"
+                :class="{ active: modpackInstallModal.mode === 'existing' }"
+                @click="modpackInstallModal.mode = 'existing'; modpackInstallModal.targetId = targetInstance.id"
+              >
+                <FolderInput :size="17" class="brand-text" style="flex-shrink:0" />
+                <div class="grow" style="min-width:0;text-align:left">
+                  <div class="contrast bold small truncate">{{ lang === 'ru' ? `В сборку «${targetInstance.name}»` : `Into «${targetInstance.name}»` }}</div>
+                  <div class="secondary xs">{{ loaderName(targetInstance.loader) }} {{ targetInstance.version }}</div>
+                </div>
+                <span class="theme-radio" :class="{ checked: modpackInstallModal.mode === 'existing' }"></span>
+              </button>
+              <button
+                type="button"
+                class="mp-dest-opt"
+                :class="{ active: modpackInstallModal.mode === 'new' }"
+                @click="modpackInstallModal.mode = 'new'"
+              >
+                <Plus :size="17" class="brand-text" style="flex-shrink:0" />
+                <div class="grow" style="min-width:0;text-align:left">
+                  <div class="contrast bold small">{{ lang === 'ru' ? 'Создать новую сборку' : 'Create new instance' }}</div>
+                  <div class="secondary xs">{{ lang === 'ru' ? 'Отдельная папка с нужным загрузчиком и версией' : 'Separate instance with its own loader & version' }}</div>
+                </div>
+                <span class="theme-radio" :class="{ checked: modpackInstallModal.mode === 'new' }"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="row space-between gap-2" style="margin-top:1.1rem;justify-content:flex-end">
+            <button class="btn sm compact-action-btn" @click="modpackInstallModal = null">{{ t('cancel') }}</button>
+            <button class="btn brand sm compact-action-btn" :disabled="modpackInstallModal.loading || (!modpackInstallModal.versionId && modpackInstallModal.versions.length > 0)" @click="confirmModpackInstall">
+              <Download :size="14" /> {{ t('install') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <!-- ============ Update Preview modal ============ -->
     <Transition name="modal">
       <div v-if="updatePreviewModal" class="modal-back" @click.self="updatePreviewModal = null">
-        <div class="modal" style="width:32rem">
+        <div class="modal" style="width:clamp(29rem, 42vw, 46rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.75rem">
             <h2 class="modal-title">{{ t('updatePreviewTitle') }}</h2>
             <button class="btn quiet icon sm" @click="updatePreviewModal = null"><X :size="18" /></button>
           </div>
-          <div class="existing-inst-list" style="max-height:20rem">
+          <div class="existing-inst-list">
             <label v-for="u in updatePreviewModal.items" :key="u.old_file" class="existing-inst-row" style="cursor:pointer">
               <input type="checkbox" v-model="u.selected" style="accent-color:var(--color-brand)" />
-              <img v-if="u.icon_url" :src="u.icon_url" alt="" class="existing-inst-ico" />
+              <img v-if="u.icon_url || iconForFile(u.old_file)" :src="u.icon_url || iconForFile(u.old_file)" alt="" class="existing-inst-ico" />
               <div v-else class="existing-inst-ico ph"><Box :size="15" /></div>
               <div class="grow" style="min-width:0">
                 <div class="contrast bold small truncate">{{ u.title }}</div>
@@ -4992,14 +5796,14 @@ watch(currentLogText, async () => {
               </div>
             </label>
           </div>
-          <div class="row space-between gap-2" style="margin-top:1.1rem">
-            <button class="btn sm quiet" @click="(() => { const all = updatePreviewModal.items.every(x => x.selected); updatePreviewModal.items.forEach(x => x.selected = !all); })()">
+          <div class="row space-between gap-2" style="margin-top:1.1rem;flex-wrap:wrap">
+            <button class="btn sm quiet compact-action-btn" @click="(() => { const all = updatePreviewModal.items.every(x => x.selected); updatePreviewModal.items.forEach(x => x.selected = !all); })()">
               {{ updatePreviewModal.items.every(x => x.selected) ? t('deselectAll') : t('selectAll') }}
             </button>
-            <div class="row gap-2">
-              <button class="btn" @click="updatePreviewModal = null">{{ t('cancel') }}</button>
-              <button class="btn brand" :disabled="!updatePreviewModal.items.some(x => x.selected)" @click="confirmUpdateSelected">
-                <ArrowUpCircle :size="16" /> {{ t('updateSelected', { n: updatePreviewModal.items.filter(x => x.selected).length }) }}
+            <div class="row gap-2" style="flex-wrap:wrap">
+              <button class="btn sm compact-action-btn" @click="updatePreviewModal = null">{{ t('cancel') }}</button>
+              <button class="btn brand sm compact-action-btn" :disabled="!updatePreviewModal.items.some(x => x.selected)" @click="confirmUpdateSelected">
+                <ArrowUpCircle :size="14" /> {{ t('updateSelected', { n: updatePreviewModal.items.filter(x => x.selected).length }) }}
               </button>
             </div>
           </div>
@@ -5072,7 +5876,7 @@ watch(currentLogText, async () => {
   transition: background-color 0.16s ease, color 0.16s ease, transform 0.14s var(--ease-out-expo);
 }
 .nav-btn:hover { background: var(--surface-4); color: var(--color-contrast); }
-.nav-btn:active { transform: scale(0.92); }
+.nav-btn:active { background: var(--surface-5); }
 .nav-btn.active { background: var(--color-button-bg-selected); color: var(--color-button-text-selected); }
 .nav-divider { width: 2rem; height: 1px; background: var(--surface-5); margin: 0.25rem 0; flex-shrink: 0; }
 .nav-instances { display: flex; flex-direction: column; gap: 0.5rem; align-items: center; padding: 0.25rem 0; }
@@ -5081,8 +5885,8 @@ watch(currentLogText, async () => {
   flex-shrink: 0; transition: transform 0.18s var(--ease-spring), outline-color 0.16s ease;
   position: relative; outline: 2px solid transparent; outline-offset: 2px;
 }
-.nav-inst:hover { transform: scale(1.08); }
-.nav-inst:active { transform: scale(0.95); }
+.nav-inst:hover { filter: brightness(1.08); }
+.nav-inst:active { filter: brightness(0.95); }
 .nav-inst.selected { outline-color: var(--color-brand); }
 .nav-inst.running::after {
   content: ''; position: absolute; right: -3px; bottom: -3px; width: 0.7rem; height: 0.7rem;
@@ -5092,10 +5896,10 @@ watch(currentLogText, async () => {
 .nav-avatar {
   width: 2.25rem; height: 2.25rem; border-radius: 50%; position: relative; overflow: hidden; flex-shrink: 0;
   background: var(--surface-5); color: var(--color-contrast); font-weight: 800; display: grid; place-items: center; margin-top: 0.25rem;
-  transition: transform 0.15s var(--ease-spring);
+  transition: filter 0.15s ease;
 }
-.nav-avatar:hover { transform: scale(1.08); }
-.nav-avatar img, .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.nav-avatar:hover { filter: brightness(1.1); }
+.nav-avatar img, .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; image-rendering: auto; }
 
 /* content shell */
 .contents {
@@ -5107,7 +5911,7 @@ watch(currentLogText, async () => {
   border-top-left-radius: var(--radius-xl); border: 1px solid var(--surface-5);
   border-right: none; border-bottom: none; box-shadow: 1px 1px 15px rgba(0, 0, 0, 0.1) inset;
 }
-.viewport { overflow-y: auto; overflow-x: hidden; min-width: 0; }
+.viewport { overflow-y: auto; overflow-x: hidden; min-width: 0; scrollbar-gutter: stable; }
 .page { padding: 1.5rem; width: 100%; }
 .page-title { font-size: 1.75rem; font-weight: 800; color: var(--color-contrast); margin-bottom: 1rem; line-height: 1.2; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
@@ -5115,7 +5919,7 @@ watch(currentLogText, async () => {
 .empty { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 3rem 1rem; color: var(--color-secondary); }
 
 /* sidebar */
-.sidebar { background: var(--surface-1-5); border-left: 1px solid var(--surface-4); padding: 1.25rem 1rem; overflow-y: auto; min-width: 0; }
+.sidebar { background: var(--surface-1-5); border-left: 1px solid var(--surface-4); padding: 1.25rem 1rem; overflow-y: auto; min-width: 0; scrollbar-gutter: stable; }
 .side-card { background: var(--surface-card, var(--surface-3)); border: 1px solid var(--card-border, transparent); border-radius: var(--radius-lg); padding: 0.75rem; margin-bottom: 0.5rem; box-shadow: none; }
 .side-clickable { cursor: pointer; transition: background-color 0.16s ease; }
 .side-clickable:hover { background: var(--surface-3-5); }
@@ -5327,7 +6131,6 @@ watch(currentLogText, async () => {
 .hit {
   display: flex; align-items: stretch; gap: 1rem; padding: 1rem; background: var(--surface-card, var(--surface-3));
   border: 1px solid var(--card-border, transparent); border-radius: var(--radius-xl); cursor: pointer; box-shadow: var(--shadow-card);
-  content-visibility: auto; contain-intrinsic-size: 128px;
   transition: background-color 0.16s ease, transform 0.12s var(--ease-out-expo);
 }
 .hit:hover { background: var(--surface-3-5); }
@@ -5425,6 +6228,7 @@ watch(currentLogText, async () => {
 }
 .content-row:hover { background: var(--surface-3-5); }
 .content-row.disabled { opacity: 0.55; }
+.content-ico-img { object-fit: cover; }
 .content-ico { width: 2.5rem; height: 2.5rem; border-radius: var(--radius-md); background: var(--surface-4); display: grid; place-items: center; color: var(--color-secondary); flex-shrink: 0; }
 .options { display: flex; flex-direction: column; gap: 0.75rem; max-width: 40rem; }
 .opt-card { box-shadow: none; margin-bottom: 0.75rem; }
@@ -5436,8 +6240,8 @@ watch(currentLogText, async () => {
 }
 
 /* modal */
-.modal-back { position: fixed; top: var(--top-bar-height); left: 0; right: 0; bottom: 0; z-index: 100; background: rgba(0, 0, 0, 0.56); display: grid; place-items: center; }
-.modal { width: 30rem; max-width: calc(100vw - 2rem); background: var(--surface-2); border-radius: var(--radius-xl); padding: 1.25rem; box-shadow: var(--shadow-floating); border: 1px solid var(--surface-4); }
+.modal-back { position: fixed; top: var(--top-bar-height); left: 0; right: 0; bottom: 0; z-index: 100; padding: 1rem; overflow-y: auto; background: rgba(0, 0, 0, 0.56); display: grid; place-items: center; }
+.modal { width: clamp(24rem, 34vw, 34rem); max-width: calc(100vw - 2rem); max-height: calc(100vh - var(--top-bar-height) - 2rem); display: flex; flex-direction: column; background: var(--surface-2); border-radius: var(--radius-xl); padding: clamp(1rem, 1.6vw, 1.35rem); box-shadow: var(--shadow-floating); border: 1px solid var(--surface-4); }
 .modal-title { font-size: 1.25rem; font-weight: 800; color: var(--color-contrast); }
 .field { margin-bottom: 1rem; }
 .field > label { display: block; font-weight: 800; color: var(--color-contrast); margin-bottom: 0.4rem; }
@@ -5493,9 +6297,213 @@ watch(currentLogText, async () => {
   display: flex; align-items: center; gap: 0.65rem; padding: 0.75rem 0.9rem;
   border-top: 1px solid var(--surface-3-5);
 }
+.settings-nav-foot-btn {
+  width: 100%; background: transparent; border: none; border-top: 1px solid var(--surface-3-5);
+  text-align: left; cursor: pointer; transition: background 0.15s ease;
+}
+.settings-nav-foot-btn:hover { background: var(--surface-3); }
+.app-cl-modal {
+  width: min(44rem, calc(100vw - 2.5rem));
+  max-height: min(42rem, calc(100vh - 4rem));
+  display: flex;
+  flex-direction: column;
+  padding: 1.35rem 1.5rem;
+}
+.app-cl-head { margin-bottom: 0.75rem; flex-shrink: 0; }
+.app-cl-scroll {
+  overflow-y: auto;
+  padding-right: 0.35rem;
+  margin-right: -0.35rem;
+  flex: 1;
+  min-height: 0;
+}
+.app-cl-entry { margin-bottom: 0.5rem; }
+.app-cl-divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0.65rem 0 0.85rem;
+}
+.app-cl-divider::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: var(--surface-4);
+}
+.app-cl-pill {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.28rem 0.85rem;
+  border-radius: 999px;
+  background: var(--surface-3-5);
+  border: 1px solid var(--surface-5);
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+.app-cl-ver { font-weight: 800; color: var(--color-contrast); }
+.app-cl-dot { color: var(--color-secondary); }
+.app-cl-date { color: var(--color-secondary); font-weight: 500; }
+.app-cl-body.markdown {
+  padding: 0.15rem 0.25rem 0.85rem;
+  font-size: 0.96rem;
+  line-height: 1.6;
+  color: var(--color-contrast);
+}
+.app-cl-body.markdown :deep(p:first-child) { margin-top: 0; }
+.app-cl-body.markdown :deep(p:last-child) { margin-bottom: 0; }
+.storage-legend {
+  display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin: 0.65rem 0 0.25rem; font-size: 0.78rem; color: var(--color-secondary);
+}
+.storage-ver-list, .storage-cleanup-list {
+  display: flex; flex-direction: column; gap: 0.4rem; max-height: 14rem; overflow-y: auto;
+}
+.storage-ver-row, .storage-cleanup-row {
+  display: flex; align-items: center; gap: 0.75rem; padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-md); background: var(--surface-3); border: 1px solid var(--surface-4);
+}
+.storage-cleanup-row { cursor: pointer; }
+.storage-cleanup-row.muted { opacity: 0.55; cursor: default; }
+.ely-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15rem; height: 1.15rem; padding: 0; border-radius: 5px; flex-shrink: 0;
+  font-size: 0.68rem; font-weight: 800; line-height: 1; text-align: center;
+  color: #1bd96a; background: rgba(27, 217, 106, 0.15);
+  border: 1px solid rgba(27, 217, 106, 0.35);
+}
+.hit-author-wrap { display: inline-flex; align-items: baseline; gap: 0.28rem; }
+.hit-author-link {
+  background: none; border: none; padding: 0; margin: 0; font: inherit;
+  color: inherit; cursor: pointer; text-decoration: none;
+  transition: color 0.14s ease;
+}
+.hit-author-link:hover { color: var(--color-contrast); text-decoration: underline; }
+.settings-nav-item:disabled,
+.settings-nav-item.disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+.profile-nick-input {
+  width: 11.5rem; max-width: 100%; height: 1.95rem;
+  padding: 0.2rem 0.6rem; font-size: 0.9rem; font-weight: 700;
+}
+.profile-actions-row {
+  display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;
+}
+.tb-tasks-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.create-search-wrap {
+  position: relative;
+  margin-bottom: 0.75rem;
+}
+.create-search-results {
+  position: absolute; top: calc(100% + 0.35rem); left: 0; right: 0; z-index: 40;
+  display: flex; flex-direction: column; gap: 0.35rem;
+  max-height: 16rem; overflow-y: auto;
+  padding: 0.4rem; border-radius: var(--radius-lg);
+  background: var(--surface-2); border: 1px solid var(--surface-4);
+  box-shadow: var(--shadow-floating);
+}
+.task-mini-btn {
+  width: 1.55rem !important; height: 1.55rem !important;
+  min-width: 1.55rem !important; padding: 0 !important;
+}
+.mp-dest-opt {
+  display: flex; align-items: center; gap: 0.65rem; width: 100%;
+  padding: 0.6rem 0.75rem; border-radius: var(--radius-lg);
+  background: var(--surface-3); border: 1px solid var(--surface-4);
+  cursor: pointer; transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.mp-dest-opt:hover { background: var(--surface-3-5); }
+.mp-dest-opt.active {
+  background: color-mix(in srgb, var(--color-brand) 10%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--color-brand) 50%, transparent);
+}
+.compact-action-btn {
+  width: auto !important; min-width: 0 !important;
+  padding: 0 0.7rem !important; font-size: 0.8125rem !important;
+  white-space: nowrap; flex-shrink: 0;
+}
+.create-search-row {
+  display: flex; align-items: center; gap: 0.65rem;
+  padding: 0.45rem 0.55rem; border-radius: var(--radius-md);
+  cursor: pointer; transition: background 0.14s ease;
+}
+.create-search-row:hover { background: var(--surface-3-5); }
+.create-search-ico {
+  width: 2.25rem; height: 2.25rem; border-radius: var(--radius-sm);
+  object-fit: cover; flex-shrink: 0; background: var(--surface-4);
+  display: grid; place-items: center; color: var(--color-secondary);
+}
+.avatar-editable {
+  position: relative; width: 4.25rem; height: 4.25rem; border-radius: 999px;
+  padding: 0; border: none; cursor: pointer; overflow: hidden; flex-shrink: 0;
+}
+.avatar-hover-overlay {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.56); color: #fff;
+  opacity: 0; transition: opacity 0.16s ease;
+}
+.avatar-editable:hover .avatar-hover-overlay,
+.avatar-editable:focus-visible .avatar-hover-overlay {
+  opacity: 1;
+}
+.profile-action-btn {
+  height: 1.82rem; padding: 0 0.55rem; font-size: 0.78rem; gap: 0.32rem;
+  border-radius: var(--radius-md);
+}
+.profile-tag-pill {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  padding: 0.18rem 0.55rem; border-radius: 999px;
+  background: var(--surface-3-5); border: 1px solid var(--surface-5);
+  color: var(--color-secondary); font-size: 0.78rem; font-weight: 700;
+  cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+}
+.profile-tag-pill:hover { background: var(--surface-4); color: var(--color-contrast); }
+.storage-bar > div { transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1); }
+.storage-bar.loading {
+  position: relative;
+  overflow: hidden;
+}
+.storage-bar.loading::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.22), transparent);
+  animation: storageShimmer 1.1s infinite;
+}
+@keyframes storageShimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(100%); }
+}
+.input-unit-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.input-unit-box .input { padding-right: 2.8rem; }
+.input-unit-lbl {
+  position: absolute;
+  right: 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-secondary);
+  pointer-events: none;
+}
 .settings-foot-logo { width: 1.75rem; height: 1.75rem; border-radius: 6px; object-fit: contain; }
 .settings-pane {
-  flex: 1; padding: 1.5rem 2rem; overflow-y: auto;
+  flex: 1; padding: 1.5rem 2rem; overflow-y: auto; scrollbar-gutter: stable;
 }
 .settings-sec-title { font-size: 1.08rem; font-weight: 800; color: var(--color-contrast); }
 .settings-sep { height: 1px; background: var(--surface-3-5); margin: 1.35rem 0; }

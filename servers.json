@@ -1,0 +1,130 @@
+[
+  {
+    "slug": "custom-funtime",
+    "title": "FunTime",
+    "address": "mc.funtime.su",
+    "description": "Популярный СНГ-сервер с анархией, уникальными ивентами, кастомными предметами и высоким онлайном.",
+    "categories": [
+      "anarchy",
+      "pvp",
+      "survival"
+    ],
+    "display_categories": [
+      "anarchy",
+      "pvp",
+      "survival"
+    ],
+    "follows": 95000
+  },
+  {
+    "slug": "custom-holyworld",
+    "title": "HolyWorld",
+    "address": "mc.holyworld.ru",
+    "description": "Крупный русскоязычный сервер: лайт-анархия, классическое выживание, ивенты и кланы.",
+    "categories": [
+      "anarchy",
+      "survival",
+      "pvp"
+    ],
+    "display_categories": [
+      "anarchy",
+      "survival",
+      "pvp"
+    ],
+    "follows": 88000
+  },
+  {
+    "slug": "custom-reallyworld",
+    "title": "ReallyWorld",
+    "address": "mc.reallyworld.ru",
+    "description": "Гриферское выживание, дуэли, боссы и постоянные турниры для СНГ-сообщества.",
+    "categories": [
+      "pvp",
+      "survival",
+      "minigames"
+    ],
+    "display_categories": [
+      "pvp",
+      "survival"
+    ],
+    "follows": 82000
+  },
+  {
+    "slug": "custom-sunworld",
+    "title": "SunWorld",
+    "address": "mc.sunworld.ru",
+    "description": "СНГ-сервер с анархией, кастомными боссами и сезонами вайпов.",
+    "categories": [
+      "anarchy",
+      "pvp",
+      "survival"
+    ],
+    "display_categories": [
+      "anarchy",
+      "pvp"
+    ],
+    "follows": 45000
+  },
+  {
+    "slug": "custom-surebox",
+    "title": "SureBox",
+    "address": "play.surebox.ru",
+    "description": "Бокс-ПВП и мини-игры с быстрым подбором и кастомной прокачкой.",
+    "categories": [
+      "pvp",
+      "minigames"
+    ],
+    "display_categories": [
+      "pvp",
+      "minigames"
+    ],
+    "follows": 30000
+  },
+  {
+    "slug": "custom-dexland",
+    "title": "DexLand",
+    "address": "mc.dexland.ru",
+    "description": "Выживание, BedWars, SkyWars и классические мини-игры.",
+    "categories": [
+      "minigames",
+      "survival",
+      "pvp"
+    ],
+    "display_categories": [
+      "minigames",
+      "survival"
+    ],
+    "follows": 38000
+  },
+  {
+    "slug": "custom-hypixel",
+    "title": "Hypixel",
+    "address": "mc.hypixel.net",
+    "description": "Крупнейший международный сервер с SkyBlock, BedWars, SkyWars и десятками мини-игр.",
+    "categories": [
+      "minigames",
+      "pvp",
+      "rpg"
+    ],
+    "display_categories": [
+      "minigames",
+      "pvp"
+    ],
+    "follows": 150000
+  },
+  {
+    "slug": "custom-2b2t",
+    "title": "2b2t",
+    "address": "connect.2b2t.org",
+    "description": "Старейший анархический сервер Minecraft без правил и вайпов.",
+    "categories": [
+      "anarchy",
+      "survival"
+    ],
+    "display_categories": [
+      "anarchy",
+      "survival"
+    ],
+    "follows": 70000
+  }
+]
