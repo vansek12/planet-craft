@@ -7,19 +7,6 @@
     <b>Быстрый, стильный и функциональный лаунчер для Minecraft с интеграцией Modrinth, системой друзей и глубокой кастомизацией.</b>
   </p>
 
-  <!-- Рабочие бейджи -->
-  <p>
-    <a href="https://github.com">
-      <img src="https://shields.io" alt="Release">
-    </a>
-    <a href="https://github.com">
-      <img src="https://shields.io" alt="Downloads">
-    </a>
-    <img src="https://shields.io" alt="Tauri">
-    <img src="https://shields.io" alt="Vue.js">
-    <img src="https://shields.io🦀-orange?style=for-the-badge&logo=rust&logoColor=white&labelColor=181a1b" alt="Rust">
-  </p>
-
   <p>
     <a href="https://github.com"><b>📥 Скачать лаунчер</b></a> •
     <a href="#-возможности">✨ Возможности</a> •
