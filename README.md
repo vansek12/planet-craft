@@ -74,18 +74,11 @@
 Для самостоятельной сборки потребуются установленные **Node.js** и **Rust**.
 
 ```bash
-# 1. Клонируйте репозиторий
 git clone https://github.com
 cd planet-craft
-
-# 2. Установите зависимости
 npm install
-
-# 3. Запустите в режиме разработки
 npm run tauri dev
 
-# 4. Соберите релизный установщик
-npm run tauri build
 ```
 
 ---
