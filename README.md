@@ -22,7 +22,7 @@
   </p>
 
   <p>
-    <a href="https://github.com"><b>📥 Скачать лаунчер</b></a> •
+    <a href="https://github.com/vansek12/planet-craft/releases"><b>📥 Скачать лаунчер</b></a> •
     <a href="#-возможности">✨ Возможности</a> •
     <a href="#-скриншоты">📸 Скриншоты</a> •
     <a href="#-сборка-из-исходников">🛠️ Сборка</a>
@@ -63,7 +63,7 @@
 
 ## 📥 Установка
 
-1. Перейдите на страницу **[Releases](https://github.com)**.
+1. Перейдите на страницу **[Releases](https://github.com/vansek12/planet-craft/releases)**.
 2. Скачайте актуальный установщик для Windows (`.exe` или `.msi`).
 3. Запустите установку — лаунчер готов к работе!
 
