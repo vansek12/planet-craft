@@ -9,7 +9,7 @@
 
   <!-- Рабочие бейджи -->
   <p>
-    <a href="https://github.com/vansek12/planet-craft/releases">
+    <a href="https://github.com">
       <img src="https://shields.io" alt="Release">
     </a>
     <a href="https://github.com">
@@ -21,12 +21,13 @@
   </p>
 
   <p>
-    <a href="(https://github.com/vansek12/planet-craft/releases"><b>📥 Скачать лаунчер</b></a> •
+    <a href="https://github.com"><b>📥 Скачать лаунчер</b></a> •
     <a href="#-возможности">✨ Возможности</a> •
     <a href="#-скриншоты">📸 Скриншоты</a> •
     <a href="#-сборка-из-исходников">🛠️ Сборка</a>
   </p>
 </div>
+
 
 
 ---
