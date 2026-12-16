@@ -217,7 +217,8 @@ const activeUsername = computed(() =>
   settings.value.accountType === 'elyby' && settings.value.elyby?.username
     ? settings.value.elyby.username
     : (settings.value.username || 'Steve'));
-const friendHandle = computed(() => settings.value.pcLogin ? `@${settings.value.pcLogin}` : '');
+const isPcSignedIn = computed(() => Boolean(settings.value.pcLogin && settings.value.pcToken));
+const friendHandle = computed(() => isPcSignedIn.value ? `@${settings.value.pcLogin}` : '');
 const onboardNick = ref(settings.value.username || 'Steve');
 function completeOnboarding() {
   const clean = (onboardNick.value || '').trim().replace(/[^\w\-]/g, '').slice(0, 16) || 'Steve';
@@ -1227,6 +1228,10 @@ function friendsConnect() {
     }
     if (m.t === 'auth_expired') {
       pcAuthForm.value.loading = false;
+      if (settings.value.pcLogin && !pcAuthForm.value.login) {
+        pcAuthForm.value.login = settings.value.pcLogin;
+      }
+      settings.value.pcLogin = '';
       settings.value.pcToken = '';
       friendsStatus.value = 'auth_required';
       pcAuthForm.value.error = m.msg || '';
@@ -1300,7 +1305,7 @@ function friendsConnect() {
   };
 }
 let fDebounce = null;
-watch(() => [settings.value.friendsServer, friendHandle.value, settings.value.onboarded], () => {
+watch(() => [settings.value.friendsServer, friendHandle.value, settings.value.pcToken, settings.value.onboarded], () => {
   clearTimeout(fDebounce);
   fDebounce = setTimeout(friendsConnect, 600);
 }, { immediate: true });
@@ -4492,7 +4497,7 @@ watch(currentLogText, async () => {
               <span v-if="!settings.customAvatar && !elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
             </div>
             <div class="grow" style="min-width:0">
-              <div class="contrast xbold truncate">{{ activeUsername }} <span v-if="settings.pcLogin" class="secondary xs" style="font-weight:500">@{{ settings.pcLogin }}</span></div>
+              <div class="contrast xbold truncate">{{ activeUsername }} <span v-if="isPcSignedIn" class="secondary xs" style="font-weight:500">@{{ settings.pcLogin }}</span></div>
               <div class="secondary xs">{{ settings.accountType === 'elyby' && settings.elyby ? t('elybyAccount') : t('offlineAccount') }}</div>
             </div>
           </div>
@@ -4835,7 +4840,7 @@ watch(currentLogText, async () => {
                           <span class="ely-badge" title="Ely.by">E</span>
                         </span>
                         <button
-                          v-if="settings.pcLogin"
+                          v-if="isPcSignedIn"
                           class="profile-tag-pill"
                           :title="`${t('copyBtn')}: @${settings.pcLogin}`"
                           @click="copyText('@' + settings.pcLogin); notify(`${t('friendTagCopied')}: @${settings.pcLogin}`, 'success')"
@@ -4859,7 +4864,7 @@ watch(currentLogText, async () => {
                 <div class="settings-block">
                   <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('pcAccountTitle') }}</div>
                   <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('pcAccountDesc') }}</div>
-                  <div v-if="settings.pcLogin" class="card row space-between gap-2" style="padding:0.7rem 0.85rem;box-shadow:none">
+                  <div v-if="isPcSignedIn" class="card row space-between gap-2" style="padding:0.7rem 0.85rem;box-shadow:none">
                     <div class="row gap-2" style="align-items:center;min-width:0">
                       <span class="contrast bold truncate">@{{ settings.pcLogin }}</span>
                       <span class="badge green xs">{{ t('pcAccountSignedIn') }}</span>

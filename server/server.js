@@ -7,7 +7,11 @@ const fs = require('fs');
 const path = require('path');
 
 const PORT = Number(process.env.PORT) || 8787;
-const FILE = path.join(__dirname, 'data.json');
+const FILE = process.env.DATA_FILE ? path.resolve(process.env.DATA_FILE) : path.join(__dirname, 'data.json');
+const GIST_ID = (process.env.GIST_ID || '').trim();
+const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || '').trim();
+const UPSTASH_URL = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+const UPSTASH_TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const NAME_RE = /^[\w\-]{2,24}(?:#\d{4})?$/;
 const LOGIN_RE = /^[a-zA-Z0-9_.\-]{3,24}$/;
 
@@ -20,10 +24,62 @@ try {
     fs.writeFileSync(FILE, JSON.stringify(db));
   }
 } catch { /* первый запуск */ }
+
+async function loadRemoteDb() {
+  try {
+    if (UPSTASH_URL && UPSTASH_TOKEN) {
+      const r = await fetch(`${UPSTASH_URL}/get/planet_craft_db`, {
+        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
+      });
+      const j = await r.json();
+      if (j && typeof j.result === 'string') {
+        const parsed = JSON.parse(j.result);
+        if (parsed && parsed.schema === 2) { db = { ...db, ...parsed }; return; }
+      }
+    } else if (GIST_ID && GITHUB_TOKEN) {
+      const r = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+        headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, 'User-Agent': 'planet-craft-server' },
+      });
+      const j = await r.json();
+      const content = j?.files?.['data.json']?.content;
+      if (typeof content === 'string') {
+        const parsed = JSON.parse(content);
+        if (parsed && parsed.schema === 2) { db = { ...db, ...parsed }; return; }
+      }
+    }
+  } catch (e) { console.error('Remote DB load error:', e?.message || e); }
+}
+
+async function saveRemoteDb(payload) {
+  try {
+    if (UPSTASH_URL && UPSTASH_TOKEN) {
+      await fetch(`${UPSTASH_URL}/set/planet_craft_db`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } else if (GIST_ID && GITHUB_TOKEN) {
+      await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${GITHUB_TOKEN}`,
+          'User-Agent': 'planet-craft-server',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ files: { 'data.json': { content: payload } } }),
+      });
+    }
+  } catch (e) { console.error('Remote DB save error:', e?.message || e); }
+}
+
 let saveTimer = null;
 const save = () => {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => fs.writeFile(FILE, JSON.stringify(db), () => {}), 300);
+  saveTimer = setTimeout(() => {
+    const payload = JSON.stringify(db);
+    fs.writeFile(FILE, payload, () => {});
+    saveRemoteDb(payload);
+  }, 400);
 };
 
 const cleanAvatar = (v) => {
@@ -183,8 +239,27 @@ wss.on('connection', (ws) => {
       const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
       const token = typeof m.token === 'string' ? m.token : '';
       const k = key(login);
-      const u = db.users[k];
-      if (!u || !token || u.h !== sha(token)) {
+      let u = db.users[k];
+      if (!LOGIN_RE.test(login) || token.length < 16) {
+        ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
+        return;
+      }
+      if (!u) {
+        u = {
+          name: login,
+          login,
+          nick: typeof m.nick === 'string' && m.nick.trim() ? m.nick.trim().slice(0, 24) : login,
+          pwHash: '',
+          h: sha(token),
+          avatar: typeof m.avatar === 'string' ? cleanAvatar(m.avatar) : '',
+          accountType: m.accountType === 'elyby' ? 'elyby' : 'offline',
+          bio: typeof m.bio === 'string' ? m.bio.slice(0, 160) : '',
+          lastSeen: now,
+        };
+        db.users[k] = u;
+      } else if (!u.h && !u.pwHash) {
+        u.h = sha(token);
+      } else if (u.h !== sha(token)) {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
@@ -321,6 +396,6 @@ setInterval(() => {
   });
 }, 30000);
 
-server.listen(PORT, () => {
+loadRemoteDb().finally(() => server.listen(PORT, () => {
   console.log(`Сервер друзей запущен на порту ${PORT}`);
-});
+}));
