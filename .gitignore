@@ -14,3 +14,5 @@
 # Системные файлы
 .DS_Store
 Thumbs.db
+
+/server/live-packs/

@@ -50,7 +50,6 @@ const settings = ref({
   cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
   ..._loadedSettings,
   friendsServer: (_loadedSettings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
-  friendTag: /^\d{4}$/.test(String(_loadedSettings.friendTag || '')) ? String(_loadedSettings.friendTag) : String(1000 + Math.floor(Math.random() * 9000)),
 });
 function resolvedThemeName(themeName) {
   const t = themeName || 'dark';
@@ -357,12 +356,10 @@ async function hydrateFromDisk() {
     if (raw && raw.trim()) {
       const data = JSON.parse(raw);
       if (data.settings && typeof data.settings === 'object') {
-        const validTag = /^\d{4}$/.test(String(data.settings.friendTag || '')) ? String(data.settings.friendTag) : (/^\d{4}$/.test(String(settings.value.friendTag || '')) ? settings.value.friendTag : String(1000 + Math.floor(Math.random() * 9000)));
         settings.value = {
           ...settings.value,
           ...data.settings,
           friendsServer: (data.settings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
-          friendTag: validTag,
           onboarded: Boolean(data.settings.onboarded),
         };
         if (!settings.value.onboarded) onboardNick.value = settings.value.username || 'Steve';
@@ -905,22 +902,243 @@ async function resolveProjectTypes(slugs) {
   }
   return map;
 }
-function buildShareCode(inst) {
-  if (!inst.syncId) inst.syncId = newId();
-  const data = { v: 1, sid: inst.syncId, n: inst.name, g: inst.version, l: inst.loader, m: Object.keys(inst.installedFiles || {}) };
-  if (inst.installedTypes && Object.keys(inst.installedTypes).length) data.types = inst.installedTypes;
-  return { code: 'MCL1:' + btoa(unescape(encodeURIComponent(JSON.stringify(data)))), count: data.m.length };
+const liveViews = ref({});
+const liveRequests = new Map();
+const liveTransfers = new Set();
+const liveTimers = new Map();
+const liveCreating = new Set();
+const liveApplyCount = ref(0);
+const discardLiveChanges = ref(null);
+const SHARE_CODE = /^MCL2:([a-f0-9]{32}):([a-f0-9]{48})$/;
+
+function liveAccount() {
+  const endpoint = new URL(settings.value.friendsServer);
+  endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
+  return { endpoint: endpoint.origin, login: settings.value.pcLogin.toLowerCase(), token: settings.value.pcToken };
 }
-let syncPushTimer = null;
-function pushBuildSync(inst) {
-  if (!inst?.syncId || !inst.syncedTo?.length || friendsStatus.value !== 'online') return;
-  clearTimeout(syncPushTimer);
-  syncPushTimer = setTimeout(() => {
-    const { code } = buildShareCode(inst);
-    for (const fName of inst.syncedTo) {
-      friendsSend({ t: 'sync_pack', to: fName, sid: inst.syncId, code });
+
+function liveReady(inst) {
+  if (friendsStatus.value !== 'online' || !settings.value.pcLogin || !settings.value.pcToken) return false;
+  try {
+    const { endpoint, login } = liveAccount();
+    return !inst?.livePack || (inst.livePack.endpoint === endpoint && inst.livePack.login === login);
+  } catch {
+    return false;
+  }
+}
+
+function liveRequest(type, args = {}) {
+  if (!liveReady()) return Promise.reject(t('liveSignIn'));
+  const request = newId();
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      liveRequests.delete(request);
+      reject(t('liveTimeout'));
+    }, 10000);
+    liveRequests.set(request, { resolve, reject, timeout });
+    friendsSend({ t: type, request, ...args });
+  });
+}
+
+function recordLiveView(pack) {
+  if (!pack || !liveReady()) return;
+  for (const inst of instances.value) {
+    if (inst.livePack?.id === pack.id && liveReady(inst) && pack.revision >= (liveViews.value[pack.id]?.revision || 0)) {
+      inst.livePack.role = pack.role;
     }
-  }, 600);
+  }
+  const old = liveViews.value[pack.id];
+  if (!old || pack.revision >= old.revision) liveViews.value[pack.id] = pack;
+}
+
+function trackLivePack(inst, pack, revision) {
+  const { endpoint, login } = liveAccount();
+  inst.livePack = { id: pack.id, endpoint, login, revision, dirty: 0, role: pack.role };
+  recordLiveView(pack);
+}
+
+function liveTransferArgs(inst, revision) {
+  return { ...liveAccount(), packId: inst.livePack.id, instanceId: inst.id, revision };
+}
+
+function queueLiveSync(inst) {
+  if (!inst?.livePack || !liveReady(inst)) return;
+  clearTimeout(liveTimers.get(inst.id));
+  liveTimers.set(inst.id, setTimeout(() => {
+    liveTimers.delete(inst.id);
+    syncLivePack(inst);
+  }, 650));
+}
+
+async function syncLivePack(inst, discard = false) {
+  const link = inst.livePack;
+  if (!link || !liveReady(inst) || liveTransfers.has(inst.id) || !instById(inst.id)
+      || isRunning(inst.id) || busyCount.value > 0) return;
+  liveTransfers.add(inst.id);
+  try {
+    let remote = liveViews.value[link.id];
+    if (!remote || discard) {
+      remote = await liveRequest('live_status', { id: link.id });
+      recordLiveView(remote);
+      if (busyCount.value || isRunning(inst.id)) return;
+    }
+    if (!discard && link.dirty && ['owner', 'editor'].includes(remote.role)) {
+      if (remote.revision !== link.revision) {
+        notify(t('liveConflict'), 'error', 'live-' + inst.id);
+        return;
+      }
+      const generation = link.dirty;
+      const published = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, link.revision) });
+      link.revision = published.revision;
+      if (link.dirty === generation) link.dirty = 0;
+      recordLiveView(published);
+      if (link.dirty) queueLiveSync(inst);
+      return;
+    }
+    if (remote.revision > link.revision || discard) {
+      await applyLiveRevision(inst, remote);
+      if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);
+    }
+  } catch (e) {
+    notify(String(e) === 'LIVE_CONFLICT' ? t('liveConflict') : String(e), 'error', 'live-' + inst.id);
+    if (String(e) === 'LIVE_CONFLICT') {
+      liveRequest('live_status', { id: link.id }).then(recordLiveView).catch(() => {});
+    }
+  } finally {
+    liveTransfers.delete(inst.id);
+  }
+}
+
+async function applyLiveRevision(inst, remote) {
+  liveApplyCount.value++;
+  try {
+    await invoke('apply_live_pack', { transfer: liveTransferArgs(inst, remote.revision) });
+    inst.livePack.revision = remote.revision;
+    inst.livePack.dirty = 0;
+    inst.version = remote.version;
+    inst.loader = remote.loader;
+    invalidateUpdatesCache(inst.id);
+    scannedInstances.delete(inst.id);
+    await scanInstalled(inst, false, true);
+    if (routeInstance.value?.id === inst.id) {
+      await refreshContent();
+      await refreshModSnapshot(inst);
+      checkUpdates(inst);
+      checkMissingDeps(inst);
+    }
+    notify(t('liveApplied'), 'success', 'live-' + inst.id);
+  } finally {
+    liveApplyCount.value--;
+  }
+}
+
+async function resumeLivePacks() {
+  for (const inst of instances.value) {
+    if (!inst.livePack || !liveReady(inst)) continue;
+    try {
+      recordLiveView(await liveRequest('live_status', { id: inst.livePack.id }));
+      queueLiveSync(inst);
+    } catch { /* The manual sync action can retry. */ }
+  }
+}
+
+async function ensureLiveCode(inst) {
+  if (!liveReady(inst)) throw new Error(t('liveSignIn'));
+  if (liveCreating.has(inst.id)) throw new Error(t('liveApplying'));
+  liveCreating.add(inst.id);
+  try {
+    return await publishLiveCode(inst);
+  } finally {
+    liveCreating.delete(inst.id);
+  }
+}
+
+async function publishLiveCode(inst) {
+  if (!inst.livePack) {
+    const pack = await liveRequest('live_create', {
+      name: inst.name, version: inst.version, loader: inst.loader,
+    });
+    trackLivePack(inst, pack, 0);
+  }
+  const link = inst.livePack;
+  let pack = await liveRequest('live_status', { id: link.id });
+  if (pack.role !== 'owner') throw new Error(t('liveOwnerOnly'));
+  if (!pack.revision) {
+    pack = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, 0) });
+    link.revision = pack.revision;
+  }
+  recordLiveView(pack);
+  return `MCL2:${pack.id}:${pack.invite}`;
+}
+
+async function importLiveCode(code) {
+  if (shareBusy.value) return false;
+  const match = SHARE_CODE.exec(code);
+  if (!match) { notify(t('shareBadCode'), 'error'); return false; }
+  shareBusy.value = true;
+  try {
+    const pack = await liveRequest('live_join', { id: match[1], invite: match[2] });
+    const existing = instances.value.find(inst => inst.livePack?.id === pack.id && liveReady(inst));
+    recordLiveView(pack);
+    if (existing) {
+      go('instance', { id: existing.id, tab: 'content' });
+      queueLiveSync(existing);
+    } else {
+      if (pack.role === 'owner') throw new Error(t('liveOwnerOnly'));
+      const id = newId();
+      const inst = {
+        id, name: pack.name, version: pack.version, loader: pack.loader, iconUrl: '',
+        created: Date.now(), lastPlayed: null, memoryMb: 0, javaPath: '', installedFiles: {},
+      };
+      trackLivePack(inst, pack, 0);
+      await applyLiveRevision(inst, pack);
+      instances.value.push(inst);
+      selectedId.value = id;
+      targetId.value = id;
+      go('instance', { id, tab: 'content' });
+      if (liveViews.value[pack.id]?.revision > pack.revision) queueLiveSync(inst);
+    }
+    showCreate.value = false;
+    shareInput.value = '';
+    return true;
+  } catch (e) {
+    notify(String(e), 'error');
+    return false;
+  } finally {
+    shareBusy.value = false;
+  }
+}
+
+async function changeLiveRole(inst, login, role) {
+  try {
+    recordLiveView(await liveRequest('live_role', { id: inst.livePack.id, login, role }));
+  } catch (e) { notify(String(e), 'error'); }
+}
+
+const keyForShare = (value) => String(value || '').trim().toLowerCase();
+
+const legacySyncTimers = new Map();
+
+function pushBuildSync(inst) {
+  if (!inst?.livePack) {
+    if (!inst?.syncId || !inst.syncedTo?.length || friendsStatus.value !== 'online') return;
+    clearTimeout(legacySyncTimers.get(inst.id));
+    legacySyncTimers.set(inst.id, setTimeout(() => {
+      legacySyncTimers.delete(inst.id);
+      if (inst.livePack || !instById(inst.id)) return;
+      const data = {
+        v: 1, sid: inst.syncId, n: inst.name, g: inst.version, l: inst.loader,
+        m: Object.keys(inst.installedFiles || {}), types: inst.installedTypes || {},
+      };
+      const code = 'MCL1:' + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
+      for (const to of inst.syncedTo) friendsSend({ t: 'sync_pack', to, sid: inst.syncId, code });
+    }, 650));
+    return;
+  }
+  const view = liveViews.value[inst.livePack.id];
+  if (view?.role === 'viewer' || (!view && !['owner', 'editor'].includes(inst.livePack.role))) return;
+  inst.livePack.dirty = (inst.livePack.dirty || 0) + 1;
+  queueLiveSync(inst);
 }
 async function syncExistingInstance(inst, data, fromName = '') {
   if (!inst || !Array.isArray(data?.m)) return;
@@ -964,15 +1182,17 @@ async function syncExistingInstance(inst, data, fromName = '') {
   }
 }
 async function copyShareCode(inst) {
-  const { code, count } = buildShareCode(inst);
   try {
+    const code = await ensureLiveCode(inst);
     await navigator.clipboard.writeText(code);
-    notify(t('shareCopied', { n: count }), 'success');
+    notify(t('liveCopied'), 'success');
   } catch (e) {
     notify(String(e), 'error');
   }
 }
 async function importShareCode(codeArg, fromOwner = '') {
+  const input = (typeof codeArg === 'string' ? codeArg : shareInput.value).trim();
+  if (input.startsWith('MCL2:')) return importLiveCode(input);
   let data;
   try {
     const raw = (typeof codeArg === 'string' ? codeArg : shareInput.value).trim().replace(/^MCL1:/, '');
@@ -985,7 +1205,7 @@ async function importShareCode(codeArg, fromOwner = '') {
     notify(t('shareBadCode'), 'error'); return;
   }
   if (data.sid) {
-    const existing = instances.value.find(x => x.syncFrom?.sid === data.sid || x.syncId === data.sid);
+    const existing = instances.value.find(x => !x.livePack && x.syncFrom?.sid === data.sid);
     if (existing) {
       showCreate.value = false;
       shareInput.value = '';
@@ -1109,7 +1329,6 @@ let fTimer = null;
 let fFirstState = true;
 let fRestoredSent = false;
 let fHelloAcked = false;
-let fTriedLegacyName = false;
 const pcAuthForm = ref({ mode: 'login', login: '', password: '', loading: false, error: '' });
 let pendingPcAuthPayload = null;
 const friendsSend = (o) => { if (fws?.readyState === 1) fws.send(JSON.stringify(o)); };
@@ -1201,7 +1420,6 @@ function friendsConnect() {
     fFirstState = true;
     fRestoredSent = false;
     fHelloAcked = false;
-    fTriedLegacyName = false;
     if (pendingPcAuthPayload) {
       ws.send(JSON.stringify(pendingPcAuthPayload));
       pendingPcAuthPayload = null;
@@ -1239,11 +1457,29 @@ function friendsConnect() {
       notify(m.msg || 'Session expired', 'error');
       return;
     }
+    if (m.t === 'live_response') {
+      const pending = liveRequests.get(m.request);
+      if (!pending) return;
+      clearTimeout(pending.timeout);
+      liveRequests.delete(m.request);
+      if (m.error) pending.reject(m.error);
+      else pending.resolve(m.pack);
+      return;
+    }
+    if (m.t === 'live_changed') {
+      recordLiveView(m.pack);
+      for (const inst of instances.value) {
+        if (inst.livePack?.id === m.pack?.id && inst.livePack.revision < m.pack.revision) queueLiveSync(inst);
+      }
+      return;
+    }
     if (m.t === 'state') {
       if (!fHelloAcked) {
         fHelloAcked = true;
         friendsStatus.value = 'online';
+        liveViews.value = {};
         sendPresence();
+        resumeLivePacks();
       }
       if (Number.isFinite(m.onlineCount)) friendsOnlineCount.value = m.onlineCount;
       const prev = friendsState.value;
@@ -1275,7 +1511,7 @@ function friendsConnect() {
       if (Array.isArray(m.syncs) && m.syncs.length) {
         for (const s of m.syncs) {
           friendsSend({ t: 'sync_clear', id: s.id });
-          const targetInst = instances.value.find(x => x.syncFrom?.sid === s.sid);
+          const targetInst = instances.value.find(x => !x.livePack && x.syncFrom?.sid === s.sid && keyForShare(x.syncFrom.owner) === keyForShare(s.from));
           if (targetInst) {
             try {
               const raw = String(s.code || '').trim().replace(/^MCL1:/, '');
@@ -1286,11 +1522,6 @@ function friendsConnect() {
         }
       }
     } else if (m.t === 'error') {
-      if (!fHelloAcked && !fTriedLegacyName && String(m.msg || '').includes('Неверное имя')) {
-        fTriedLegacyName = true;
-        sendHello(activeUsername.value);
-        return;
-      }
       if (pcAuthForm.value.loading) {
         pcAuthForm.value.loading = false;
         pcAuthForm.value.error = m.msg || '';
@@ -1320,6 +1551,14 @@ watch(() => [settings.value.accountType, settings.value.elyby?.username, setting
   }
 });
 watch(runningIds, sendPresence, { deep: true });
+watch([runningIds, busyCount], () => {
+  if (busyCount.value) return;
+  for (const inst of instances.value) {
+    if (inst.livePack && (inst.livePack.dirty || liveViews.value[inst.livePack.id]?.revision > inst.livePack.revision)) {
+      queueLiveSync(inst);
+    }
+  }
+}, { deep: true });
 function addFriend() {
   const n = friendInput.value.trim().replace(/^@+/, '');
   if (!n) return;
@@ -1335,26 +1574,21 @@ function addFriend() {
   friendsSend({ t: 'add', to: n });
   friendInput.value = '';
 }
-function sendBuildToFriend(f, instOverride = null) {
+async function sendBuildToFriend(f, instOverride = null) {
   const inst = instOverride || activeInstance.value;
   if (!inst) return;
-  const { code, count } = buildShareCode(inst);
-  if (!inst.syncedTo) inst.syncedTo = [];
-  if (!inst.syncedTo.includes(f.name)) inst.syncedTo.push(f.name);
-  friendsSend({
-    t: 'share',
-    to: f.name,
-    code,
-    instName: inst.name,
-    mcVersion: inst.version,
-    loader: inst.loader,
-    modsCount: count,
-  });
-  notify(t('friendSent', { name: f.name, inst: inst.name }), 'success');
+  try {
+    const code = await ensureLiveCode(inst);
+    friendsSend({
+      t: 'share', to: f.name, code, instName: inst.name, mcVersion: inst.version,
+      loader: inst.loader, modsCount: Object.keys(inst.installedFiles || {}).length,
+    });
+    notify(t('friendSent', { name: f.name, inst: inst.name }), 'success');
+  } catch (e) { notify(String(e), 'error'); }
 }
 async function importFromInbox(item) {
-  friendsSend({ t: 'inbox_clear', id: item.id });
-  await importShareCode(item.code, item.from);
+  const applied = await importShareCode(item.code, item.from);
+  if (applied || !item.code.startsWith('MCL2:')) friendsSend({ t: 'inbox_clear', id: item.id });
 }
 
 /* delete confirm */
@@ -1424,6 +1658,10 @@ async function duplicateCurrentInstance(inst) {
     instances.value.push({
       ...JSON.parse(JSON.stringify(inst)),
       id: nid,
+      livePack: undefined,
+      syncId: undefined,
+      syncFrom: undefined,
+      syncedTo: undefined,
       name: copyName,
       created: Date.now(),
       lastPlayed: null,
@@ -1514,7 +1752,7 @@ async function installPreLaunchDepsAndPlay() {
   }
 }
 async function play(inst, serverOverride = '', skipDepCheck = false) {
-  if (isRunning(inst.id)) return;
+  if (isRunning(inst.id) || modOperation.value || liveApplyCount.value) return;
   if (!skipDepCheck && tauri && inst.loader !== 'vanilla') {
     try {
       const deps = await invoke('check_missing_deps', { instanceId: inst.id, spec: specOf(inst) });
@@ -2144,9 +2382,9 @@ function applyInstanceFilters() {
 }
 const scanning = ref(false);
 const scannedInstances = new Set();
-async function scanInstalled(inst = targetInstance.value, showToast = false) {
+async function scanInstalled(inst = targetInstance.value, showToast = false, force = false) {
   if (!inst || scanning.value || !tauri) return;
-  if (!showToast && scannedInstances.has(inst.id)) return;
+  if (!force && !showToast && scannedInstances.has(inst.id)) return;
   scanning.value = true;
   try {
     const res = await invoke('scan_installed_content', { instanceId: inst.id });
@@ -2346,6 +2584,7 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
     finishTask(taskId, true);
     notify(t('installedModpack', { name: res.name || title, n: res.files_count }), 'success');
     if (inst) {
+      pushBuildSync(inst);
       scannedInstances.delete(id);
       await scanInstalled(inst);
       if (route.value.name === 'instance' && route.value.id === id) {
@@ -2498,6 +2737,7 @@ async function installVersion(ver) {
       spec: specOf(inst), useLoader: project.value.project_type === 'mod', taskKey: key,
     }));
     inst.installedFiles = { ...(inst.installedFiles || {}), [project.value.slug]: res.file };
+    pushBuildSync(inst);
     finishTask(taskId, true);
     notify(res.message, 'success');
   } catch (e) {
@@ -2731,6 +2971,10 @@ async function onInstanceDrop(e) {
     const low = file.name.toLowerCase();
     try {
       if (low.endsWith('.mrpack')) {
+        if (inst.livePack) {
+          notify(t('liveImportPackSeparately'), 'error');
+          continue;
+        }
         const buf = await file.arrayBuffer();
         const res = await withBusy(() => invoke('install_modpack_bytes', {
           bytes: Array.from(new Uint8Array(buf)),
@@ -2764,6 +3008,7 @@ async function onInstanceDrop(e) {
     }
   }
   if (added > 0) {
+    pushBuildSync(inst);
     notify(t('droppedFilesMsg', { n: added }), 'success');
     await refreshContent();
     scannedInstances.delete(inst.id);
@@ -2878,9 +3123,78 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
   }
 }
 
+const modOperation = ref(false);
+const rollbackTarget = ref(null);
+const modSnapshotId = ref(null);
+
+async function refreshModSnapshot(inst) {
+  if (!inst || !tauri) return;
+  try {
+    const available = await invoke('has_mod_snapshot', { instanceId: inst.id });
+    if (routeInstance.value?.id === inst.id) modSnapshotId.value = available ? inst.id : null;
+  } catch (e) {
+    notify(e, 'error');
+  }
+}
+
+watch(() => routeInstance.value?.id, () => {
+  modSnapshotId.value = null;
+  refreshModSnapshot(routeInstance.value);
+});
+
+async function applySelectedMods(inst, updates) {
+  modOperation.value = true;
+  try {
+    const files = await withBusy(() => invoke('apply_mod_batch', { instanceId: inst.id, updates }));
+    inst.modRollbackFiles = Object.fromEntries(
+      updates.map(u => [u.slug, u.old_file.replace(/\.disabled$/, '')]),
+    );
+    inst.installedFiles = {
+      ...inst.installedFiles,
+      ...Object.fromEntries(updates.map((u, i) => [u.slug, files[i].replace(/\.disabled$/, '')])),
+    };
+    notify(t('updatedAllDone', { n: files.length }), 'success');
+    pushBuildSync(inst);
+    await refreshModSnapshot(inst);
+    invalidateUpdatesCache(inst.id);
+    await refreshContent();
+    await checkUpdates(inst);
+    await checkMissingDeps(inst);
+  } catch (e) {
+    notify(t('errInstall', { e }), 'error');
+    await refreshModSnapshot(inst);
+  } finally {
+    modOperation.value = false;
+  }
+}
+
+async function restoreMods() {
+  const inst = rollbackTarget.value;
+  if (!inst || modOperation.value || isRunning(inst.id)) return;
+  rollbackTarget.value = null;
+  modOperation.value = true;
+  try {
+    await withBusy(() => invoke('restore_mod_snapshot', { instanceId: inst.id }));
+    inst.installedFiles = { ...inst.installedFiles, ...inst.modRollbackFiles };
+    delete inst.modRollbackFiles;
+    pushBuildSync(inst);
+    notify(t('modsRestored'), 'success');
+    await refreshModSnapshot(inst);
+    invalidateUpdatesCache(inst.id);
+    await scanInstalled(inst, false, true);
+    await refreshContent();
+    await checkUpdates(inst);
+    await checkMissingDeps(inst);
+  } catch (e) {
+    notify(e, 'error');
+  } finally {
+    modOperation.value = false;
+  }
+}
+
 const updatePreviewModal = ref(null);
 function openUpdatePreview(inst = routeInstance.value) {
-  if (!inst || !tabUpdates.value.length) return;
+  if (!inst || modOperation.value || !tabUpdates.value.length) return;
   updatePreviewModal.value = {
     inst,
     items: tabUpdates.value.map(u => ({ ...u, selected: true })),
@@ -2888,10 +3202,18 @@ function openUpdatePreview(inst = routeInstance.value) {
 }
 async function confirmUpdateSelected() {
   const modal = updatePreviewModal.value;
-  if (!modal) return;
+  if (!modal || modOperation.value) return;
   const todo = modal.items.filter(x => x.selected);
   updatePreviewModal.value = null;
   if (!todo.length) return;
+  if (todo.every(u => u.folder === 'mods')) {
+    if (isRunning(modal.inst.id)) {
+      notify(t('closeGameForMods'), 'error');
+      return;
+    }
+    await applySelectedMods(modal.inst, todo);
+    return;
+  }
   let count = 0;
   for (const u of todo) {
     if (await applyUpdate(u, modal.inst, true)) count++;
@@ -2942,6 +3264,7 @@ async function toggleContent(c) {
       u.folder === contentKind.value && u.old_file === c.file_name ? { ...u, enabled: nextEnabled, old_file: nextName } : u
     );
     invalidateUpdatesCache(inst.id);
+    pushBuildSync(inst);
     await refreshContent();
   } catch (e) { notify(e, 'error'); }
 }
@@ -2954,6 +3277,7 @@ async function removeContent(c) {
     incompatibleList.value = incompatibleList.value.filter(x => !(x.folder === contentKind.value && x.file_name === c.file_name));
     updatesList.value = updatesList.value.filter(u => !(u.folder === contentKind.value && u.old_file === c.file_name));
     invalidateUpdatesCache(inst.id);
+    pushBuildSync(inst);
     await refreshContent();
   } catch (e) { notify(e, 'error'); }
 }
@@ -3324,7 +3648,9 @@ onMounted(() => {
     if (openDropdown.value && !e.target?.closest?.('.cselect')) openDropdown.value = null;
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || modOperation.value || liveApplyCount.value) return;
+    if (discardLiveChanges.value) { discardLiveChanges.value = null; return; }
+    if (rollbackTarget.value) { rollbackTarget.value = null; return; }
     if (lightboxShot.value) { lightboxShot.value = null; return; }
     if (openDropdown.value || createVerOpen.value || installVerOpen.value) {
       openDropdown.value = null; createVerOpen.value = false; installVerOpen.value = false; return;
@@ -3778,12 +4104,17 @@ watch(currentLogText, async () => {
                   <button class="btn" :title="t('checkUpdates')" :disabled="checkingUpdates" @click="checkUpdates(routeInstance, true)">
                     <ArrowUpCircle :size="16" :class="{ spin: checkingUpdates }" /> {{ t('checkUpdates') }}
                   </button>
+                  <button v-if="contentKind === 'mods' && modSnapshotId === routeInstance.id" class="btn"
+                    :disabled="isRunning(routeInstance.id) || isBusy || updatingFiles.length > 0"
+                    @click="rollbackTarget = routeInstance">
+                    {{ t('rollbackMods') }}
+                  </button>
                   <button class="btn brand" @click="addContent"><Plus :size="16" /> {{ t('addContent') }}</button>
                 </div>
                 <div v-if="tabUpdates.length" class="target-banner update-banner">
                   <ArrowUpCircle :size="16" class="brand-text" />
                   <span class="grow contrast bold">{{ t('updatesFoundBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabUpdates.length }) }}</span>
-                  <button class="btn brand sm compact-action-btn" :disabled="updatingFiles.length > 0" @click="updateAll(routeInstance)">
+                  <button class="btn brand sm compact-action-btn" :disabled="updatingFiles.length > 0 || (contentKind === 'mods' && (isBusy || isRunning(routeInstance.id)))" @click="updateAll(routeInstance)">
                     <RefreshCw v-if="updatingFiles.length > 0" :size="14" class="spin" />
                     <ArrowUpCircle v-else :size="14" />
                     {{ t('updateAll') }}
@@ -3967,11 +4298,11 @@ watch(currentLogText, async () => {
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('versionAndLoader') }}</div>
                   <div class="row gap-3">
-                    <select v-model="routeInstance.version" class="input" @change="versionDirty = true">
+                    <select v-model="routeInstance.version" :disabled="Boolean(routeInstance.livePack)" class="input" @change="versionDirty = true">
                       <option v-if="!releaseVersions.includes(routeInstance.version)" :value="routeInstance.version">{{ routeInstance.version }}</option>
                       <option v-for="v in releaseVersions" :key="v" :value="v">{{ v }}</option>
                     </select>
-                    <select v-model="routeInstance.loader" class="input" @change="onLoaderChange(routeInstance); versionDirty = true">
+                    <select v-model="routeInstance.loader" :disabled="Boolean(routeInstance.livePack)" class="input" @change="onLoaderChange(routeInstance); versionDirty = true">
                       <option value="vanilla">Vanilla</option>
                       <option value="fabric">Fabric</option>
                       <option value="forge">Forge</option>
@@ -4050,6 +4381,21 @@ watch(currentLogText, async () => {
                     <label class="small secondary">{{ t('jvmArgsLabel') }}</label>
                     <input v-model="routeInstance.jvmArgs" class="input" :placeholder="t('jvmArgsPh')" />
                   </div>
+                </div>
+                <div v-if="routeInstance.livePack" class="card opt-card">
+                  <div class="panel-title">{{ t('liveSharing') }}</div>
+                  <p class="secondary">{{ t('liveRole_' + (liveViews[routeInstance.livePack.id]?.role || routeInstance.livePack.role)) }}</p>
+                  <div v-for="member in liveViews[routeInstance.livePack.id]?.members || []" :key="member.login" class="row space-between gap-2">
+                    <span>@{{ member.login }}</span>
+                    <button class="btn sm" @click="changeLiveRole(routeInstance, member.login, member.role === 'editor' ? 'viewer' : 'editor')">
+                      {{ t(member.role === 'editor' ? 'liveRevoke' : 'liveGrant') }}
+                    </button>
+                  </div>
+                  <button class="btn sm" @click="syncLivePack(routeInstance)">{{ t('liveSync') }}</button>
+                  <button v-if="['owner', 'editor'].includes(routeInstance.livePack.role)"
+                    class="btn sm" @click="pushBuildSync(routeInstance)">{{ t('livePublish') }}</button>
+                  <button v-if="routeInstance.livePack.dirty && liveViews[routeInstance.livePack.id]?.revision > routeInstance.livePack.revision"
+                    class="btn sm" @click="discardLiveChanges = routeInstance">{{ t('liveDiscard') }}</button>
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('instanceActionsTitle') }}</div>
@@ -5267,7 +5613,7 @@ watch(currentLogText, async () => {
           </div>
           <div class="card row space-between" style="padding:0.7rem 0.9rem;margin-bottom:1.25rem;box-shadow:none">
             <span class="secondary xs">{{ t('onboardTagPreview') }}</span>
-            <span class="contrast bold">{{ (onboardNick || '').trim().replace(/[^\w\-]/g, '').slice(0, 16) || 'Steve' }}#{{ settings.friendTag }}</span>
+            <span class="contrast bold">{{ (onboardNick || '').trim().replace(/[^\w\-]/g, '').slice(0, 16) || 'Steve' }}</span>
           </div>
           <button class="btn brand lg" style="width:100%" @click="completeOnboarding">{{ t('onboardStartBtn') }}</button>
         </div>
@@ -5944,6 +6290,41 @@ watch(currentLogText, async () => {
               <Download :size="14" /> {{ t('install') }}
             </button>
           </div>
+        </div>
+      </div>
+    </Transition>
+
+    <Transition name="modal">
+      <div v-if="rollbackTarget" class="modal-back" @click.self="rollbackTarget = null">
+        <div class="modal">
+          <h2 class="modal-title">{{ t('rollbackMods') }}</h2>
+          <p class="secondary">{{ t('rollbackModsConfirm') }}</p>
+          <div class="row gap-2">
+            <button class="btn" @click="rollbackTarget = null">{{ t('cancel') }}</button>
+            <button class="btn brand" @click="restoreMods">{{ t('rollbackMods') }}</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+    <Transition name="modal">
+      <div v-if="discardLiveChanges" class="modal-back" @click.self="discardLiveChanges = null">
+        <div class="modal">
+          <h2 class="modal-title">{{ t('liveDiscard') }}</h2>
+          <p>{{ t('liveDiscardConfirm') }}</p>
+          <button class="btn" @click="discardLiveChanges = null">{{ t('cancel') }}</button>
+          <button class="btn brand" @click="syncLivePack(discardLiveChanges, true); discardLiveChanges = null">{{ t('liveSync') }}</button>
+        </div>
+      </div>
+    </Transition>
+    <Transition name="modal">
+      <div v-if="liveApplyCount" class="modal-back" role="status">
+        <div class="modal"><RefreshCw :size="16" class="spin" /> {{ t('liveApplying') }}</div>
+      </div>
+    </Transition>
+    <Transition name="modal">
+      <div v-if="modOperation" class="modal-back" role="status">
+        <div class="modal">
+          <div class="row gap-2"><RefreshCw :size="16" class="spin" /> {{ t('modOperationInProgress') }}</div>
         </div>
       </div>
     </Transition>

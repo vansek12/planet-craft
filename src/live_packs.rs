@@ -1,0 +1,258 @@
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{self, Cursor, Read},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use tauri::State;
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+const FOLDERS: [&str; 3] = ["mods", "resourcepacks", "shaderpacks"];
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FILES: usize = 2000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transfer {
+    endpoint: String,
+    login: String,
+    token: String,
+    pack_id: String,
+    revision: u64,
+    instance_id: String,
+}
+
+impl Transfer {
+    fn request(&self, method: reqwest::Method) -> Result<reqwest::RequestBuilder> {
+        if self.pack_id.len() != 32 || !self.pack_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("Invalid shared pack identifier");
+        }
+        let mut url = reqwest::Url::parse(&self.endpoint)?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if (!matches!(url.scheme(), "https") && !(url.scheme() == "http" && local))
+            || !url.username().is_empty() || url.password().is_some()
+        {
+            bail!("Use HTTPS for the friends server");
+        }
+        url.set_query(None);
+        url.set_fragment(None);
+        url.set_path(&format!("/live-packs/{}/snapshot", self.pack_id));
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(240))
+            .build()?;
+        Ok(client.request(method, url)
+            .bearer_auth(format!("{}:{}", self.login, self.token))
+            .header("X-Pack-Revision", self.revision.to_string()))
+    }
+}
+
+fn shared_file(folder: &str, name: &str) -> bool {
+    if name.is_empty() || name.len() > 200 || name.starts_with('.') || name.contains("..")
+        || name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or("").trim_end();
+    if matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| {
+            stem.strip_prefix(*prefix).is_some_and(|suffix| {
+                matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            })
+        })
+    {
+        return false;
+    }
+    let base = lower.strip_suffix(".disabled").unwrap_or(&lower);
+    match folder {
+        "mods" => base.ends_with(".jar"),
+        "resourcepacks" | "shaderpacks" => base.ends_with(".zip"),
+        _ => false,
+    }
+}
+
+fn pack(instance: &Path) -> Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut total = 0;
+    let mut names = HashSet::new();
+    for folder in FOLDERS {
+        let path = instance.join(folder);
+        if super::is_reparse_or_symlink(&path) {
+            bail!("Links are unsupported in shared content: {folder}");
+        }
+        if !path.try_exists()? {
+            continue;
+        }
+        for item in fs::read_dir(path)? {
+            let item = item?;
+            let name = item.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid filename"))?;
+            if !shared_file(folder, &name) || !item.file_type()?.is_file()
+                || super::is_reparse_or_symlink(&item.path())
+            {
+                continue;
+            }
+            if !names.insert(format!("{folder}/{}", name.to_lowercase())) || names.len() > MAX_FILES {
+                bail!("Duplicate file or file limit exceeded");
+            }
+            zip.start_file(format!("{folder}/{name}"), SimpleFileOptions::default())?;
+            let copied = io::copy(&mut File::open(item.path())?.take(MAX_BYTES - total + 1), &mut zip)?;
+            total += copied;
+            if total > MAX_BYTES {
+                bail!("Shared files exceed 128 MiB");
+            }
+        }
+    }
+    let bytes = zip.finish()?.into_inner();
+    if bytes.len() as u64 > MAX_BYTES {
+        bail!("Shared archive exceeds 128 MiB");
+    }
+    Ok(bytes)
+}
+
+fn unpack(bytes: Vec<u8>, stage: &Path) -> Result<()> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    if zip.len() > MAX_FILES {
+        bail!("Shared archive has too many files");
+    }
+    for folder in FOLDERS {
+        fs::create_dir(stage.join(folder))?;
+    }
+    let mut total = 0;
+    let mut names = HashSet::new();
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index)?;
+        let (folder, name) = entry.name().split_once('/').context("Invalid shared filename")?;
+        if !entry.is_file() || !shared_file(folder, name)
+            || !names.insert(format!("{folder}/{}", name.to_lowercase()))
+        {
+            bail!("Invalid or duplicate shared file");
+        }
+        let mut file = File::options().write(true).create_new(true).open(stage.join(folder).join(name))?;
+        let copied = io::copy(&mut (&mut entry).take(MAX_BYTES - total + 1), &mut file)?;
+        total += copied;
+        if total > MAX_BYTES || copied != entry.size() {
+            bail!("Invalid shared file size or archive exceeds 128 MiB");
+        }
+    }
+    Ok(())
+}
+
+fn stage(instance: &Path) -> Result<std::path::PathBuf> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let path = instance.join(format!(".live-sync-{stamp}"));
+    fs::create_dir(&path)?;
+    Ok(path)
+}
+
+fn preserve_local_content(instance: &Path, staged: &Path) -> Result<()> {
+    for folder in FOLDERS {
+        let path = instance.join(folder);
+        if super::is_reparse_or_symlink(&path) {
+            bail!("Links are unsupported in shared content: {folder}");
+        }
+        if !path.try_exists()? {
+            continue;
+        }
+        for item in fs::read_dir(path)? {
+            let item = item?;
+            let kind = item.file_type()?;
+            let name = item.file_name();
+            if kind.is_file() && name.to_str().is_some_and(|name| shared_file(folder, name)) {
+                continue;
+            }
+            if super::is_reparse_or_symlink(&item.path()) {
+                bail!("Cannot move a local link in {folder}");
+            }
+            let target = staged.join(folder).join(name);
+            if kind.is_dir() {
+                super::mod_rollback::copy_mods(&item.path(), &target)?;
+            } else if kind.is_file() {
+                fs::copy(item.path(), target)?;
+            } else {
+                bail!("Unsupported local content in {folder}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn replace(instance: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    let mut swapped = Vec::new();
+    let result = (|| -> Result<()> {
+        for folder in FOLDERS {
+            let target = instance.join(folder);
+            if super::is_reparse_or_symlink(&target) {
+                bail!("Links are unsupported in shared content: {folder}");
+            }
+            let existed = target.try_exists()?;
+            if existed { fs::rename(&target, backup.join(folder))?; }
+            swapped.push((folder, existed, false));
+            fs::rename(staged.join(folder), &target)?;
+            swapped.last_mut().unwrap().2 = true;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for (folder, existed, installed) in swapped.into_iter().rev() {
+            let target = instance.join(folder);
+            if installed { fs::rename(&target, staged.join(folder))?; }
+            if existed { fs::rename(backup.join(folder), &target)?; }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn publish_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<serde_json::Value, String> {
+    let id = super::safe_segment(&transfer.instance_id)?;
+    let instance = state.base_dir.join("instances").join(id);
+    let bytes = tokio::task::spawn_blocking(move || pack(&instance)).await
+        .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let response = transfer.request(reqwest::Method::PUT).map_err(|e| e.to_string())?
+        .body(bytes).send().await.map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        return Err("LIVE_CONFLICT".into());
+    }
+    response.error_for_status().map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<(), String> {
+    let id = super::safe_segment(&transfer.instance_id)?;
+    let mut response = transfer.request(reqwest::Method::GET).map_err(|e| e.to_string())?
+        .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if (data.len() + chunk.len()) as u64 > MAX_BYTES {
+            return Err("Shared archive exceeds 128 MiB".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let instance = state.base_dir.join("instances").join(&id);
+    let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) { return Err("Close Minecraft before syncing the pack".into()); }
+    fs::create_dir_all(&instance).map_err(|e| e.to_string())?;
+    let stage = stage(&instance).map_err(|e| e.to_string())?;
+    let staged = stage.join("new");
+    let backup = stage.join("previous");
+    let result = (|| -> Result<()> {
+        fs::create_dir(&staged)?;
+        fs::create_dir(&backup)?;
+        unpack(data, &staged)?;
+        preserve_local_content(&instance, &staged)?;
+        replace(&instance, &staged, &backup)
+    })();
+    let backup_empty = fs::read_dir(&backup).is_ok_and(|mut items| items.next().is_none());
+    if result.is_ok() || backup_empty || !backup.exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result.map_err(|e| e.to_string())
+}

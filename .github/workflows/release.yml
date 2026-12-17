@@ -29,7 +29,16 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm install
+        run: npm ci
+
+      - name: Verify release version
+        shell: pwsh
+        run: |
+          $tauriVersion = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargoVersion = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($tauriVersion -ne $cargoVersion -or $env:GITHUB_REF_NAME -ne "v$tauriVersion") {
+            throw "Release versions differ. Tag=$env:GITHUB_REF_NAME Tauri=$tauriVersion Cargo=$cargoVersion"
+          }
 
       - name: Prepare release notes
         id: notes

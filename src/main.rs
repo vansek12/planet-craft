@@ -3,6 +3,8 @@
 mod catalog;
 mod discord;
 mod java;
+mod live_packs;
+mod mod_rollback;
 mod runner;
 mod versions;
 
@@ -22,6 +24,7 @@ struct AppState {
     client: reqwest::Client,
     base_dir: PathBuf,
     running: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    mod_batch: tokio::sync::Mutex<()>,
 }
 
 #[derive(Serialize, Clone)]
@@ -571,6 +574,107 @@ async fn apply_content_update(
     catalog::apply_content_update(&app, &state.client, &instance_dir, &update)
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+fn safe_content_filename(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name == "."
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains("..")
+    {
+        return Err("Invalid mod filename".into());
+    }
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+async fn apply_mod_batch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    updates: Vec<catalog::ContentUpdate>,
+) -> Result<Vec<String>, String> {
+    let id = safe_segment(&instance_id)?;
+    let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
+    if updates.is_empty() || updates.iter().any(|update| update.folder != "mods") {
+        return Err("Invalid mod batch".into());
+    }
+    let instance = state.base_dir.join("instances").join(&id);
+    let revision = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let stage = instance.join(format!(".mods-update-{revision}"));
+    tokio::fs::create_dir(&stage).await.map_err(|e| e.to_string())?;
+    let result = async {
+        let source = instance.join("mods");
+        let target = stage.join("mods");
+        if is_reparse_or_symlink(&source) {
+            return Err("The mods directory must be local to the instance".into());
+        }
+        tokio::task::spawn_blocking(move || mod_rollback::copy_mods(&source, &target))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+
+        let mut files = Vec::with_capacity(updates.len());
+        for update in &updates {
+            let old = safe_content_filename(&update.old_file)?;
+            let new = safe_content_filename(&update.new_file)?;
+            let folder = stage.join("mods");
+            let previous = folder.join(old);
+            let name = if update.enabled {
+                new
+            } else {
+                format!("{new}.disabled")
+            };
+            if !previous.is_file() || (name != update.old_file && folder.join(&name).exists()) {
+                return Err(format!("Conflicting mod update: {}", update.old_file));
+            }
+            let file = catalog::apply_content_update(&app, &state.client, &stage, update)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if file != update.old_file && previous.exists() {
+                return Err(format!("Could not replace {}", update.old_file));
+            }
+            files.push(file);
+        }
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(&id) {
+            return Err("Close Minecraft before updating mods".into());
+        }
+        mod_rollback::publish(&instance, &stage).map_err(|e| e.to_string())?;
+        Ok(files)
+    }
+    .await;
+
+    // An interrupted rename may leave the previous snapshot in staging.
+    if result.is_ok() || !stage.join("previous").exists() {
+        let _ = tokio::fs::remove_dir_all(&stage).await;
+    }
+    result
+}
+
+#[tauri::command]
+fn has_mod_snapshot(state: State<'_, AppState>, instance_id: String) -> Result<bool, String> {
+    let id = safe_segment(&instance_id)?;
+    Ok(state.base_dir.join("instances").join(id).join(mod_rollback::SNAPSHOT).is_dir())
+}
+
+#[tauri::command]
+async fn restore_mod_snapshot(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
+    let id = safe_segment(&instance_id)?;
+    let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
+    let running = state.running.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&id) {
+        return Err("Close Minecraft before restoring mods".into());
+    }
+    let instance = state.base_dir.join("instances").join(id);
+    mod_rollback::restore(&instance).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1546,7 +1650,7 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(default_dir);
 
     let client = reqwest::Client::builder()
-        .user_agent("planet-craft-launcher/0.1.0")
+        .user_agent(concat!("planet-craft-launcher/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
     tauri::Builder::default()
@@ -1555,6 +1659,7 @@ fn main() -> anyhow::Result<()> {
             client,
             base_dir,
             running: Mutex::new(HashMap::new()),
+            mod_batch: tokio::sync::Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
             load_launcher_data,
@@ -1573,6 +1678,11 @@ fn main() -> anyhow::Result<()> {
             scan_installed_content,
             check_content_updates,
             apply_content_update,
+            apply_mod_batch,
+            has_mod_snapshot,
+            live_packs::publish_live_pack,
+            live_packs::apply_live_pack,
+            restore_mod_snapshot,
             list_content,
             toggle_content,
             remove_content,

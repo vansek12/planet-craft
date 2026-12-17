@@ -153,7 +153,31 @@ const broadcastStats = () => {
   online.forEach((c) => { if (c.ws.readyState === 1) c.ws.send(msg); });
 };
 
+const live = require('./live-packs')({
+  directory: process.env.LIVE_PACKS_DIR || path.join(path.dirname(FILE), 'live-packs'),
+  authenticate(header) {
+    if (typeof header !== 'string') return null;
+    const match = /^Bearer ([\w.-]{3,24}):([a-f0-9]{48})$/.exec(header);
+    if (!match) return null;
+    const user = key(match[1]);
+    return db.users[user]?.h === sha(match[2]) ? user : null;
+  },
+  deliver(user, message) {
+    const client = online.get(user);
+    if (client?.ws.readyState === 1) client.ws.send(JSON.stringify(message));
+  },
+});
+
 const server = http.createServer((req, res) => {
+  const snapshot = /^\/live-packs\/([a-f0-9]{32})\/snapshot$/.exec(req.url);
+  if (snapshot) {
+    live.http(req, res, snapshot[1]).catch(error => {
+      console.error('Live pack transfer:', error.message);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Planet Craft Friends Server OK');
 });
@@ -273,7 +297,16 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (!me) return err('Сначала войдите');
+    if (!me || online.get(me)?.ws !== ws) return err('Сначала войдите');
+    if (typeof m.t === 'string' && m.t.startsWith('live_')) {
+      if (typeof m.request !== 'string' || m.request.length > 64) return;
+      try {
+        ws.send(JSON.stringify({ t: 'live_response', request: m.request, pack: live.command(me, m) }));
+      } catch (error) {
+        ws.send(JSON.stringify({ t: 'live_response', request: m.request, error: error.message }));
+      }
+      return;
+    }
     const self = online.get(me);
 
     if (m.t === 'presence') {
