@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
-const MAX_BYTES = 128 * 1024 * 1024;
+const MAX_BYTES = 1025 * 1024 * 1024;
 const ID = /^[a-f0-9]{32}$/;
 const INVITE = /^[a-f0-9]{48}$/;
 

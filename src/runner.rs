@@ -92,19 +92,26 @@ pub async fn launch_game(
     vars.insert("${classpath_separator}", sep.to_string());
 
     let memory_mb = memory_mb.clamp(512, 65536);
-    let mut jvm_args = vec![
-        format!("-Xms{}M", (memory_mb / 4).max(512)),
-        format!("-Xmx{memory_mb}M"),
-        "-XX:+UseG1GC".to_string(),
-        "-Dfile.encoding=UTF-8".to_string(),
-    ];
+    // Avoid committing several GiB at startup for large modpack heap limits.
+    let extra_args = opts.jvm_args.split_whitespace().collect::<Vec<_>>();
+    let mut jvm_args = Vec::new();
+    if !extra_args.iter().any(|arg| arg.starts_with("-Xms")) {
+        jvm_args.push(format!("-Xms{}M", (memory_mb / 4).clamp(512, 1024)));
+    }
+    if !extra_args.iter().any(|arg| arg.starts_with("-Xmx")) {
+        jvm_args.push(format!("-Xmx{memory_mb}M"));
+    }
+    if !extra_args.iter().any(|arg| arg.starts_with("-XX:+Use") && arg.ends_with("GC")) {
+        jvm_args.push("-XX:+UseG1GC".to_string());
+    }
+    jvm_args.push("-Dfile.encoding=UTF-8".to_string());
     if is_elyby && !auth.authlib_path.is_empty() {
         jvm_args.push(format!("-javaagent:{}=ely.by", auth.authlib_path));
     }
     for t in &version.jvm_templates {
         jvm_args.push(replace_vars(t, &vars));
     }
-    for extra in opts.jvm_args.split_whitespace() {
+    for extra in extra_args {
         jvm_args.push(extra.to_string());
     }
 

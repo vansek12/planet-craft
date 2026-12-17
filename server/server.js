@@ -168,7 +168,7 @@ const live = require('./live-packs')({
   },
 });
 
-const server = http.createServer((req, res) => {
+const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
   const snapshot = /^\/live-packs\/([a-f0-9]{32})\/snapshot$/.exec(req.url);
   if (snapshot) {
     live.http(req, res, snapshot[1]).catch(error => {

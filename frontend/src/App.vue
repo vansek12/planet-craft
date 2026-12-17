@@ -1,15 +1,16 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import {
   Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
-  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Lock, Gauge, PanelRight, AlertTriangle, EyeOff,
+  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
 import { marked } from 'marked';
+import GlassLens from './GlassLens.vue';
+import SeasonalScene from './SeasonalScene.vue';
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
 import { ICON_BACKGROUNDS, ICON_GLYPHS, renderIconDataUrl, randomIconPreset } from './iconEditor.js';
-import { createLiquidGlassController } from './liquidGlass.js';
 
 /* ------------------------------------------------------------------ */
 /* Tauri bridge                                                        */
@@ -44,6 +45,7 @@ const settings = ref({
   focusOnExit: true, hideSidebar: false, skipMinorConfirm: false,
   launchOnBoot: false, compactLibrary: false, showPlaytime: false, warnThirdParty: true,
   defaultJvmArgs: '', defaultEnvVars: '', offlineAvatar: '', customAvatar: '',
+  customBg: '', customBgBlur: 0, customBgDim: 35,
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
   pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '',
@@ -117,22 +119,14 @@ function applyAccent(hex) {
   root.setProperty('--color-brand-shadow', `rgba(${r}, ${g}, ${b}, 0.6)`);
   updateAppIconColor(r, g, b);
 }
-const lgCanvasRef = ref(null);
-const lgCtrl = createLiquidGlassController();
-function syncLiquidGlass() {
-  if (resolvedThemeName(settings.value.theme) === 'liquid-glass') {
-    nextTick(() => { if (lgCanvasRef.value) lgCtrl.start(lgCanvasRef.value); });
-  } else {
-    lgCtrl.stop();
-  }
-}
 function applyTheme(themeName) {
   document.documentElement.dataset.theme = resolvedThemeName(themeName);
   applyAccent(settings.value.accentColor);
-  syncLiquidGlass();
 }
 watch(() => settings.value.accentColor, applyAccent, { immediate: true });
 watch(() => settings.value.theme, applyTheme, { immediate: true });
+const glassMatte = computed(() => Math.max(0, Math.min(100, Number(settings.value.glassMatte ?? 12) || 0)));
+const glassOpacity = computed(() => Math.max(glassMatte.value / 100, settings.value.glassReduceTransparency ? 0.78 : 0));
 const showSettingsModal = ref(false);
 const settingsTab = ref('appearance');
 const appVersion = ref('');
@@ -258,6 +252,64 @@ function onCustomAvatarSelected(e) {
     };
     img.src = reader.result;
   };
+  reader.readAsDataURL(file);
+}
+const bgInputRef = ref(null);
+const customBgBlur = computed(() => Math.max(0, Math.min(24, Number(settings.value.customBgBlur ?? 0) || 0)));
+const customBgDim = computed(() => Math.max(0, Math.min(85, Number(settings.value.customBgDim ?? 35) || 0)));
+const customBgStyle = computed(() => {
+  if (!settings.value.customBg) return null;
+  const blur = customBgBlur.value;
+  const scale = blur > 0 ? (1 + blur * 0.008).toFixed(3) : '1';
+  return {
+    backgroundImage: `url("${settings.value.customBg}")`,
+    filter: blur > 0 ? `blur(${blur}px)` : 'none',
+    transform: blur > 0 ? `scale(${scale})` : 'none',
+  };
+});
+const customBgScrimStyle = computed(() => ({
+  '--custom-bg-dim': (customBgDim.value / 100).toFixed(2),
+}));
+function pickCustomBg() { bgInputRef.value?.click(); }
+function clearCustomBg() {
+  settings.value.customBg = '';
+  persistToDisk(true);
+}
+function onCustomBgSelected(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!file.type || !file.type.startsWith('image/')) {
+    notify(t('customBgInvalid'), 'error');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 1920, maxH = 1080;
+      const ratio = Math.min(1, maxW / img.width, maxH / img.height);
+      const w = Math.max(1, Math.round(img.width * ratio));
+      const h = Math.max(1, Math.round(img.height * ratio));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      try {
+        settings.value.customBg = cv.toDataURL('image/jpeg', 0.85);
+        persistToDisk(true);
+      } catch (err) {
+        console.error('Failed to save custom background:', err);
+        notify(t('customBgInvalid'), 'error');
+      }
+    };
+    img.onerror = () => notify(t('customBgInvalid'), 'error');
+    img.src = reader.result;
+  };
+  reader.onerror = () => notify(t('customBgInvalid'), 'error');
   reader.readAsDataURL(file);
 }
 function refreshProfileAvatar() {
@@ -906,7 +958,7 @@ const liveViews = ref({});
 const liveRequests = new Map();
 const liveTransfers = new Set();
 const liveTimers = new Map();
-const liveCreating = new Set();
+const liveCreating = new Map();
 const liveApplyCount = ref(0);
 const discardLiveChanges = ref(null);
 const SHARE_CODE = /^MCL2:([a-f0-9]{32}):([a-f0-9]{48})$/;
@@ -957,6 +1009,14 @@ function trackLivePack(inst, pack, revision) {
   recordLiveView(pack);
 }
 
+function liveError(error) {
+  const message = String(error);
+  if (message === 'LIVE_TOO_LARGE') return t('liveTooLarge');
+  if (message === 'LIVE_SERVER_LIMIT') return t('liveServerLimit');
+  if (message === 'LIVE_CONFLICT') return t('liveConflict');
+  return message;
+}
+
 function liveTransferArgs(inst, revision) {
   return { ...liveAccount(), packId: inst.livePack.id, instanceId: inst.id, revision };
 }
@@ -1000,7 +1060,7 @@ async function syncLivePack(inst, discard = false) {
       if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);
     }
   } catch (e) {
-    notify(String(e) === 'LIVE_CONFLICT' ? t('liveConflict') : String(e), 'error', 'live-' + inst.id);
+    notify(liveError(e), 'error', 'live-' + inst.id);
     if (String(e) === 'LIVE_CONFLICT') {
       liveRequest('live_status', { id: link.id }).then(recordLiveView).catch(() => {});
     }
@@ -1044,10 +1104,12 @@ async function resumeLivePacks() {
 
 async function ensureLiveCode(inst) {
   if (!liveReady(inst)) throw new Error(t('liveSignIn'));
-  if (liveCreating.has(inst.id)) throw new Error(t('liveApplying'));
-  liveCreating.add(inst.id);
+  const pending = liveCreating.get(inst.id);
+  if (pending) return pending;
+  const publication = publishLiveCode(inst);
+  liveCreating.set(inst.id, publication);
   try {
-    return await publishLiveCode(inst);
+    return await publication;
   } finally {
     liveCreating.delete(inst.id);
   }
@@ -1102,7 +1164,7 @@ async function importLiveCode(code) {
     shareInput.value = '';
     return true;
   } catch (e) {
-    notify(String(e), 'error');
+    notify(liveError(e), 'error', 'live-transfer');
     return false;
   } finally {
     shareBusy.value = false;
@@ -1187,7 +1249,7 @@ async function copyShareCode(inst) {
     await navigator.clipboard.writeText(code);
     notify(t('liveCopied'), 'success');
   } catch (e) {
-    notify(String(e), 'error');
+    notify(liveError(e), 'error', 'live-transfer');
   }
 }
 async function importShareCode(codeArg, fromOwner = '') {
@@ -1584,7 +1646,7 @@ async function sendBuildToFriend(f, instOverride = null) {
       loader: inst.loader, modsCount: Object.keys(inst.installedFiles || {}).length,
     });
     notify(t('friendSent', { name: f.name, inst: inst.name }), 'success');
-  } catch (e) { notify(String(e), 'error'); }
+  } catch (e) { notify(liveError(e), 'error', 'live-transfer'); }
 }
 async function importFromInbox(item) {
   const applied = await importShareCode(item.code, item.from);
@@ -1974,6 +2036,65 @@ watch(lang, () => {
   }
 });
 const query = ref('');
+const serverSource = ref('all');
+const localServerSearch = computed(() => projectType.value === 'minecraft_java_server'
+  && ['planet', 'saved'].includes(serverSource.value));
+
+const serverFile = ref(null);
+async function importServerList(event) {
+  const instance = targetInstance.value;
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || !instance) return;
+  try {
+    const text = await file.text();
+    const rows = file.name.toLowerCase().endsWith('.json')
+      ? JSON.parse(text) : text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const servers = [...(instance.servers || [])];
+    const seen = new Set(servers.map(server => server.address.toLowerCase()));
+    if (!Array.isArray(rows) || !rows.length) throw new Error();
+    for (const row of rows) {
+      const address = (typeof row === 'string' ? row : row.address).trim();
+      const match = /^([\p{L}\p{N}_.-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$/iu.exec(address);
+      if (!match || (match[2] && (+match[2] < 1 || +match[2] > 65535))) throw new Error();
+      const key = address.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      servers.push({ id: newId(), address, name: String(row.title || row.name || address) });
+    }
+    const count = servers.length - (instance.servers || []).length;
+    instance.servers = servers;
+    serverSource.value = 'saved';
+    query.value = '';
+    fCategories.value = [];
+    refilter();
+    notify(lang.value === 'ru' ? 'Добавлено серверов: ' + count : 'Servers added: ' + count, 'success');
+  } catch {
+    notify(lang.value === 'ru' ? 'Проверьте список. Нужен TXT с адресом на строку или JSON с массивом адресов.' : 'Use one address per line or a JSON array of addresses.', 'error');
+  }
+}
+
+function savedServerHits() {
+  const byAddress = new Map();
+  for (const server of [...pinnedServers.value, ...(targetInstance.value?.servers || [])]) {
+    const address = server.address?.trim();
+    if (!address) continue;
+    const key = address.toLowerCase();
+    byAddress.set(key, {
+      slug: 'saved-' + key, address, title: server.title || server.name || address,
+      description: address, isCustom: true, icon_url: server.iconUrl || '',
+      categories: [], display_categories: [], downloads: 0,
+    });
+  }
+  return [...byAddress.values()];
+}
+
+function matchesServer(server) {
+  const text = query.value.trim().toLowerCase();
+  return [server.title, server.address, server.description, ...server.categories]
+    .some(field => field?.toLowerCase().includes(text))
+    && (!fCategories.value.length || fCategories.value.some(cat => server.categories.includes(cat)));
+}
 const sortBy = ref('relevance');
 const openDropdown = ref(null);
 const sortOptions = computed(() => [
@@ -2020,7 +2141,7 @@ async function loadServerMeta(list) {
   const ids = [...new Set(items.filter(h => !h.isCustom).map(h => h.project_id).filter(Boolean))];
   const customs = items.filter(h => h.isCustom && h.address);
   try {
-    const next = { ...serverMeta.value };
+    const next = {};
     for (let i = 0; i < ids.length; i += 20) {
       const chunk = ids.slice(i, i + 20);
       const res = await fetch(`https://api.modrinth.com/v3/projects?ids=${encodeURIComponent(JSON.stringify(chunk))}`);
@@ -2040,7 +2161,7 @@ async function loadServerMeta(list) {
       }
     }
     await Promise.all(customs.map(async (h) => {
-      if (next[h.slug]?.online != null && h.icon_url) return;
+      if (Date.now() - serverMeta.value[h.slug]?.checkedAt < 60000) return;
       next[h.slug] = { ...(next[h.slug] || {}), address: h.address };
       try {
         const t0 = performance.now();
@@ -2051,13 +2172,14 @@ async function loadServerMeta(list) {
         if (d?.icon && !h.icon_url) h.icon_url = d.icon;
         next[h.slug] = {
           address: h.address,
+          checkedAt: Date.now(),
           online: d?.players?.online ?? null,
           latencyMs: d?.online ? dt : null,
           plays: null,
         };
       } catch {}
     }));
-    serverMeta.value = next;
+    Object.assign(serverMeta.value, next);
   } catch { /* ignore network errors */ }
 }
 async function resolveServerAddress(h) {
@@ -2270,7 +2392,18 @@ async function searchMods() {
   try {
     const isSrv = projectType.value === 'minecraft_java_server';
     const facets = buildFacets();
-    if (isSrv && !query.value.trim() && lang.value === 'ru' && sortBy.value === 'relevance') {
+    if (localServerSearch.value) {
+      const saved = serverSource.value === 'saved';
+      const list = saved ? savedServerHits() : await getCustomServers();
+      if (seq !== searchSeq) return;
+      const matches = list.filter(matchesServer);
+      const size = Number(limit.value);
+      hits.value = matches.slice(page.value * size, (page.value + 1) * size);
+      totalHits.value = matches.length;
+      if (!saved) loadServerMeta(hits.value);
+      return;
+    }
+    if (isSrv && serverSource.value === 'all' && !query.value.trim() && lang.value === 'ru' && sortBy.value === 'relevance') {
       const cacheKey = facets;
       if (!cisServerCache || cisServerCacheKey !== cacheKey) {
         const queries = ['funtime', 'снг', 'aormio', 'prostotrainer', 'майнкрафт', 'анархия', 'гриф', 'выживание', 'сервер'];
@@ -2320,13 +2453,9 @@ async function searchMods() {
     if (seq !== searchSeq) return;
     let outHits = res.hits || [];
     let outTotal = res.total_hits || 0;
-    if (isSrv && page.value === 0) {
-      const qLower = query.value.trim().toLowerCase();
-      const customs = (await getCustomServers()).filter(c => {
-        if (fCategories.value.length && !fCategories.value.some(cat => c.categories.includes(cat))) return false;
-        if (!qLower) return true;
-        return c.title.toLowerCase().includes(qLower) || c.address.toLowerCase().includes(qLower) || c.description.toLowerCase().includes(qLower);
-      });
+    if (isSrv && serverSource.value === 'all' && page.value === 0) {
+      const customs = (await getCustomServers()).filter(matchesServer);
+      if (seq !== searchSeq) return;
       if (customs.length) {
         const exist = new Set(outHits.map(x => x.slug));
         const extra = customs.filter(c => !exist.has(c.slug));
@@ -2348,7 +2477,7 @@ function goBrowsePage(p) {
   if (viewportRef.value) viewportRef.value.scrollTo({ top: 0, behavior: 'smooth' });
   searchMods();
 }
-function refilter() { page.value = 0; searchMods(); }
+function refilter() { clearTimeout(searchTimer); page.value = 0; searchMods(); }
 function toggleIn(arr, v) {
   const list = Array.isArray(arr) ? arr : arr.value;
   const i = list.indexOf(v);
@@ -2964,7 +3093,15 @@ async function onInstanceDrop(e) {
   isDraggingFiles.value = false;
   const inst = routeInstance.value;
   if (!inst) return;
-  const files = Array.from(e.dataTransfer?.files || []);
+  await importContentFiles(inst, Array.from(e.dataTransfer?.files || []));
+}
+const localContentInput = ref(null);
+async function pickLocalContent(event) {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  if (routeInstance.value) await importContentFiles(routeInstance.value, files);
+}
+async function importContentFiles(inst, files) {
   if (!files.length) return;
   let added = 0;
   for (const file of files) {
@@ -3619,7 +3756,6 @@ async function toggleMax() {
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
-onUnmounted(() => lgCtrl.stop());
 onMounted(() => {
   window.addEventListener('planetcraft-error', (e) => {
     if (e?.detail) notify(String(e.detail), 'error');
@@ -3672,7 +3808,6 @@ onMounted(() => {
     if (showSettingsModal.value) { showSettingsModal.value = false; return; }
   });
   tauri?.app?.getVersion?.().then((v) => { if (v) { appVersion.value = v; if (diskReady) checkPostUpdateChangelog(v); } }).catch(() => {});
-  syncLiquidGlass();
   loadMcVersions('vanilla');
   loadPopular();
   listen('mc-log', (e) => {
@@ -3744,8 +3879,16 @@ watch(currentLogText, async () => {
 </script>
 
 <template>
-  <div class="shell" :class="{ compact: settings.compactMode, 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'modal-blurred': showSettingsModal }">
-    <canvas v-show="resolvedThemeName(settings.theme) === 'liquid-glass'" ref="lgCanvasRef" class="lg-canvas"></canvas>
+  <div class="shell" :class="{ compact: settings.compactMode, 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'modal-blurred': showSettingsModal, 'has-custom-bg': !!settings.customBg }"
+       :style="settings.theme === 'liquid-glass' ? { '--glass-matte': glassOpacity } : null">
+
+    <div v-if="settings.customBg" class="custom-bg-layer" aria-hidden="true">
+      <div class="custom-bg-img" :style="customBgStyle"></div>
+      <div class="custom-bg-scrim" :style="customBgScrimStyle"></div>
+    </div>
+    <GlassLens v-if="settings.theme === 'liquid-glass'" shared />
+    <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-wallpaper"
+                   :animated="!showSettingsModal" />
 
     <!-- ============ Title bar ============ -->
     <header class="titlebar" data-tauri-drag-region @dblclick="onTitlebarDblClick">
@@ -3764,6 +3907,8 @@ watch(currentLogText, async () => {
         </div>
       </div>
       <div class="tb-right" style="position:relative">
+        <Snowflake v-if="settings.theme === 'seasonal'" class="seasonal-title-icon"
+                   :size="16" aria-hidden="true" />
         <button v-if="appUpdate" class="tb-update-btn" :disabled="installingAppUpdate"
                 :title="`v${appUpdate.version}${appUpdate.body ? ' — ' + appUpdate.body : ''}`" @click="installAppUpdate">
           <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
@@ -3944,6 +4089,7 @@ watch(currentLogText, async () => {
           <!-- ---------- HOME ---------- -->
           <section v-if="route.name === 'home'" key="home" class="page">
             <div class="home-hero">
+              <GlassLens v-if="settings.theme === 'liquid-glass'" :bezel="32" :strength="66" />
               <div class="home-hero-text">
                 <h1 class="home-hero-title">{{ t('welcomeBack', { name: activeUsername }) }}</h1>
                 <p class="secondary small" style="margin:0.25rem 0 0">{{ instances.length ? `${t('navLibrary')}: ${instances.length}` : t('noInstancesYet') }}</p>
@@ -3976,11 +4122,11 @@ watch(currentLogText, async () => {
               </div>
             </div>
 
-            <div v-for="(sec, sIdx) in [
-              { title: t('popularMods'), items: popular, type: 'mod', sort: 'downloads', dir: 'left' },
-              { title: t('newMods'), items: newMods, type: 'mod', sort: 'newest', dir: 'right' },
-              { title: t('popularModpacks'), items: popularModpacks, type: 'modpack', sort: 'downloads', dir: 'left' },
-              { title: t('popularShaders'), items: popularShaders, type: 'shader', sort: 'downloads', dir: 'right' },
+            <div v-for="sec in [
+              { title: t('popularMods'), items: popular, type: 'mod', sort: 'downloads' },
+              { title: t('newMods'), items: newMods, type: 'mod', sort: 'newest' },
+              { title: t('popularModpacks'), items: popularModpacks, type: 'modpack', sort: 'downloads' },
+              { title: t('popularShaders'), items: popularShaders, type: 'shader', sort: 'downloads' },
             ]" :key="sec.title">
               <div class="section-head" style="margin-top:2rem">
                 <h2>{{ sec.title }}</h2>
@@ -3989,15 +4135,16 @@ watch(currentLogText, async () => {
               <div v-if="!sec.items.length" class="popular-grid-4">
                 <div v-for="n in 4" :key="n" class="pop-card skeleton" style="height:11.5rem"></div>
               </div>
-              <div v-else class="pop-marquee">
-                <div class="pop-marquee-track" :class="'dir-' + sec.dir">
-                  <div v-for="(h, i) in [...sec.items, ...sec.items]" :key="`${sIdx}-${h.slug}-${i}`" class="pop-card" @click="openProject(h.slug)">
+              <div v-else class="pop-shelf" tabindex="0" :aria-label="sec.title">
+                <div class="pop-track">
+                  <button v-for="(h, index) in [...sec.items, ...sec.items]" :key="index"
+                          :aria-hidden="index >= sec.items.length || undefined" :tabindex="index >= sec.items.length ? -1 : undefined" type="button" class="pop-card" @click="openProject(h.slug)">
                     <img v-if="h.icon_url" :src="h.icon_url" alt="" loading="lazy" class="pop-icon" />
                     <div v-else class="pop-icon ph"><Box :size="26" /></div>
                     <div class="contrast xbold truncate pop-title">{{ h.title }}</div>
                     <div class="secondary xs truncate" style="width:100%">{{ t('byAuthor', { author: h.author }) }}</div>
                     <div class="pop-dl"><Download :size="11" /> {{ fmtCount(h.downloads) }}</div>
-                  </div>
+                  </button>
                 </div>
               </div>
             </div>
@@ -4109,6 +4256,8 @@ watch(currentLogText, async () => {
                     @click="rollbackTarget = routeInstance">
                     {{ t('rollbackMods') }}
                   </button>
+                  <input ref="localContentInput" hidden multiple type="file" :accept="contentKind === 'mods' ? '.jar' : '.zip'" @change="pickLocalContent" />
+                  <button class="btn" :disabled="isBusy || isRunning(routeInstance.id)" @click="localContentInput.click()">{{ lang === 'ru' ? 'Из файла' : 'From file' }}</button>
                   <button class="btn brand" @click="addContent"><Plus :size="16" /> {{ t('addContent') }}</button>
                 </div>
                 <div v-if="tabUpdates.length" class="target-banner update-banner">
@@ -4457,13 +4606,21 @@ watch(currentLogText, async () => {
               <span>{{ t('datapackWarn') }}</span>
             </div>
 
+            <div v-if="projectType === 'minecraft_java_server'" class="row gap-2" style="margin-bottom:.75rem;flex-wrap:wrap">
+              <button v-for="source in [{ id:'all', name:lang === 'ru' ? 'Все источники' : 'All sources' }, { id:'planet', name:'Planet Craft' }, { id:'modrinth', name:'Modrinth' }, { id:'saved', name:lang === 'ru' ? 'Мои серверы' : 'My servers' }]"
+                      :key="source.id" class="btn sm" :class="{ brand: serverSource === source.id }"
+                      @click="serverSource = source.id; fCategories = []; refilter()">{{ source.name }}</button>
+            </div>
             <div class="input-icon" style="margin-bottom:0.75rem">
               <Search :size="16" />
-              <input v-model="query" class="input" style="height:2.75rem" :placeholder="t('searchModrinth')" @input="scheduleSearch" @keydown.enter="refilter" />
+              <input v-model="query" class="input" style="height:2.75rem" :placeholder="projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Поиск серверов…' : 'Search servers…') : t('searchModrinth')" @input="scheduleSearch" @keydown.enter="refilter" />
             </div>
 
             <div class="row gap-3 browse-controls">
-              <div class="row gap-2 small">{{ t('sortLabel') }}
+              <button v-if="projectType === 'mod'" class="btn sm" @click="openUrl('https://www.curseforge.com/minecraft/search?class=mc-mods&search=' + encodeURIComponent(query.trim()))">
+                CurseForge <ExternalLink :size="14" />
+              </button>
+              <div v-if="!localServerSearch" class="row gap-2 small">{{ t('sortLabel') }}
                 <div class="cselect">
                   <button type="button" class="input select-compact cselect-btn" @click.stop="openDropdown = openDropdown === 'sort' ? null : 'sort'">
                     <span>{{ sortLabelText }}</span>
@@ -4530,7 +4687,7 @@ watch(currentLogText, async () => {
                     <div class="hit-tags srv-meta-row">
                       <span class="srv-online">
                         <span class="srv-dot"></span>
-                        {{ serverMeta[h.slug]?.online != null ? serverMeta[h.slug].online.toLocaleString('ru-RU') : fmtCount(h.downloads) }}
+                        {{ serverMeta[h.slug]?.online != null ? serverMeta[h.slug].online.toLocaleString('ru-RU') : '—' }}
                       </span>
                       <span v-if="serverMeta[h.slug]?.plays != null" class="srv-plays">
                         <Play :size="12" /> {{ serverMeta[h.slug].plays.toLocaleString('ru-RU') }}
@@ -4733,6 +4890,9 @@ watch(currentLogText, async () => {
         </Transition>
       </main>
 
+      <GlassLens v-if="settings.theme === 'liquid-glass' && !settings.hideSidebar"
+                 class="sidebar-lens" :radius="20" :bezel="34" :strength="64" />
+
       <!-- ============ Right sidebar ============ -->
       <aside v-show="!settings.hideSidebar" class="sidebar">
         <!-- filters -->
@@ -4742,7 +4902,12 @@ watch(currentLogText, async () => {
             <button v-if="hasFilters" class="btn quiet sm" @click="resetFilters">{{ t('reset') }}</button>
           </div>
 
-          <div class="fsec">
+          <div v-if="projectType === 'minecraft_java_server'" class="fsec">
+            <input ref="serverFile" type="file" hidden accept=".txt,.json" @change="importServerList" />
+            <button class="btn sm" :disabled="!targetInstance" @click="serverFile.click()">{{ lang === 'ru' ? 'Импорт TXT / JSON' : 'Import TXT / JSON' }}</button>
+            <p class="secondary small">{{ lang === 'ru' ? 'По одному адресу на строку. Сборка' : 'One address per line. Instance' }} · {{ targetInstance?.name || '—' }}</p>
+          </div>
+          <div v-if="!localServerSearch" class="fsec">
             <button class="fhead" @click="openSec.v = !openSec.v"><span>{{ t('gameVersion') }}</span><ChevronDown :size="16" :class="{ flip: !openSec.v }" /></button>
             <div v-if="openSec.v" class="fbody">
               <input v-model="versionSearch" class="input" style="height:2rem; margin-bottom:0.5rem" :placeholder="t('findVersion')" />
@@ -4757,7 +4922,7 @@ watch(currentLogText, async () => {
             </div>
           </div>
 
-          <div v-if="loaderOptions.length" class="fsec">
+          <div v-if="!localServerSearch && loaderOptions.length" class="fsec">
             <button class="fhead" @click="openSec.l = !openSec.l"><span>{{ t('loader') }}</span><ChevronDown :size="16" :class="{ flip: !openSec.l }" /></button>
             <div v-if="openSec.l" class="flist fbody">
               <button v-for="l in loaderOptions" :key="l" class="frow" @click="toggleIn(fLoaders, l)">
@@ -4771,7 +4936,7 @@ watch(currentLogText, async () => {
             </div>
           </div>
 
-          <div v-for="g in categoryGroups" :key="g.header" class="fsec">
+          <div v-for="g in localServerSearch && serverSource === 'saved' ? [] : categoryGroups" :key="g.header" class="fsec">
             <button class="fhead" @click="openSec[g.header] = !openSec[g.header]"><span>{{ g.title }}</span><ChevronDown :size="16" :class="{ flip: !openSec[g.header] }" /></button>
             <div v-if="openSec[g.header]" class="flist fbody">
               <button v-for="c in g.items" :key="c" class="frow" @click="toggleIn(fCategories, c)">
@@ -4932,6 +5097,7 @@ watch(currentLogText, async () => {
     <Transition name="modal">
       <div v-if="showSettingsModal" class="modal-back" @click.self="showSettingsModal = false">
         <div class="modal settings-modal">
+          <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-settings-scene" />
           <div class="settings-modal-head">
             <div class="modal-title">{{ t('settingsTitle') }}</div>
             <button class="btn icon quiet sm round" @click="showSettingsModal = false"><X :size="18" /></button>
@@ -4989,13 +5155,14 @@ watch(currentLogText, async () => {
                       { id: 'light', label: t('themeLight'), cls: 'prev-light', icon: 'sun' },
                       { id: 'oled', label: t('themeOled'), cls: 'prev-oled', icon: null },
                       { id: 'liquid-glass', label: t('themeLiquidGlass'), cls: 'prev-glass', icon: 'sparkle' },
-                      { id: 'soon', label: t('themeComingSoon'), cls: 'prev-soon', icon: 'lock', locked: true },
+                      { id: 'seasonal', label: t('themeSeasonal'), cls: 'prev-seasonal', icon: 'season' },
                       { id: 'system', label: t('themeSystem'), cls: 'prev-dark', icon: null },
-                    ]" :key="th.id" class="theme-card" :class="{ active: !th.locked && (settings.theme || 'dark') === th.id, locked: th.locked }"
-                       :disabled="th.locked" @click="!th.locked && (settings.theme = th.id)">
+                    ]" :key="th.id" class="theme-card" :class="{ active: (settings.theme || 'dark') === th.id }"
+                       :aria-pressed="(settings.theme || 'dark') === th.id" @click="settings.theme = th.id">
                       <div class="theme-preview" :class="th.cls">
-                        <div v-if="th.locked" class="tp-lock"><Lock :size="20" /></div>
-                        <div v-else class="tp-box">
+                        <SeasonalScene v-if="th.id === 'seasonal'" />
+                        <div class="tp-box">
+                          <GlassLens v-if="th.id === 'liquid-glass'" :radius="8" :bezel="12" :strength="24" />
                           <div class="tp-sq"></div>
                           <div class="tp-lines">
                             <div class="tp-l1"></div>
@@ -5004,11 +5171,11 @@ watch(currentLogText, async () => {
                         </div>
                       </div>
                       <div class="theme-card-foot">
-                        <Lock v-if="th.locked" :size="13" class="secondary" />
-                        <span v-else class="theme-radio" :class="{ checked: (settings.theme || 'dark') === th.id }"></span>
+                        <span class="theme-radio" :class="{ checked: (settings.theme || 'dark') === th.id }"></span>
                         <span class="xs bold">{{ th.label }}</span>
                         <Moon v-if="th.icon === 'moon'" :size="12" class="secondary" />
                         <Sun v-else-if="th.icon === 'sun'" :size="12" class="secondary" />
+                        <Snowflake v-else-if="th.icon === 'season'" :size="12" class="secondary" />
                         <Sparkles v-else-if="th.icon === 'sparkle'" :size="12" style="color:var(--color-brand)" />
                       </div>
                     </button>
@@ -5029,6 +5196,64 @@ watch(currentLogText, async () => {
                 </div>
 
                 <div class="settings-sep"></div>
+
+                <div class="settings-block">
+                  <div class="settings-sec-title">{{ t('customBgTitle') }}</div>
+                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('customBgDesc') }}</div>
+                  <input ref="bgInputRef" type="file" accept="image/*" style="display:none" @change="onCustomBgSelected" />
+                  <div class="custom-bg-row">
+                    <div class="custom-bg-preview" :class="{ empty: !settings.customBg }"
+                         :style="settings.customBg ? { backgroundImage: `url(&quot;${settings.customBg}&quot;)` } : null"
+                         @click="pickCustomBg">
+                      <ImageIcon v-if="!settings.customBg" :size="20" class="secondary" />
+                    </div>
+                    <div class="custom-bg-actions grow">
+                      <div class="row" style="gap:0.5rem; flex-wrap:wrap">
+                        <button class="btn sm" @click="pickCustomBg">
+                          <Upload :size="14" />
+                          <span>{{ settings.customBg ? t('customBgChange') : t('customBgPick') }}</span>
+                        </button>
+                        <button v-if="settings.customBg" class="btn sm red-soft" @click="clearCustomBg">
+                          <RotateCcw :size="14" />
+                          <span>{{ t('customBgReset') }}</span>
+                        </button>
+                      </div>
+                      <div v-if="!settings.customBg" class="secondary xs" style="margin-top:0.4rem">{{ t('customBgEmpty') }}</div>
+                    </div>
+                  </div>
+                  <div v-if="settings.customBg" class="custom-bg-sliders">
+                    <div class="custom-bg-slider-item">
+                      <label for="custom-bg-blur" class="bold contrast xs">{{ t('customBgBlur') }} · {{ customBgBlur }} px</label>
+                      <input id="custom-bg-blur" class="glass-matte-range" type="range" min="0" max="24"
+                             :value="customBgBlur" @input="settings.customBgBlur = Number($event.target.value)" />
+                    </div>
+                    <div class="custom-bg-slider-item">
+                      <label for="custom-bg-dim" class="bold contrast xs">{{ t('customBgDim') }} · {{ customBgDim }}%</label>
+                      <input id="custom-bg-dim" class="glass-matte-range" type="range" min="0" max="85"
+                             :value="customBgDim" @input="settings.customBgDim = Number($event.target.value)" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-sep"></div>
+
+                <template v-if="settings.theme === 'liquid-glass'">
+                  <label for="glass-matte" class="bold contrast small">{{ t('glassMatte') }} · {{ glassMatte }}%</label>
+                  <input id="glass-matte" class="glass-matte-range" type="range" min="0" max="100"
+                         :value="glassMatte" @input="settings.glassMatte = Number($event.target.value)" />
+                  <div class="row space-between secondary xs">
+                    <span>{{ t('glassClear') }}</span><span>{{ t('glassFrosted') }}</span>
+                  </div>
+                  <div class="settings-toggle-row" style="margin-top:0.85rem">
+                    <div class="grow">
+                      <div class="bold contrast small" id="glass-transparency-label">{{ t('glassReduceTransparency') }}</div>
+                      <div class="secondary xs">{{ t('glassReduceDesc') }}</div>
+                    </div>
+                    <button class="toggle" role="switch" aria-labelledby="glass-transparency-label" :aria-checked="!!settings.glassReduceTransparency"
+                            :class="{ on: settings.glassReduceTransparency }" @click="settings.glassReduceTransparency = !settings.glassReduceTransparency"></button>
+                  </div>
+                  <div class="settings-sep"></div>
+                </template>
 
                 <div class="settings-toggle-row">
                   <div class="grow">
@@ -5198,7 +5423,7 @@ watch(currentLogText, async () => {
                       </div>
                       <div class="profile-actions-row">
                         <button class="btn sm profile-action-btn" @click="showAccountModal = true"><User :size="13" /> {{ t('profileChangeAccBtn') }}</button>
-                        <button v-if="settings.customAvatar" class="btn sm profile-action-btn" @click="settings.customAvatar = ''"><RotateCcw :size="13" /> {{ t('resetAvatarBtn') }}</button>
+                        <button v-if="settings.customAvatar" class="btn quiet sm profile-action-btn" @click="settings.customAvatar = ''"><RotateCcw :size="13" /> {{ t('resetAvatarBtn') }}</button>
                         <button v-else-if="settings.accountType !== 'elyby'" class="btn sm profile-action-btn" @click="refreshProfileAvatar"><RefreshCw :size="13" /> {{ t('profileRefreshSkinBtn') }}</button>
                       </div>
                     </div>
@@ -5550,7 +5775,7 @@ watch(currentLogText, async () => {
               <div class="col gap-2" style="display:flex;flex-direction:column;gap:0.4rem">
                 <div class="secondary xs">{{ t('customAvatarHint') }}</div>
                 <div v-if="settings.customAvatar" class="row gap-2" style="flex-wrap:wrap">
-                  <button class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
+                  <button class="btn quiet sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 </div>
               </div>
             </div>
@@ -5571,7 +5796,7 @@ watch(currentLogText, async () => {
               </div>
               <div class="row gap-2" style="flex-wrap:wrap">
                 <button class="btn brand sm" @click="openUrl('https://ely.by/skins')"><ExternalLink :size="14" /> {{ t('elybyChangeSkin') }}</button>
-                <button v-if="settings.customAvatar" class="btn sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
+                <button v-if="settings.customAvatar" class="btn quiet sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 <button class="btn red-soft sm" @click="signOutElyby">{{ t('elybySignOut') }}</button>
               </div>
             </div>
@@ -6597,18 +6822,22 @@ watch(currentLogText, async () => {
 .home-hero-title { font-size: 1.6rem; font-weight: 800; color: var(--color-contrast); line-height: 1.2; margin: 0; }
 .home-empty { background: var(--surface-2-5); border-radius: var(--radius-xl); border: 1px dashed var(--surface-5); }
 .popular-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.85rem; }
-.pop-marquee {
-  position: relative; overflow: hidden; padding: 0.25rem 0;
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 3%, #000 97%, transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0%, #000 3%, #000 97%, transparent 100%);
+.glass-matte-range { width: 100%; accent-color: var(--color-brand); margin: .55rem 0 .25rem; }
+.pop-shelf { overflow: hidden; padding: .35rem .15rem .65rem; }
+.pop-track {
+  display: flex; gap: .85rem; width: max-content; padding-right: .85rem;
+  animation: pop-loop 65s linear infinite;
 }
-.pop-marquee-track {
-  display: flex; gap: 0.85rem; width: max-content; will-change: transform;
+.pop-shelf:hover .pop-track { animation-play-state: paused; }
+.pop-shelf:focus-within .pop-track { animation: none; }
+.pop-shelf:focus-within { overflow-x: auto; }
+@keyframes pop-loop { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .pop-shelf { overflow-x: auto; }
+  .pop-track { animation: none; }
 }
-.pop-marquee-track.dir-right { animation: marqueeRight 85s linear infinite; }
-.pop-marquee-track.dir-left { animation: marqueeLeft 85s linear infinite; }
-.pop-marquee:hover .pop-marquee-track { animation-play-state: paused; }
-.pop-marquee .pop-card { flex: 0 0 13.75rem; width: 13.75rem; }
+.pop-shelf .pop-card { flex: 0 0 13.75rem; width: 13.75rem; }
+.pop-card { flex: 0 0 13.75rem; width: 13.75rem; }
 @keyframes marqueeLeft {
   0% { transform: translateX(0); }
   100% { transform: translateX(-50%); }
@@ -7096,14 +7325,12 @@ watch(currentLogText, async () => {
 .prev-oled .tp-l2 { background: #42444a; }
 
 .prev-glass {
-  background: radial-gradient(circle at 80% 20%, rgba(190, 205, 225, 0.24), transparent 55%),
-              linear-gradient(155deg, #1b2026 0%, #090b0e 65%, #050608 100%);
+  background: #242424;
+  background-image: repeating-radial-gradient(ellipse at 87% 155%, transparent 0 11px, #ffffffa0 12px 13px, transparent 14px 20px),
+                    linear-gradient(135deg, #191919, #555 54%, #303030);
 }
-.prev-glass .tp-box {
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  backdrop-filter: blur(8px);
-}
+.prev-glass .tp-box { position: relative; }
+.prev-glass .tp-box > :not(.glass-lens) { position: relative; z-index: 2; }
 .prev-glass .tp-sq { background: rgba(255, 255, 255, 0.22); }
 .prev-glass .tp-l1 { background: rgba(255, 255, 255, 0.85); }
 .prev-glass .tp-l2 { background: rgba(255, 255, 255, 0.45); }
@@ -7131,10 +7358,13 @@ watch(currentLogText, async () => {
 }
 
 .contents.hide-sb { grid-template-columns: 1fr; }
-.theme-card.locked { opacity: 0.65; cursor: not-allowed; }
-.theme-card.locked:hover { transform: none; border-color: transparent; }
-.prev-soon { background: #14161a; }
-.tp-lock { width: 2.4rem; height: 2.4rem; border-radius: 999px; background: rgba(255,255,255,0.08); display: grid; place-items: center; color: var(--color-secondary); }
+.prev-seasonal { position: relative; background: var(--season-base); overflow: hidden; }
+.prev-seasonal .seasonal-scene { width: 68%; }
+.prev-seasonal .tp-box { position: relative; }
+.prev-seasonal .tp-box { background: #10192388; border: 1px solid #ffffff36; }
+.prev-seasonal .tp-sq { background: var(--season-glow); }
+.prev-seasonal .tp-l1 { background: #ffffffcf; }
+.prev-seasonal .tp-l2 { background: #ffffff66; }
 .lang-warn {
   display: flex; align-items: flex-start; gap: 0.65rem; padding: 0.75rem 0.9rem;
   border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.12);

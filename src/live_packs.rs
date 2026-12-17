@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, Cursor, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -9,10 +9,13 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use tauri::State;
+use tokio::io::AsyncWriteExt;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const FOLDERS: [&str; 3] = ["mods", "resourcepacks", "shaderpacks"];
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = MAX_BYTES + 1024 * 1024;
+const TOO_LARGE: &str = "LIVE_TOO_LARGE";
 const MAX_FILES: usize = 2000;
 
 #[derive(Deserialize)]
@@ -43,7 +46,7 @@ impl Transfer {
         url.set_path(&format!("/live-packs/{}/snapshot", self.pack_id));
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(240))
+            .timeout(Duration::from_secs(900))
             .build()?;
         Ok(client.request(method, url)
             .bearer_auth(format!("{}:{}", self.login, self.token))
@@ -76,8 +79,8 @@ fn shared_file(folder: &str, name: &str) -> bool {
     }
 }
 
-fn pack(instance: &Path) -> Result<Vec<u8>> {
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+fn pack(instance: &Path) -> Result<(File, u64)> {
+    let mut zip = ZipWriter::new(tempfile::tempfile_in(instance)?);
     let mut total = 0;
     let mut names = HashSet::new();
     for folder in FOLDERS {
@@ -103,19 +106,22 @@ fn pack(instance: &Path) -> Result<Vec<u8>> {
             let copied = io::copy(&mut File::open(item.path())?.take(MAX_BYTES - total + 1), &mut zip)?;
             total += copied;
             if total > MAX_BYTES {
-                bail!("Shared files exceed 128 MiB");
+                bail!("{TOO_LARGE}");
             }
         }
     }
-    let bytes = zip.finish()?.into_inner();
-    if bytes.len() as u64 > MAX_BYTES {
-        bail!("Shared archive exceeds 128 MiB");
+    let mut file = zip.finish()?;
+    let length = file.metadata()?.len();
+    if length > MAX_ARCHIVE_BYTES {
+        bail!("{TOO_LARGE}");
     }
-    Ok(bytes)
+    file.seek(SeekFrom::Start(0))?;
+    Ok((file, length))
 }
 
-fn unpack(bytes: Vec<u8>, stage: &Path) -> Result<()> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+fn unpack(mut archive: File, stage: &Path) -> Result<()> {
+    archive.seek(SeekFrom::Start(0))?;
+    let mut zip = ZipArchive::new(archive)?;
     if zip.len() > MAX_FILES {
         bail!("Shared archive has too many files");
     }
@@ -135,8 +141,11 @@ fn unpack(bytes: Vec<u8>, stage: &Path) -> Result<()> {
         let mut file = File::options().write(true).create_new(true).open(stage.join(folder).join(name))?;
         let copied = io::copy(&mut (&mut entry).take(MAX_BYTES - total + 1), &mut file)?;
         total += copied;
-        if total > MAX_BYTES || copied != entry.size() {
-            bail!("Invalid shared file size or archive exceeds 128 MiB");
+        if total > MAX_BYTES {
+            bail!("{TOO_LARGE}");
+        }
+        if copied != entry.size() {
+            bail!("Invalid shared file size");
         }
     }
     Ok(())
@@ -212,10 +221,17 @@ fn replace(instance: &Path, staged: &Path, backup: &Path) -> Result<()> {
 pub async fn publish_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<serde_json::Value, String> {
     let id = super::safe_segment(&transfer.instance_id)?;
     let instance = state.base_dir.join("instances").join(id);
-    let bytes = tokio::task::spawn_blocking(move || pack(&instance)).await
+    let (archive, length) = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&instance)?;
+        pack(&instance)
+    }).await
         .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     let response = transfer.request(reqwest::Method::PUT).map_err(|e| e.to_string())?
-        .body(bytes).send().await.map_err(|e| e.to_string())?;
+        .header(reqwest::header::CONTENT_LENGTH, length)
+        .body(tokio::fs::File::from_std(archive)).send().await.map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err("LIVE_SERVER_LIMIT".into());
+    }
     if response.status() == reqwest::StatusCode::CONFLICT {
         return Err("LIVE_CONFLICT".into());
     }
@@ -228,14 +244,23 @@ pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transf
     let id = super::safe_segment(&transfer.instance_id)?;
     let mut response = transfer.request(reqwest::Method::GET).map_err(|e| e.to_string())?
         .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if (data.len() + chunk.len()) as u64 > MAX_BYTES {
-            return Err("Shared archive exceeds 128 MiB".into());
-        }
-        data.extend_from_slice(&chunk);
+    if response.content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
+        return Err(TOO_LARGE.into());
     }
     let instance = state.base_dir.join("instances").join(&id);
+    tokio::fs::create_dir_all(&instance).await.map_err(|e| e.to_string())?;
+    let temporary = tempfile::tempfile_in(&instance).map_err(|e| e.to_string())?;
+    let mut archive = tokio::fs::File::from_std(temporary);
+    let mut received = 0;
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        received += chunk.len() as u64;
+        if received > MAX_ARCHIVE_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        archive.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    archive.flush().await.map_err(|e| e.to_string())?;
+    let archive = archive.into_std().await;
     let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
     let running = state.running.lock().map_err(|e| e.to_string())?;
     if running.contains_key(&id) { return Err("Close Minecraft before syncing the pack".into()); }
@@ -246,7 +271,7 @@ pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transf
     let result = (|| -> Result<()> {
         fs::create_dir(&staged)?;
         fs::create_dir(&backup)?;
-        unpack(data, &staged)?;
+        unpack(archive, &staged)?;
         preserve_local_content(&instance, &staged)?;
         replace(&instance, &staged, &backup)
     })();
