@@ -1,6 +1,6 @@
 [package]
 name = "mc-launcher"
-version = "0.5.01"
+version = "0.5.1"
 edition = "2021"
 
 [dependencies]
