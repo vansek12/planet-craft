@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /planet-craft/
+Sitemap: https://vansek12.github.io/planet-craft/sitemap.xml
