@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Planet Craft Launcher — лаунчер Minecraft для Windows</title>
+  <meta name="description" content="Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.">
+  <meta name="theme-color" content="#060b0e">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <link rel="canonical" href="https://vansek12.github.io/planet-craft/">
+  <link rel="alternate" hreflang="ru" href="https://vansek12.github.io/planet-craft/">
+  <link rel="alternate" hreflang="en" href="https://vansek12.github.io/planet-craft/en/">
+  <link rel="alternate" hreflang="x-default" href="https://vansek12.github.io/planet-craft/">
+  <link rel="icon" href="media/logo.png" type="image/png">
+  <link rel="apple-touch-icon" href="media/logo.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Planet Craft Launcher">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:title" content="Planet Craft Launcher — лаунчер Minecraft для Windows">
+  <meta property="og:description" content="Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.">
+  <meta property="og:url" content="https://vansek12.github.io/planet-craft/">
+  <meta property="og:image" content="https://vansek12.github.io/planet-craft/media/social.jpg">
+  <meta property="og:image:alt" content="Planet Craft Launcher">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="media/latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+  <script type="application/ld+json">
+  {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Planet Craft Launcher",
+  "url": "https://vansek12.github.io/planet-craft/",
+  "description": "Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.",
+  "operatingSystem": "Windows x64",
+  "applicationCategory": "UtilitiesApplication",
+  "downloadUrl": "https://github.com/vansek12/planet-craft/releases/latest",
+  "image": "https://vansek12.github.io/planet-craft/media/social.jpg",
+  "inLanguage": [
+    "ru",
+    "en"
+  ]
+}
+  </script>
+</head>
+<body id="top">
+<a class="skip" href="#main">К содержанию</a>
+<header>
+ <div class="wrap bar">
+  <a class="brand" href="#top"><img src="media/mark.webp" width="42" height="42" alt="">Planet Craft</a>
+  <nav id="nav" aria-label="Навигация">
+   <a href="#preview">Интерфейс</a>
+   <a href="#features">Возможности</a>
+   <a href="#install">Установка</a>
+   <a href="#faq">FAQ</a>
+  </nav>
+  <div class="tools">
+   <a class="source" href="https://github.com/vansek12/planet-craft" aria-label="GitHub" title="GitHub"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .4a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.4-1.34-1.76-1.34-1.76-1.09-.75.08-.74.08-.74 1.21.09 1.85 1.25 1.85 1.25 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.31c0 .32.22.69.83.58A12 12 0 0 0 12 .4Z"/></svg></a>
+   <details class="lang">
+    <summary aria-label="RU — Язык сайта"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-5.3 5.3-5.3 14.7 0 20 5.3-5.3 5.3-14.7 0-20"/></svg>RU<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
+    <div><a lang="ru" hreflang="ru" href="index.html" aria-current="page">Русский</a><a lang="en" hreflang="en" href="en/index.html">English</a></div>
+   </details>
+   <a class="btn primary small" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Скачать</a>
+   <button id="menu" class="square" aria-label="Меню" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+  </div>
+ </div>
+</header>
+<main id="main">
+ <section class="hero">
+  <picture class="landscape">
+   <source media="(max-width: 720px)" srcset="media/planet-small.webp">
+   <img src="media/planet.webp" alt="" width="1774" height="887" fetchpriority="high">
+  </picture>
+  <div id="sparks" aria-hidden="true"></div>
+  <div class="wrap intro">
+   <a href="https://github.com/vansek12/planet-craft/releases/latest" class="badge" data-notes><span class="version">GitHub Releases</span>Что нового<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+   <h1>Planet Craft <span>Launcher</span></h1>
+   <p>Лаунчер для Minecraft Java Edition. Создавай сборки, устанавливай моды и играй с друзьями.</p>
+   <div class="actions">
+    <a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a>
+    <a class="btn glass" href="#install"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>Как установить</a>
+   </div>
+   <div class="meta">Windows 10 / 11 <b>·</b> x64 <b>·</b> Бесплатно<span data-size></span></div>
+   <button id="motion" class="square glass" aria-label="Анимация фона" aria-pressed="true" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z"/></svg></button>
+  </div>
+ </section>
+ <section class="wrap frame glass" id="preview" aria-label="Скриншоты лаунчера">
+  <div class="toolbar">
+   <div class="choices">
+    <a href="media/main.webp" data-shot="main" aria-current="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10l9-8 9 8v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z"/></svg>Главная</a>
+    <a href="media/mods.webp" data-shot="mods"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Каталог модов</a>
+    <a href="media/settings.webp" data-shot="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>Настройки</a>
+   </div>
+   <a id="zoom" class="square" href="media/main.webp" aria-label="Увеличить скриншот"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg></a>
+  </div>
+  <div class="shots">
+   <img id="shot-main" src="media/main.webp" srcset="media/main-small.webp 720w, media/main.webp 1144w" sizes="(max-width: 720px) 95vw, 1060px" alt="Библиотека сборок, популярные моды и панель друзей" width="1144" height="715">
+   <img id="shot-mods" src="media/mods.webp" srcset="media/mods-small.webp 720w, media/mods.webp 1159w" sizes="(max-width: 720px) 95vw, 1060px" alt="Поиск модов в Modrinth с фильтрами по версии и загрузчику" width="1159" height="724" loading="lazy" hidden>
+   <img id="shot-settings" src="media/settings.webp" srcset="media/settings-small.webp 720w, media/settings.webp 1238w" sizes="(max-width: 720px) 95vw, 1060px" alt="Темы оформления и выбор акцентного цвета" width="1238" height="774" loading="lazy" hidden>
+  </div>
+ </section>
+ <section id="features" class="wrap section">
+  <div class="kicker">Возможности</div>
+  <h2>Всё для твоей игры</h2>
+  <div class="grid">
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/globe.webp" alt="">
+    <h3>Общие сборки</h3>
+    <p>Пригласи друзей по коду и назначь соавторов. Моды, шейдеры и ресурспаки будут синхронизироваться, а миры и настройки останутся у каждого свои.</p>
+   </article>
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/fox.webp" alt="">
+    <h3>Друзья</h3>
+    <p>Добавляй друзей по тегу, смотри, кто играет, и отправляй приглашения в сборку. Свою активность можно скрыть.</p>
+   </article>
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/craft.webp" alt="">
+    <h3>Каталог Modrinth</h3>
+    <p>Подбирай моды и датапаки под версию игры и загрузчик. Лаунчер найдёт недостающие зависимости и покажет, что можно обновить.</p>
+   </article>
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/pickaxe.webp" alt="">
+    <h3>Своя библиотека</h3>
+    <p>Запускай Vanilla, Fabric, Forge, NeoForge и Quilt. Импортируй готовые сборки из .mrpack или создай свою с нуля.</p>
+   </article>
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/gear.webp" alt="">
+    <h3>Персонализация</h3>
+    <p>Выбирай тему от OLED до Liquid Glass, задавай цвет по HEX и меняй масштаб интерфейса. Оформлением можно поделиться.</p>
+   </article>
+   <article class="card glass reveal">
+    <img loading="lazy" width="82" height="82" src="media/enderchest.webp" alt="">
+    <h3>Резервные копии</h3>
+    <p>Сохрани миры в ZIP перед сменой версии игры, загрузчика или массовым обновлением модов. Отдельный мир можно скопировать вручную.</p>
+   </article>
+  </div>
+ </section>
+ <section id="install" class="wrap section">
+  <div class="kicker">Установка</div>
+  <h2>Как начать играть</h2>
+  <div class="split">
+   <ol>
+    <li class="reveal">
+     <h3>Скачай установщик</h3>
+     <p>Выбери EXE или MSI для Windows x64. Оба файла доступны в последнем релизе на GitHub.</p>
+     <div class="actions"><a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a><a href="https://github.com/vansek12/planet-craft/releases/latest" data-download="msi" class="btn glass"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>MSI</a></div>
+    </li>
+    <li class="reveal">
+     <h3>Установи Planet Craft</h3>
+     <p>Открой скачанный файл и следуй подсказкам установщика. Запусти лаунчер из меню «Пуск».</p>
+    </li>
+    <li class="reveal">
+     <h3>Создай первую сборку</h3>
+     <p>Укажи ник или войди через Ely.by. Нажми «Создать сборку», выбери версию Minecraft и загрузчик. При первом запуске дождись загрузки файлов.</p>
+    </li>
+   </ol>
+   <aside class="glass reveal">
+    <h3>Системные требования</h3>
+    <dl>
+     <dt>Система</dt><dd>Рекомендуем Windows 10 или 11, x64</dd>
+     <dt>Интерфейс</dt><dd>WebView2, окно от 920 × 620 пикселей</dd>
+     <dt>Память и диск</dt><dd>Зависят от версии Minecraft и модов. Лаунчер подскажет, сколько памяти выделить игре.</dd>
+     <dt>Интернет</dt><dd>Для первой загрузки игры, каталога, обновлений и общения с друзьями</dd>
+    </dl>
+    <a href="https://github.com/vansek12/planet-craft/releases/latest" class="notes" data-notes>Что нового <span class="version"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+   </aside>
+  </div>
+ </section>
+ <section id="faq" class="wrap section split">
+  <div><div class="kicker">FAQ</div><h2>Частые вопросы</h2></div>
+  <div class="questions">
+   <details>
+    <summary>Нужен ли аккаунт для игры?</summary>
+    <p>Для локальной игры можно выбрать офлайн-профиль с ником. Лаунчер также поддерживает вход через Ely.by. Для друзей и общих сборок нужен отдельный аккаунт Planet Craft. У игровых серверов свои правила входа.</p>
+   </details>
+   <details>
+    <summary>Как подключиться к общей сборке?</summary>
+    <p>Войдите в аккаунты Planet Craft на одном сервере друзей. Автор отправляет приглашение или код MCL2, а остальные принимают приглашение или импортируют код. Лимит файлов одного снимка — 1 ГиБ. После ручного изменения файлов автору нужно нажать «Опубликовать локальные файлы».</p>
+   </details>
+   <details>
+    <summary>Нужно ли устанавливать Java отдельно?</summary>
+    <p>Обычно достаточно запустить сборку. Лаунчер подберёт и скачает среду Java для выбранной версии игры. При необходимости путь к Java можно указать в настройках.</p>
+   </details>
+   <details>
+    <summary>Как перенести сборку из другого лаунчера?</summary>
+    <p>Экспортируй сборку в формате .mrpack и импортируй файл при создании сборки в Planet Craft. Перед переносом отдельно сохрани копии своих миров.</p>
+   </details>
+   <details>
+    <summary>Что ещё можно настроить?</summary>
+    <p>Управляй загрузками, смотри игровые логи и освобождай место в разделе «Ресурсы». Между локальными сборками можно делить миры, скриншоты, настройки и список серверов. В каталоге серверов видны пинг и число игроков.</p>
+   </details>
+   <details>
+    <summary>Есть ли версии для macOS, Linux или телефона?</summary>
+    <p>Сейчас в GitHub Releases публикуются установщики только для Windows x64. Сайт можно открыть на телефоне. Для установки лаунчера понадобится компьютер.</p>
+   </details>
+   <details>
+    <summary>Как обновить лаунчер?</summary>
+    <p>Когда появится обновление, нажми «Перезапустить и обновить» в лаунчере. Также можно скачать новый установщик с этой страницы.</p>
+   </details>
+  </div>
+ </section>
+ <div class="banner wrap reveal">
+  <h2>Planet Craft Launcher</h2>
+  <a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a>
+ </div>
+</main>
+<footer class="wrap">
+ <div><a class="brand" href="#top"><img src="media/mark.webp" width="42" height="42" alt="">Planet Craft</a>
+  <a href="https://github.com/vansek12/planet-craft"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .4a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.4-1.34-1.76-1.34-1.76-1.09-.75.08-.74.08-.74 1.21.09 1.85 1.25 1.85 1.25 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.31c0 .32.22.69.83.58A12 12 0 0 0 12 .4Z"/></svg>GitHub</a>
+  <a href="https://github.com/vansek12/planet-craft/releases">Все релизы<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  <a class="square glass" href="#top" aria-label="Наверх"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
+ </div>
+ <p>Planet Craft — независимый лаунчер для Minecraft. Проект не связан с Mojang или Microsoft и не одобрен ими.</p>
+</footer>
+<dialog id="release" class="glass" aria-labelledby="release-title">
+ <div class="dialogbar"><h2 id="release-title">Что нового <span class="version"></span></h2><button class="square close" aria-label="Закрыть"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
+ <div class="scroll" tabindex="0">
+  <p id="status" role="status">Загружаем данные GitHub…</p>
+  <div id="changes"></div>
+ </div>
+ <a class="notes" href="https://github.com/vansek12/planet-craft/releases/latest">Релиз на GitHub<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+</dialog>
+<dialog id="viewer" aria-label="Просмотр скриншотов">
+ <div class="dialogbar">
+  <button class="square prev" aria-label="Предыдущий"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+  <span aria-live="polite"></span>
+  <button class="square next" aria-label="Следующий"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+  <button class="square close" aria-label="Закрыть"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+ </div>
+ <div class="zoomed" tabindex="0"><img alt=""></div>
+</dialog>
+</body>
+</html>
