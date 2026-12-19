@@ -153,10 +153,10 @@ test('auth survives immediate restart, rejects a rotated token and detects an em
     await stop();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
-  async function start(file = 'data.json') {
+  async function start(file = 'data.json', storage = {}) {
     child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
       windowsHide: true,
-      env: { PORT: '0', HOST: '127.0.0.1', DATA_FILE: path.join(dir, file),
+      env: { ...storage, PORT: '0', HOST: '127.0.0.1', DATA_FILE: path.join(dir, file),
         LIVE_PACKS_DIR: path.join(dir, 'packs'), SystemRoot: process.env.SystemRoot || '' },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
@@ -191,4 +191,35 @@ test('auth survives immediate restart, rejects a rotated token and detects an em
   url = await start();
   assert.equal((await auth('auth_token', first.token)).t, 'auth_expired');
   assert.equal((await auth('auth_token', second.token)).t, 'state');
+  await stop();
+
+  // Two independent Render filesystems with only Redis in common.
+  let saved = JSON.stringify({ schema: 2, users: {} });
+  const remote = require('node:http').createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET') return res.end(JSON.stringify({ result: saved }));
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const [cmd, script, count, key, revision, payload] = JSON.parse(body);
+    assert.deepEqual([cmd, count, key], ['EVAL', '1', 'planet_craft_db']);
+    assert.match(script, /redis\.sha1hex/);
+    const matches = require('node:crypto').createHash('sha1').update(saved).digest('hex') === revision;
+    if (matches) saved = payload;
+    res.end(JSON.stringify({ result: matches ? 1 : 0 }));
+  });
+  remote.listen(0, '127.0.0.1');
+  await once(remote, 'listening');
+  t.after(() => remote.close());
+  const config = { RENDER: 'true', UPSTASH_REDIS_REST_TOKEN: 'local-fixture',
+    UPSTASH_REDIS_REST_URL: 'http://127.0.0.1:' + remote.address().port };
+  url = await start('first.json', config);
+  const created = await auth('register');
+  assert.equal(created.t, 'auth_ok');
+  assert.ok(JSON.parse(saved).users.tester);
+  await stop();
+  url = await start('fresh.json', config);
+  assert.equal((await auth('auth_token', created.token)).t, 'state');
+  saved = JSON.stringify({ ...JSON.parse(saved), newer: true });
+  assert.equal((await auth('login')).t, 'error');
+  assert.equal(JSON.parse(saved).newer, true);
 });

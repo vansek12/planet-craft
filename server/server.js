@@ -37,17 +37,29 @@ async function requestRemote(url, options) {
   return response;
 }
 
+// Compare the previous bytes atomically so an older instance cannot overwrite a
+// newer login during a rolling deploy. The digest is a version marker only.
+const revision = payload => crypto.createHash('sha1').update(payload).digest('hex');
+let remoteRevision;
+const saveSnapshot = [
+  "local old = redis.call('GET', KEYS[1])",
+  "if not old then return -1 end",
+  "if redis.sha1hex(old) ~= ARGV[1] then return 0 end",
+  "redis.call('SET', KEYS[1], ARGV[2])",
+  "return 1",
+].join('\n');
+
 async function loadRemoteDb() {
+  if (Boolean(UPSTASH_URL) !== Boolean(UPSTASH_TOKEN)) throw new Error('Incomplete storage configuration');
+  if (process.env.RENDER === 'true' && !remoteConfigured) throw new Error('Persistent database required');
   if (UPSTASH_URL && UPSTASH_TOKEN) {
     const r = await requestRemote(`${UPSTASH_URL}/get/planet_craft_db`, {
       headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
     });
     const j = await r.json();
-    if (j?.error || (j?.result !== null && typeof j?.result !== 'string')) throw new Error('Invalid remote snapshot');
-    if (typeof j.result === 'string') {
-      const parsed = JSON.parse(j.result);
-      loadSnapshot(parsed);
-    }
+    if (j?.error || typeof j?.result !== 'string') throw new Error('Missing remote snapshot');
+    loadSnapshot(JSON.parse(j.result));
+    remoteRevision = revision(j.result);
   } else if (GIST_ID && GITHUB_TOKEN) {
     const r = await requestRemote(`https://api.github.com/gists/${GIST_ID}`, {
       headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, 'User-Agent': 'planet-craft-server' },
@@ -67,13 +79,17 @@ async function loadRemoteDb() {
 async function saveRemoteDb(payload) {
   try {
     if (UPSTASH_URL && UPSTASH_TOKEN) {
-      const response = await requestRemote(`${UPSTASH_URL}/set/planet_craft_db`, {
+      const response = await requestRemote(UPSTASH_URL, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify(['EVAL', saveSnapshot, '1', 'planet_craft_db', remoteRevision, payload]),
       });
       const result = await response.json();
-      if (result?.error || result?.result !== 'OK') throw new Error('Write rejected');
+      if (result?.result !== 1) {
+        console.error('Snapshot write refused: check storage and concurrent deployments');
+        return false;
+      }
+      remoteRevision = revision(payload);
     } else if (GIST_ID && GITHUB_TOKEN) {
       await requestRemote(`https://api.github.com/gists/${GIST_ID}`, {
         method: 'PATCH',
@@ -221,6 +237,10 @@ const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
     });
     return;
   }
+  if (req.method === 'GET' && req.url === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ ready: true, persistent: Boolean(remoteRevision) }));
+  }
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Planet Craft Friends Server OK');
 });
@@ -334,7 +354,7 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
-      if (!u && !Object.keys(db.users).length) {
+      if (!u && !remoteRevision && !Object.keys(db.users).length) {
         ws.send(JSON.stringify({ t: 'auth_unavailable' }));
         return;
       }
