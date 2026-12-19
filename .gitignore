@@ -16,3 +16,42 @@
 Thumbs.db
 
 /server/live-packs/
+
+# Local workspace, generated Tauri schemas and build products
+/gen/schemas/
+/ASTRA-CHECKPOINT.md
+**/node_modules/
+*.rar
+*.7z
+*.tar
+*.tar.gz
+*.tar.xz
+*.tgz
+*.exe
+*.msi
+*.sig
+*.tmp
+*.bak
+*.dmp
+.vscode/
+.idea/
+
+# Runtime data and credentials
+/server/data.json*
+/server/*.db*
+*.sqlite*
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+*.key
+*.key.*
+*.jks
+*.keystore
+*.secret
+*.credentials
+credentials.json
+secrets.json
+.npmrc
