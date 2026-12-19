@@ -4,7 +4,7 @@ import {
   Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
-  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
+  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Pipette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
 import { visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime } from './preferences.js';
 import GlassLens from './GlassLens.vue';
@@ -105,69 +105,74 @@ function resolvedThemeName(themeName) {
   return t;
 }
 const tintedLogoUrl = ref('');
-let _baseLogoImg = null;
-function renderTintedLogo(r, g, b) {
-  if (!_baseLogoImg) return;
-  const drawSize = (size, sendTauri) => {
-    const cv = document.createElement('canvas');
-    cv.width = size;
-    cv.height = size;
-    const ctx = cv.getContext('2d');
-    ctx.drawImage(_baseLogoImg, 0, 0, size, size);
-    const id = ctx.getImageData(0, 0, size, size);
-    const d = id.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const pr = d[i], pg = d[i + 1], pb = d[i + 2], pa = d[i + 3];
-      if (pa === 0) continue;
-      if (pg > pr + 18 && pg > pb + 18) {
-        const k = Math.min(1, pg / 217);
-        const base = Math.max(pr, pb);
-        d[i] = Math.min(255, Math.round(base + (r - base) * k));
-        d[i + 1] = Math.min(255, Math.round(base + (g - base) * k));
-        d[i + 2] = Math.min(255, Math.round(base + (b - base) * k));
-        if (pg < 45) d[i + 3] = Math.round(pa * Math.max(0, (pg - 16) / 29));
-      } else {
-        const mx = Math.max(pr, pg, pb);
-        if (mx < 45) d[i + 3] = 0;
-      }
-    }
-    ctx.putImageData(id, 0, 0);
-    if (sendTauri && tauri) {
-      invoke('set_window_icon', { rgba: Array.from(d), width: size, height: size }).catch(() => {});
-    }
-    return cv;
-  };
-  const cv128 = drawSize(128, false);
-  tintedLogoUrl.value = cv128.toDataURL('image/png');
-  drawSize(64, true);
-}
-function updateAppIconColor(r, g, b) {
-  if (_baseLogoImg && _baseLogoImg.complete && _baseLogoImg.naturalWidth) {
-    renderTintedLogo(r, g, b);
-    return;
+const logoSource = new Image();
+logoSource.src = '/logo.png';
+let logoPixels, iconTimer, lastIcon, previewTimer, pendingColor;
+const iconCanvas = document.createElement('canvas');
+iconCanvas.width = iconCanvas.height = 64;
+const iconContext = iconCanvas.getContext('2d');
+async function renderTintedLogo(color, rgb) {
+  if (lastIcon === color || !iconContext) return;
+  if (!logoPixels) {
+    try { await logoSource.decode(); } catch { return; }
+    if (events.signal.aborted || pendingColor !== color) return;
+    iconContext.drawImage(logoSource, 0, 0, 64, 64);
+    logoPixels = iconContext.getImageData(0, 0, 64, 64).data;
   }
-  const img = new Image();
-  img.onload = () => {
-    _baseLogoImg = img;
-    const palette = accentPalette(settings.value.accentColor, resolvedThemeName(settings.value.theme) === 'light');
-    renderTintedLogo(...palette.rgb);
-  };
-  img.src = '/logo.png';
+  const [r, g, b] = rgb;
+  const d = logoPixels.slice();
+  for (let i = 0; i < d.length; i += 4) {
+    const pr = d[i], pg = d[i + 1], pb = d[i + 2], pa = d[i + 3];
+    if (pa === 0) continue;
+    if (pg > pr + 18 && pg > pb + 18) {
+      const k = Math.min(1, pg / 217);
+      const base = Math.max(pr, pb);
+      d[i] = Math.min(255, Math.round(base + (r - base) * k));
+      d[i + 1] = Math.min(255, Math.round(base + (g - base) * k));
+      d[i + 2] = Math.min(255, Math.round(base + (b - base) * k));
+      if (pg < 45) d[i + 3] = Math.round(pa * Math.max(0, (pg - 16) / 29));
+    } else {
+      const mx = Math.max(pr, pg, pb);
+      if (mx < 45) d[i + 3] = 0;
+    }
+  }
+  iconContext.putImageData(new ImageData(d, 64, 64), 0, 0);
+  tintedLogoUrl.value = iconCanvas.toDataURL();
+  lastIcon = color;
+  if (tauri) invoke('set_window_icon', new Uint8Array(d.buffer)).catch(() => { lastIcon = null; });
 }
-function applyAccent(hex) {
+function previewAccent(event) {
+  const hex = event.target.value;
+  event.target.parentElement.style.backgroundColor = hex;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => applyAccent(hex, true), 65);
+}
+function commitAccent(event) {
+  clearTimeout(previewTimer);
+  if (settings.value.accentColor === event.target.value) applyAccent(event.target.value);
+  else settings.value.accentColor = event.target.value;
+}
+function applyAccent(hex, preview = false) {
   const { color: c, rgb: [r, g, b], foreground } = accentPalette(hex, resolvedThemeName(settings.value.theme) === 'light');
   const root = document.documentElement.style;
   root.setProperty('--color-brand', c);
   root.setProperty('--color-accent-contrast', foreground);
   root.setProperty('--color-brand-highlight', `rgba(${r}, ${g}, ${b}, 0.2)`);
   root.setProperty('--color-brand-shadow', `rgba(${r}, ${g}, ${b}, 0.6)`);
-  updateAppIconColor(r, g, b);
+  if (preview) return;
+  clearTimeout(previewTimer);
+  clearTimeout(iconTimer);
+  pendingColor = c;
+  iconTimer = setTimeout(() => {
+    save('mcl.splash', { theme: settings.value.theme, accent: c });
+    renderTintedLogo(c, [r, g, b]);
+  }, 280);
 }
 function applyTheme(themeName) {
   document.documentElement.dataset.theme = resolvedThemeName(themeName);
   applyAccent(settings.value.accentColor);
 }
-watch(() => settings.value.accentColor, applyAccent, { immediate: true });
+watch(() => settings.value.accentColor, hex => applyAccent(hex));
 watch(() => settings.value.theme, applyTheme, { immediate: true });
 const glassMatte = computed(() => Math.max(0, Math.min(100, Number(settings.value.glassMatte ?? 12) || 0)));
 const glassOpacity = computed(() => Math.max(glassMatte.value / 100, settings.value.glassReduceTransparency ? 0.78 : 0));
@@ -215,7 +220,12 @@ async function revealSetting(item) {
 watch(settingsTab, async () => {
   settingsQuery.value = '';
   await nextTick();
-  document.querySelector('.settings-pane')?.scrollTo(0, 0);
+  const pane = document.querySelector('.settings-pane');
+  pane?.scrollTo(0, 0);
+  if (!pane || document.documentElement.dataset.motion !== 'full') return;
+  pane.getAnimations().forEach(a => { if (a.id === 'settings-in') a.cancel(); });
+  pane.animate([{ opacity: .48, transform: 'translateY(7px)' }, { opacity: 1, transform: 'none' }],
+    { id: 'settings-in', duration: 210, easing: 'cubic-bezier(.2,.8,.25,1)' });
 });
 const storageError = ref('');
 const pendingDirectory = ref('');
@@ -724,13 +734,23 @@ async function disableCulpritMod(item) {
     notify(t('culpritDisabled', { name: item.title || item.file_name }), 'success');
   } catch (e) { notify(e, 'error'); }
 }
+const logBuffer = new Map();
+let logTimer;
+function flushLogs() {
+  clearTimeout(logTimer);
+  logTimer = null;
+  for (const [id, chunk] of logBuffer) {
+    const next = (logsByInstance.value[id] || '') + chunk;
+    logsByInstance.value[id] = next.length > 250000 ? next.slice(-180000) : next;
+  }
+  logBuffer.clear();
+}
 function appendInstanceLog(id, line) {
   if (!id) return;
-  line = safeLog(line);
-  const prev = logsByInstance.value[id] || '';
-  let next = prev + line + '\n';
-  if (next.length > 250000) next = next.slice(-180000);
-  logsByInstance.value = { ...logsByInstance.value, [id]: next };
+  const chunk = (logBuffer.get(id) || '') + safeLog(line) + '\n';
+  logBuffer.set(id, chunk);
+  if (chunk.length >= 65536) flushLogs();
+  else if (!logTimer) logTimer = setTimeout(flushLogs, 80);
 }
 const followLogs = ref(true);
 function safeLog(value) {
@@ -740,11 +760,13 @@ function safeLog(value) {
 function clearCurrentLog() {
   const inst = routeInstance.value;
   if (!inst) return;
+  logBuffer.delete(inst.id);
   const copy = { ...logsByInstance.value };
   delete copy[inst.id];
   logsByInstance.value = copy;
 }
 async function copyCurrentLog() {
+  flushLogs();
   if (!currentLogText.value) return;
   try {
     await navigator.clipboard.writeText(currentLogText.value);
@@ -752,6 +774,7 @@ async function copyCurrentLog() {
   } catch (e) { notify(e, 'error'); }
 }
 function saveCurrentLog() {
+  flushLogs();
   const inst = routeInstance.value;
   if (!inst || !currentLogText.value) return;
   const blob = new Blob([currentLogText.value], { type: 'text/plain;charset=utf-8' });
@@ -1724,6 +1747,12 @@ function friendsConnect() {
       notify(t('pcAuthSuccess', { login: settings.value.pcLogin }), 'success');
       return;
     }
+    if (m.t === 'auth_unavailable') {
+      friendsStatus.value = 'error';
+      if (!reconnectAttempt) notify('Сервер не нашёл данные аккаунтов. Повторим подключение позже.', 'error');
+      ws.close();
+      return;
+    }
     if (m.t === 'auth_expired') {
       clearTimeout(authDeadline);
       pcAuthForm.value.loading = false;
@@ -2064,6 +2093,7 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
       }
     }
     selectedId.value = id;
+    logBuffer.delete(id);
     logsByInstance.value = { ...logsByInstance.value, [id]: '' };
     crashDismissed.value = { ...crashDismissed.value, [id]: false };
     launch.phase = 'preparing';
@@ -3937,7 +3967,7 @@ async function checkAppUpdate(manual = false) {
   if (!tauri || checkingAppUpdate.value) return;
   checkingAppUpdate.value = true;
   try {
-    const info = await invoke('check_app_update');
+    const info = await invoke('check_app_update', { english: lang.value === 'en' });
     appUpdate.value = info || null;
     if (manual && !info) notify(t('appUpdateLatest'), 'info');
   } catch (e) {
@@ -4198,21 +4228,22 @@ watch([effectsPaused, glassEnabled], () => {
   document.documentElement.dataset.paused = String(effectsPaused.value);
   document.documentElement.dataset.glass = glassEnabled.value ? 'full' : 'low';
 }, { immediate: true });
-const shellLaunching = ref(true);
+const shellLaunching = ref(false);
 const shellExpanding = ref(false);
-onMounted(() => {
-  requestAnimationFrame(() => {
-    setTimeout(() => { shellLaunching.value = false; }, 220);
-  });
-});
+let expandTimer;
+function animateRestore() {
+  if (document.documentElement.dataset.motion !== 'full' || shellLaunching.value) return;
+  shellExpanding.value = true;
+  clearTimeout(expandTimer);
+  expandTimer = setTimeout(() => { shellExpanding.value = false; }, 340);
+}
 function onTitlebarDblClick(e) {
   if (e.target?.closest?.('button, input, a, .tasks-popover')) return;
   toggleMax();
 }
 async function toggleMax() {
-  shellExpanding.value = document.documentElement.dataset.motion === 'full';
-  setTimeout(() => { shellExpanding.value = false; }, 200);
   await appWin?.toggleMaximize();
+  animateRestore();
 }
 
 /* ------------------------------------------------------------------ */
@@ -4230,6 +4261,11 @@ async function closeWindow() {
   try { await appWin?.close(); } catch (e) { closing = false; notify(e, 'error'); }
 }
 onBeforeUnmount(() => {
+  clearTimeout(iconTimer);
+  clearTimeout(expandTimer);
+  clearTimeout(previewTimer);
+  clearTimeout(logTimer);
+  logBuffer.clear();
   events.abort();
   subscriptions.forEach(off => off());
   clearTimeout(saveDiskTimer);
@@ -4250,13 +4286,23 @@ onMounted(async () => {
   });
   on(window, 'blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
   const triggerRepaint = () => {
+    const restored = hidden.value && !document.hidden;
     hidden.value = document.hidden;
     if (document.hidden) return;
+    if (restored) animateRestore();
     requestAnimationFrame(() => {
       document.documentElement.style.opacity = '0.999';
       requestAnimationFrame(() => { document.documentElement.style.opacity = ''; });
     });
   };
+  // Windows emits a zero-sized WM_SIZE even when WebView2 stays visible.
+  let minimized = false;
+  listen('tauri://resize', ({ payload }) => {
+    if (!payload) return;
+    const collapsed = payload.width === 0 && payload.height === 0;
+    if (minimized && !collapsed && !document.hidden) animateRestore();
+    minimized = collapsed;
+  });
   on(document, 'visibilitychange', triggerRepaint);
   on(window, 'focus', triggerRepaint);
   on(window, 'resize', () => { fitWindow(); if (route.value.name === 'browse') updateBrowsePill(false); });
@@ -4312,6 +4358,9 @@ onMounted(async () => {
   tauri?.app?.getVersion?.().then((v) => { if (v) { appVersion.value = v; if (diskReady) checkPostUpdateChangelog(v); } }).catch(() => {});
   loadMcVersions('vanilla');
   loadPopular();
+  listen('launcher-update', ({ payload }) => {
+    if (payload?.version) appUpdate.value = payload;
+  });
   listen('mc-log', (e) => {
     const p = e.payload;
     if (p?.id && launches[p.id]?.operation === p.operation) appendInstanceLog(p.id, p.line || '');
@@ -4383,8 +4432,13 @@ onMounted(async () => {
   await nextTick();
   const sp = document.getElementById('splash');
   if (sp) {
-    sp.classList.add('hide');
-    setTimeout(() => sp.remove(), 220);
+    const full = document.documentElement.dataset.motion === 'full';
+    const reveal = () => {
+      shellLaunching.value = full;
+      sp.classList.add('hide');
+      setTimeout(() => { sp.remove(); shellLaunching.value = false; }, full ? 460 : 0);
+    };
+    setTimeout(reveal, full ? Math.max(0, 590 - performance.now()) : 0);
   }
 });
 watch(currentLogText, async () => {
@@ -4404,7 +4458,7 @@ watch(currentLogText, async () => {
       <div class="custom-bg-scrim" :style="customBgScrimStyle"></div>
     </div>
     <GlassLens v-if="glassEnabled" shared />
-    <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-wallpaper"
+    <SeasonalScene v-if="settings.theme === 'seasonal' && !settings.customBg" class="seasonal-wallpaper"
                    :animated="!showSettingsModal && !effectsPaused" />
 
     <!-- ============ Title bar ============ -->
@@ -5773,7 +5827,12 @@ watch(currentLogText, async () => {
                             :style="{ background: col }" @click="settings.accentColor = col">
                       <Check v-if="(settings.accentColor || '#1bd96a') === col" :size="14" />
                     </button>
-                    <input type="color" :aria-label="t('accentColorLabel')" v-model="settings.accentColor" />
+                    <label class="accent-dot accent-custom" :class="{ active: !ACCENT_PRESETS.includes(settings.accentColor) }"
+                           :style="{ backgroundColor: settings.accentColor }">
+                      <Pipette :size="16" aria-hidden="true" />
+                      <input type="color" :aria-label="t('accentColorLabel')" :value="settings.accentColor"
+                             @input="previewAccent" @change="commitAccent" />
+                    </label>
                     <input class="input" style="width:7rem" aria-label="HEX" maxlength="7" :value="settings.accentColor" @change="setAccent" @keydown.enter.prevent="setAccent" />
                     <button class="btn quiet icon sm" :title="t('accentReset')" @click="settings.accentColor = defaults.accentColor"><RotateCcw :size="15" /></button>
                   </div>
@@ -7943,7 +8002,10 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
 .appearance-tools > summary { cursor: pointer; }
 .appearance-tools > :not(summary) { margin-top: .75rem; }
 .accent-dots { flex-wrap: wrap; }
-.accent-dots input[type=color] { width: 2rem; height: 2rem; border: 0; border-radius: .4rem; overflow: hidden; background: var(--surface-4); cursor: pointer; }
+.accent-custom { position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px #80808050; }
+.accent-custom svg { color: white; filter: drop-shadow(0 1px 2px #000b); }
+.accent-custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.accent-custom:focus-within { outline: 2px solid var(--color-contrast); outline-offset: 3px; }
 .settings-sec-title { font-size: 1.08rem; font-weight: 800; color: var(--color-contrast); }
 .settings-sep { height: 1px; background: var(--surface-3-5); margin: 1.35rem 0; }
 .settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 1.25rem; }

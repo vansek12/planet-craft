@@ -85,28 +85,40 @@ async function saveRemoteDb(payload) {
         body: JSON.stringify({ files: { 'data.json': { content: payload } } }),
       });
     }
-  } catch (e) { console.error('Remote DB save error:', e.name); }
+    return true;
+  } catch (e) { console.error('Remote DB save error:', e.name); return false; }
 }
 
 let saveTimer = null;
-let localWrites = Promise.resolve();
-let remoteWrites = Promise.resolve();
+const remoteConfigured = !!((UPSTASH_URL && UPSTASH_TOKEN) || (GIST_ID && GITHUB_TOKEN));
+let writes = Promise.resolve();
+const pendingLogins = new Set();
 async function saveLocal(payload) {
   const tmp = FILE + '.' + crypto.randomUUID() + '.tmp';
   try {
     await fs.promises.writeFile(tmp, payload, { flag: 'wx', mode: 0o600 });
     await fs.promises.rename(tmp, FILE);
+    return true;
   } catch (error) {
     await fs.promises.unlink(tmp).catch(() => {});
     console.error('Local DB save error:', error.code);
+    return false;
   }
 }
-function flush() {
+// Serialize snapshots so a delayed background write cannot undo a new login.
+function flush(login, candidate) {
   clearTimeout(saveTimer);
   saveTimer = null;
-  const payload = JSON.stringify(db);
-  localWrites = localWrites.then(() => saveLocal(payload));
-  remoteWrites = remoteWrites.then(() => saveRemoteDb(payload));
+  writes = writes.then(async () => {
+    const snapshot = login ? { ...db, users: { ...db.users, [login]: candidate } } : db;
+    const payload = JSON.stringify(snapshot);
+    if (remoteConfigured && !await saveRemoteDb(payload)) return false;
+    const local = await saveLocal(payload);
+    if (!remoteConfigured && !local) return false;
+    if (login) db.users[login] = candidate;
+    return true;
+  }).catch(() => false);
+  return writes;
 }
 const save = () => {
   // Coalesce bursts without starving disk writes during continuous activity.
@@ -222,7 +234,23 @@ wss.on('connection', (ws) => {
   ws.on('pong', () => { ws.isAlive = true; });
   const err = (msg) => ws.send(JSON.stringify({ t: 'error', msg }));
 
-  ws.on('message', (raw) => {
+  let authenticating = false;
+  async function commitLogin(k, user) {
+    authenticating = true;
+    pendingLogins.add(k);
+    try {
+      const ok = await flush(k, user);
+      if (ws.readyState !== 1) return false;
+      if (!ok) err('Не удалось сохранить сессию. Попробуйте позже.');
+      return ok;
+    } finally {
+      pendingLogins.delete(k);
+      authenticating = false;
+    }
+  }
+
+  ws.on('message', async (raw) => {
+    if (authenticating) return;
     const now = Date.now();
     stamps = stamps.filter((x) => now - x < 10000);
     if (stamps.push(now) > 40) return err('Слишком много запросов');
@@ -241,6 +269,11 @@ wss.on('connection', (ws) => {
       broadcastStats();
     };
 
+    if (['login', 'register', 'auth_token'].includes(m.t) && typeof m.login === 'string'
+        && pendingLogins.has(key(m.login.trim().replace(/^@+/, '')))) {
+      if (m.t === 'auth_token') return ws.close(1013, 'Retry later');
+      return err('Вход уже выполняется. Повторите попытку позже.');
+    }
     if (m.t === 'register') {
       const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
       const pw = typeof m.password === 'string' ? m.password : '';
@@ -255,7 +288,7 @@ wss.on('connection', (ws) => {
       const avatar = typeof m.avatar === 'string' ? cleanAvatar(m.avatar) : '';
       const accountType = m.accountType === 'elyby' ? 'elyby' : 'offline';
       const bio = typeof m.bio === 'string' ? m.bio.slice(0, 160) : '';
-      db.users[k] = {
+      const user = {
         name: login,
         login,
         nick,
@@ -266,7 +299,7 @@ wss.on('connection', (ws) => {
         bio,
         lastSeen: now,
       };
-      save();
+      if (!await commitLogin(k, user)) return;
       ws.send(JSON.stringify({ t: 'auth_ok', login, token }));
       finishAuth(k, login, m);
       return;
@@ -276,8 +309,8 @@ wss.on('connection', (ws) => {
       const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
       const pw = typeof m.password === 'string' ? m.password : '';
       const k = key(login);
-      const u = db.users[k];
-      if (!u || !u.pwHash || !verifyPass(pw, u.pwHash)) {
+      const u = { ...db.users[k] };
+      if (!u.pwHash || !verifyPass(pw, u.pwHash)) {
         return err('Неверный логин или пароль');
       }
       const token = crypto.randomBytes(24).toString('hex');
@@ -286,7 +319,7 @@ wss.on('connection', (ws) => {
       if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : u.avatar);
       if (m.accountType === 'elyby' || m.accountType === 'offline') u.accountType = m.accountType;
       u.lastSeen = now;
-      save();
+      if (!await commitLogin(k, u)) return;
       ws.send(JSON.stringify({ t: 'auth_ok', login: u.login || u.name, token }));
       finishAuth(k, u.login || u.name, m);
       return;
@@ -299,6 +332,10 @@ wss.on('connection', (ws) => {
       let u = db.users[k];
       if (!LOGIN_RE.test(login) || token.length < 16) {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
+        return;
+      }
+      if (!u && !Object.keys(db.users).length) {
+        ws.send(JSON.stringify({ t: 'auth_unavailable' }));
         return;
       }
       if (!u?.h || u.h !== sha(token)) {

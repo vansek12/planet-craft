@@ -139,3 +139,56 @@ test('unreadable remote snapshot stops startup before a stale local write', { ti
   assert.deepEqual(calls, ['GET']);
   assert.equal(await fs.readFile(file, 'utf8'), snapshot);
 });
+
+test('auth survives immediate restart, rejects a rotated token and detects an empty store', { timeout: 15000 }, async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'planet-auth-'));
+  let child;
+  async function stop() {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  }
+  t.after(async () => {
+    await stop();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  async function start(file = 'data.json') {
+    child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+      windowsHide: true,
+      env: { PORT: '0', HOST: '127.0.0.1', DATA_FILE: path.join(dir, file),
+        LIVE_PACKS_DIR: path.join(dir, 'packs'), SystemRoot: process.env.SystemRoot || '' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const [out] = await once(child.stdout, 'data');
+    return 'ws://127.0.0.1:' + out.toString().trim().split(' ').pop();
+  }
+  let url = await start('missing/data.json');
+  async function auth(t, token) {
+    const ws = new WebSocket(url);
+    try {
+      await once(ws, 'open');
+      const reply = new Promise(resolve => ws.on('message', raw => {
+        const m = JSON.parse(raw);
+        if (m.t !== 'stats') resolve(m);
+      }));
+      ws.send(JSON.stringify({ t, login: 'tester', password: 'local-fixture', token }));
+      return await reply;
+    } finally { ws.terminate(); }
+  }
+  assert.equal((await auth('register')).t, 'error');
+  await stop();
+  url = await start();
+  assert.equal((await auth('auth_token', 'x'.repeat(48))).t, 'auth_unavailable');
+  const first = await auth('register');
+  assert.equal(first.t, 'auth_ok');
+  await stop();
+  url = await start();
+  assert.equal((await auth('auth_token', first.token)).t, 'state');
+  const second = await auth('login');
+  assert.equal(second.t, 'auth_ok');
+  await stop();
+  url = await start();
+  assert.equal((await auth('auth_token', first.token)).t, 'auth_expired');
+  assert.equal((await auth('auth_token', second.token)).t, 'state');
+});

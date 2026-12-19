@@ -1043,21 +1043,28 @@ pub async fn stream_file(
     client: &reqwest::Client, url: &str, path: &Path, expected: Option<&str>,
     limit: u64, mut on_bytes: impl FnMut(u64, u64),
 ) -> Result<u64> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
     if crate::is_reparse_or_symlink(path) { bail!("Linked destination"); }
     if path.try_exists()? {
-        let mut file = tokio::fs::File::open(path).await?;
-        let size = file.metadata().await?.len();
-        let mut hash = Sha1::new();
-        if expected.is_some() {
-            let mut buffer = vec![0; 65536];
-            loop {
-                let n = file.read(&mut buffer).await?;
-                if n == 0 { break; }
-                hash.update(&buffer[..n]);
+        // A single blocking job per cached file avoids a Tokio handoff per chunk.
+        let cached = path.to_owned();
+        let verify = expected.is_some();
+        let (size, digest) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            use std::io::Read;
+            let mut file = std::fs::File::open(cached)?;
+            let size = file.metadata()?.len();
+            let mut hash = Sha1::new();
+            if verify && size <= limit {
+                let mut buffer = vec![0; 128 * 1024];
+                loop {
+                    let n = file.read(&mut buffer)?;
+                    if n == 0 { break; }
+                    hash.update(&buffer[..n]);
+                }
             }
-        }
-        if size <= limit && expected.is_none_or(|sha| hex::encode(hash.finalize()).eq_ignore_ascii_case(sha)) {
+            Ok((size, hash))
+        }).await??;
+        if size <= limit && expected.is_none_or(|sha| hex::encode(digest.finalize()).eq_ignore_ascii_case(sha)) {
             on_bytes(size, size);
             return Ok(size);
         }

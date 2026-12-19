@@ -1,6 +1,6 @@
 [package]
 name = "mc-launcher"
-version = "0.5.0"
+version = "0.5.01"
 edition = "2021"
 
 [dependencies]
@@ -17,6 +17,11 @@ tempfile = "3"
 tokio = { version = "1.40", features = ["full"] }
 uuid = { version = "1.10", features = ["v3"] }
 zip = "2.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

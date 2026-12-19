@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod desktop;
 mod storage;
 mod activity;
 mod catalog;
@@ -1398,16 +1400,23 @@ async fn set_app_dir(state: State<'_, AppState>, path: String) -> Result<String,
     Ok(trimmed)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct AppUpdateInfo {
     version: String,
     body: Option<String>,
 }
 
 #[tauri::command]
-async fn check_app_update(app: tauri::AppHandle) -> Result<Option<AppUpdateInfo>, String> {
+async fn check_app_update(app: tauri::AppHandle, english: Option<bool>) -> Result<Option<AppUpdateInfo>, String> {
+    let info = available_update(&app).await?;
+    #[cfg(windows)]
+    desktop::initial(english.unwrap_or(false), info.as_ref());
+    Ok(info)
+}
+
+async fn available_update(app: &tauri::AppHandle) -> Result<Option<AppUpdateInfo>, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| e.to_string())?;
+    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
     match updater.check().await.map_err(|e| e.to_string())? {
         Some(u) => Ok(Some(AppUpdateInfo {
             version: u.version.clone(),
@@ -1505,49 +1514,63 @@ async fn check_java(path: String) -> Result<String, String> {
         .ok_or_else(|| "Java version unavailable".into())
 }
 
-#[tauri::command]
-fn get_launch_on_boot() -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
-    {
-        let out = std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        return Ok(out.status.success());
+#[cfg(windows)]
+fn startup_setting(change: Option<bool>) -> std::io::Result<bool> {
+    use winreg::{enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE}, RegKey};
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let path = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let name = "PlanetCraft";
+    let key = if change == Some(true) {
+        root.create_subkey_with_flags(path, KEY_QUERY_VALUE | KEY_SET_VALUE)?.0
+    } else {
+        let flags = KEY_QUERY_VALUE | if change.is_some() { KEY_SET_VALUE } else { 0 };
+        match root.open_subkey_with_flags(path, flags) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        }
+    };
+    match change {
+        Some(true) => {
+            let value = format!("\"{}\"", std::env::current_exe()?.display());
+            key.set_value(name, &value)?;
+        }
+        Some(false) => match key.delete_value(name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            result => result?,
+        },
+        None => (),
     }
-    #[cfg(not(target_os = "windows"))]
+    match key.get_raw_value(name) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+async fn startup_worker(change: Option<bool>) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || startup_setting(change))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_launch_on_boot() -> Result<bool, String> {
+    #[cfg(windows)]
+    return startup_worker(None).await;
+    #[cfg(not(windows))]
     Ok(false)
 }
 
 #[tauri::command]
-fn set_launch_on_boot(enabled: bool) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
+async fn set_launch_on_boot(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
     {
-        if enabled {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let val = format!("\"{}\"", exe.display());
-            let out = std::process::Command::new("reg")
-                .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft", "/t", "REG_SZ", "/d", &val, "/f"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).to_string());
-            }
-        } else {
-            let out = std::process::Command::new("reg")
-                .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft", "/f"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).to_string());
-            }
-        }
-        if get_launch_on_boot()? != enabled {
+        if startup_worker(Some(enabled)).await? != enabled {
             return Err("Could not verify Planet Craft startup setting".into());
         }
-        return Ok(());
+        Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
         let _ = enabled;
         Err("Поддерживается только на Windows".into())
@@ -1555,9 +1578,34 @@ fn set_launch_on_boot(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_window_icon(window: tauri::Window, rgba: Vec<u8>, width: u32, height: u32) -> Result<(), String> {
-    let icon = tauri::image::Image::new_owned(rgba, width, height);
-    window.set_icon(icon).map_err(|e| e.to_string())
+fn set_window_icon(window: tauri::Window, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected RGBA icon".into());
+    };
+    if bytes.len() != 64 * 64 * 4 {
+        return Err("Invalid icon size".into());
+    }
+    let icon = tauri::image::Image::new_owned(bytes.clone(), 64, 64);
+    window.set_icon(icon).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let target = window.clone();
+        window.run_on_main_thread(move || {
+            use windows::Win32::{
+                Foundation::{LPARAM, WPARAM},
+                UI::WindowsAndMessaging::{SendMessageW, ICON_BIG, ICON_SMALL, WM_GETICON, WM_SETICON},
+            };
+            let Ok(hwnd) = target.hwnd() else { return };
+            // Both slots borrow the same icon owned by the window backend.
+            unsafe {
+                let icon = SendMessageW(hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None);
+                if icon.0 != 0 {
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0)));
+                }
+            }
+        }).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1565,7 +1613,7 @@ fn main() -> anyhow::Result<()> {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disable-features=CalculateNativeWinOcclusion",
+            "--disable-features=CalculateNativeWinOcclusion,DirectCompositionVideoOverlays",
         );
     }
     let base_dirs = BaseDirs::new().context("Не удалось определить папку AppData")?;
@@ -1583,6 +1631,11 @@ fn main() -> anyhow::Result<()> {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            #[cfg(windows)]
+            desktop::start(app);
+            Ok(())
+        })
         .manage(AppState {
             client,
             base_dir,
