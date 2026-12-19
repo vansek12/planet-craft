@@ -48,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ github.event_name }}
           TAG: ${{ inputs.tag }}
-          CHANNEL: ${{ inputs.channel || 'both' }}
+          CHANNEL: ${{ inputs.channel || vars.PROMO_CHANNEL || 'both' }}
           LANGUAGE: ${{ inputs.language || vars.PROMO_LANGUAGE || 'ru' }}
           PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           TELEGRAM_BOT_TOKEN: ${{ (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && secrets.TELEGRAM_BOT_TOKEN || '' }}
