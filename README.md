@@ -1,31 +1,31 @@
-[README.md](https://github.com/user-attachments/files/36587561/README.md)<div align="center">
+<div align="center">
 
-  <img src="assets/logo.png" alt="Planet Craft Logo" width="100" height="100">
+  <a href="https://vansek12.github.io/planet-craft/">
+    <img src="assets/social-preview.jpg" alt="Planet Craft — Minecraft Launcher" width="100%">
+  </a>
 
-  <h1>Planet Craft Launcher</h1>
-
-  <p><b>Твой Minecraft. Твои правила.</b></p>
-
-  <p>Бесплатный лаунчер для Minecraft Java Edition со встроенным каталогом Modrinth, общими сборками, системой друзей и глубокой персонализацией.</p>
+  <p>Бесплатный лаунчер для Minecraft Java Edition.<br>Modrinth, общие сборки, друзья и персонализация — в одном приложении.</p>
 
   <p>
-    <a href="https://github.com/vansek12/planet-craft/releases/latest"><img alt="Скачать актуальную версию" src="https://img.shields.io/badge/Скачать%20для%20Windows-2ECC71?style=for-the-badge&logo=github&logoColor=white"></a>
-    <a href="https://vansek12.github.io/planet-craft/"><img alt="Официальный сайт" src="https://img.shields.io/badge/Официальный%20сайт-182B20?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
+    <a href="https://github.com/vansek12/planet-craft/releases/latest"><img alt="Скачать для Windows" src="https://img.shields.io/badge/Скачать%20для%20Windows-1FC76A?style=for-the-badge&logo=github&logoColor=white"></a>
+    <a href="https://vansek12.github.io/planet-craft/"><img alt="Официальный сайт" src="https://img.shields.io/badge/Официальный%20сайт-263E32?style=for-the-badge&logo=googlechrome&logoColor=white"></a>
   </p>
 
   <p>
     <a href="https://github.com/vansek12/planet-craft/releases/latest"><img alt="Последний релиз" src="https://img.shields.io/github/v/release/vansek12/planet-craft?style=flat-square&color=2ecc71&label=release"></a>
-    <a href="https://github.com/vansek12/planet-craft/releases"><img alt="Загрузки файлов релизов" src="https://img.shields.io/github/downloads/vansek12/planet-craft/total?style=flat-square&color=2ecc71&label=downloads"></a>
+    <a href="https://github.com/vansek12/planet-craft/releases"><img alt="Загрузки установщиков EXE и MSI, не уникальные пользователи" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvansek12%2Fplanet-craft%2Fmain%2Fassets%2Finstaller-downloads.json&style=flat-square"></a>
     <a href="https://github.com/vansek12/planet-craft/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/vansek12/planet-craft?style=flat-square&color=e0b44a"></a>
-    <img alt="Windows" src="https://img.shields.io/badge/Windows-0078D6?style=flat-square">
   </p>
 
   <p>
-    <img alt="Rust" src="https://img.shields.io/badge/Rust-181818?style=flat-square&logo=rust&logoColor=white">
-    <img alt="Tauri" src="https://img.shields.io/badge/Tauri-24C8DB?style=flat-square&logo=tauri&logoColor=white">
-    <img alt="Vue" src="https://img.shields.io/badge/Vue-35495E?style=flat-square&logo=vuedotjs&logoColor=4FC08D">
-    <img alt="Русский и английский" src="https://img.shields.io/badge/Language-RU%20%2F%20EN-46594c?style=flat-square">
+    <img alt="Windows" src="https://img.shields.io/badge/Windows-303940?style=flat-square">
+    <img alt="Rust" src="https://img.shields.io/badge/Rust-303940?style=flat-square&logo=rust&logoColor=white">
+    <img alt="Tauri" src="https://img.shields.io/badge/Tauri-303940?style=flat-square&logo=tauri&logoColor=24C8DB">
+    <img alt="Vue" src="https://img.shields.io/badge/Vue-303940?style=flat-square&logo=vuedotjs&logoColor=4FC08D">
+    <img alt="Русский и английский" src="https://img.shields.io/badge/Language-RU%20%2F%20EN-303940?style=flat-square">
   </p>
+
+  <sub>Installer downloads — загрузки .exe и .msi из опубликованных релизов, включая повторные загрузки.</sub>
 
   <p>
     <a href="#возможности">Возможности</a> ·
@@ -34,10 +34,6 @@
     <a href="#общие-сборки">Общие сборки</a> ·
     <a href="#сборка-из-исходников">Для разработчиков</a>
   </p>
-
-  <img src="assets/main.png" alt="Главная страница Planet Craft Launcher" width="850">
-
-  <p><i>Играй, собирай модпаки и делись ими с друзьями — в одном приложении.</i></p>
 
 </div>
 
@@ -116,6 +112,9 @@
 ## Скриншоты
 
 <div align="center">
+  <img src="assets/main.png" alt="Главная страница Planet Craft Launcher" width="850">
+  <p><i>Главная страница: сборки, популярные моды и друзья.</i></p>
+  <br>
   <img src="assets/mods.png" alt="Поиск модов и другого контента Modrinth" width="850">
   <p><i>Каталог контента: находите нужные проекты, выбирайте версии и устанавливайте моды в сборку.</i></p>
   <br>

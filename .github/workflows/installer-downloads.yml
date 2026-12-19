@@ -1,0 +1,60 @@
+name: Installer downloads
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: planet-craft-installer-downloads
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Sum published installer downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .id')"
+          counts="$(mktemp)"
+          trap 'rm -f "$counts"' EXIT
+          while IFS= read -r release_id; do
+            [[ -z "$release_id" ]] && continue
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+              --jq '.[] | select(.name | test("\\.(exe|msi)$"; "i")) | .download_count' >> "$counts"
+          done <<< "$release_ids"
+          total="$(jq -s 'add // 0' "$counts")"
+          mkdir -p assets
+          jq -n --arg total "$total" '{schemaVersion: 1, label:"installer downloads", message:$total, color:"2ecc71"}' > assets/installer-downloads.json
+          echo "Installer download count: $total" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit only badge data if changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -- assets/installer-downloads.json
+          if git diff --cached --quiet; then
+            echo "Count unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update installer download badge"
+          git push origin "HEAD:refs/heads/$BRANCH"
+        env:
+          BRANCH: ${{ github.event.repository.default_branch }}
