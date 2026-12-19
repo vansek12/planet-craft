@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = Number(process.env.PORT) || 8787;
+const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8787;
 const FILE = process.env.DATA_FILE ? path.resolve(process.env.DATA_FILE) : path.join(__dirname, 'data.json');
 const GIST_ID = (process.env.GIST_ID || '').trim();
 const GITHUB_TOKEN = (process.env.GITHUB_TOKEN || '').trim();
@@ -16,50 +16,66 @@ const NAME_RE = /^[\w\-]{2,24}(?:#\d{4})?$/;
 const LOGIN_RE = /^[a-zA-Z0-9_.\-]{3,24}$/;
 
 let db = { schema: 2, users: {}, friends: {}, pending: {}, inbox: {}, syncs: {} };
-try {
-  const loaded = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-  if (loaded && loaded.schema === 2) {
-    db = { ...db, ...loaded };
-  } else {
-    fs.writeFileSync(FILE, JSON.stringify(db));
+function loadSnapshot(value) {
+  if (value?.schema !== 2 || !value.users || typeof value.users !== 'object') throw new Error('Unsupported friends database');
+  const next = { ...db, ...value };
+  for (const field of ['users', 'friends', 'pending', 'inbox', 'syncs']) {
+    if (!next[field] || typeof next[field] !== 'object' || Array.isArray(next[field])) throw new Error('Invalid database field ' + field);
+    next[field] = Object.assign(Object.create(null), next[field]);
   }
-} catch { /* первый запуск */ }
+  db = next;
+}
+try {
+  loadSnapshot(JSON.parse(fs.readFileSync(FILE, 'utf8')));
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+  loadSnapshot(db);
+}
+async function requestRemote(url, options) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response;
+}
 
 async function loadRemoteDb() {
-  try {
-    if (UPSTASH_URL && UPSTASH_TOKEN) {
-      const r = await fetch(`${UPSTASH_URL}/get/planet_craft_db`, {
-        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
-      });
-      const j = await r.json();
-      if (j && typeof j.result === 'string') {
-        const parsed = JSON.parse(j.result);
-        if (parsed && parsed.schema === 2) { db = { ...db, ...parsed }; return; }
-      }
-    } else if (GIST_ID && GITHUB_TOKEN) {
-      const r = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
-        headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, 'User-Agent': 'planet-craft-server' },
-      });
-      const j = await r.json();
-      const content = j?.files?.['data.json']?.content;
-      if (typeof content === 'string') {
-        const parsed = JSON.parse(content);
-        if (parsed && parsed.schema === 2) { db = { ...db, ...parsed }; return; }
-      }
+  if (UPSTASH_URL && UPSTASH_TOKEN) {
+    const r = await requestRemote(`${UPSTASH_URL}/get/planet_craft_db`, {
+      headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` },
+    });
+    const j = await r.json();
+    if (j?.error || (j?.result !== null && typeof j?.result !== 'string')) throw new Error('Invalid remote snapshot');
+    if (typeof j.result === 'string') {
+      const parsed = JSON.parse(j.result);
+      loadSnapshot(parsed);
     }
-  } catch (e) { console.error('Remote DB load error:', e?.message || e); }
+  } else if (GIST_ID && GITHUB_TOKEN) {
+    const r = await requestRemote(`https://api.github.com/gists/${GIST_ID}`, {
+      headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, 'User-Agent': 'planet-craft-server' },
+    });
+    const j = await r.json();
+    if (!j?.files) throw new Error('Invalid remote snapshot');
+    const file = j.files['data.json'];
+    if (file && (file.truncated || typeof file.content !== 'string')) throw new Error('Incomplete remote snapshot');
+    const content = file?.content;
+    if (typeof content === 'string') {
+      const parsed = JSON.parse(content);
+      loadSnapshot(parsed);
+    }
+  }
 }
 
 async function saveRemoteDb(payload) {
   try {
     if (UPSTASH_URL && UPSTASH_TOKEN) {
-      await fetch(`${UPSTASH_URL}/set/planet_craft_db`, {
+      const response = await requestRemote(`${UPSTASH_URL}/set/planet_craft_db`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      const result = await response.json();
+      if (result?.error || result?.result !== 'OK') throw new Error('Write rejected');
     } else if (GIST_ID && GITHUB_TOKEN) {
-      await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+      await requestRemote(`https://api.github.com/gists/${GIST_ID}`, {
         method: 'PATCH',
         headers: {
           Authorization: `Bearer ${GITHUB_TOKEN}`,
@@ -69,17 +85,32 @@ async function saveRemoteDb(payload) {
         body: JSON.stringify({ files: { 'data.json': { content: payload } } }),
       });
     }
-  } catch (e) { console.error('Remote DB save error:', e?.message || e); }
+  } catch (e) { console.error('Remote DB save error:', e.name); }
 }
 
 let saveTimer = null;
-const save = () => {
+let localWrites = Promise.resolve();
+let remoteWrites = Promise.resolve();
+async function saveLocal(payload) {
+  const tmp = FILE + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    await fs.promises.writeFile(tmp, payload, { flag: 'wx', mode: 0o600 });
+    await fs.promises.rename(tmp, FILE);
+  } catch (error) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    console.error('Local DB save error:', error.code);
+  }
+}
+function flush() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const payload = JSON.stringify(db);
-    fs.writeFile(FILE, payload, () => {});
-    saveRemoteDb(payload);
-  }, 400);
+  saveTimer = null;
+  const payload = JSON.stringify(db);
+  localWrites = localWrites.then(() => saveLocal(payload));
+  remoteWrites = remoteWrites.then(() => saveRemoteDb(payload));
+}
+const save = () => {
+  // Coalesce bursts without starving disk writes during continuous activity.
+  if (!saveTimer) saveTimer = setTimeout(flush, 400);
 };
 
 const cleanAvatar = (v) => {
@@ -131,7 +162,7 @@ function stateFor(k) {
         login: u.login || u.name || f,
         nick: u.nick || (u.name || f).split('#')[0],
         online: Boolean(on),
-        playing: on?.playing || null,
+        playing: on?.sharePlaying === false ? null : on?.playing || null,
         avatar: u.avatar || '',
         accountType: u.accountType || 'offline',
         bio: u.bio || '',
@@ -197,12 +228,14 @@ wss.on('connection', (ws) => {
     if (stamps.push(now) > 40) return err('Слишком много запросов');
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m.t !== 'string') return;
+    if (me && ['login', 'register', 'auth_token'].includes(m.t)) return err('Already signed in');
 
     const finishAuth = (k, displayName, m) => {
       const prev = online.get(k);
       if (prev && prev.ws !== ws) prev.ws.close();
       me = k;
-      online.set(k, { ws, name: displayName, playing: null });
+      online.set(k, { ws, name: displayName, playing: null, sharePlaying: m.sharePlaying !== false });
       push(k);
       pushFriendsOf(k);
       broadcastStats();
@@ -268,22 +301,7 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
-      if (!u) {
-        u = {
-          name: login,
-          login,
-          nick: typeof m.nick === 'string' && m.nick.trim() ? m.nick.trim().slice(0, 24) : login,
-          pwHash: '',
-          h: sha(token),
-          avatar: typeof m.avatar === 'string' ? cleanAvatar(m.avatar) : '',
-          accountType: m.accountType === 'elyby' ? 'elyby' : 'offline',
-          bio: typeof m.bio === 'string' ? m.bio.slice(0, 160) : '',
-          lastSeen: now,
-        };
-        db.users[k] = u;
-      } else if (!u.h && !u.pwHash) {
-        u.h = sha(token);
-      } else if (u.h !== sha(token)) {
+      if (!u?.h || u.h !== sha(token)) {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
@@ -310,7 +328,8 @@ wss.on('connection', (ws) => {
     const self = online.get(me);
 
     if (m.t === 'presence') {
-      self.playing = typeof m.playing === 'string' ? m.playing.slice(0, 64) : null;
+      if (typeof m.sharePlaying === 'boolean') self.sharePlaying = m.sharePlaying;
+      self.playing = self.sharePlaying && typeof m.playing === 'string' ? m.playing.slice(0, 64) : null;
       if (db.users[me]) { db.users[me].lastSeen = now; save(); }
       pushFriendsOf(me);
     } else if (m.t === 'profile') {
@@ -330,25 +349,15 @@ wss.on('connection', (ws) => {
         if (typeof rawName !== 'string' || !NAME_RE.test(rawName)) continue;
         const fk = key(rawName);
         if (fk === me) continue;
-        if (!db.users[fk]) {
-          db.users[fk] = {
-            name: rawName,
-            nick: (typeof item?.nick === 'string' && item.nick.trim() ? item.nick.trim().slice(0, 24) : rawName.split('#')[0]),
-            h: null,
-            avatar: cleanAvatar(item?.avatar),
-            accountType: item?.accountType === 'elyby' ? 'elyby' : 'offline',
-            bio: typeof item?.bio === 'string' ? item.bio.slice(0, 160) : '',
-            lastSeen: Number.isFinite(item?.lastSeen) ? item.lastSeen : null,
-          };
-          changed = true;
-        }
-        if (!areFriends(me, fk)) {
+        // A cached contact is not proof of consent. Only repair a missing
+        // reciprocal entry if the other side is already stored by the server.
+        if (db.users[fk] && areFriends(fk, me) && !areFriends(me, fk)) {
           list(db.friends, me).push(fk);
-          list(db.friends, fk).push(me);
           changed = true;
         }
       }
-      if (changed) { save(); push(me); }
+      if (changed) save();
+      push(me);
     } else if (m.t === 'add') {
       const rawTo = typeof m.to === 'string' ? m.to.trim().replace(/^@+/, '') : '';
       const to = key(rawTo);
@@ -427,8 +436,12 @@ setInterval(() => {
     if (!ws.isAlive) return ws.terminate();
     ws.isAlive = false; ws.ping();
   });
-}, 30000);
+}, 30000).unref();
 
-loadRemoteDb().finally(() => server.listen(PORT, () => {
-  console.log(`Сервер друзей запущен на порту ${PORT}`);
-}));
+// Never start writing a stale local copy over a configured store we could not read.
+loadRemoteDb().then(() => server.listen(PORT, process.env.HOST || undefined, () => {
+  console.log(`Сервер друзей запущен на порту ${server.address().port}`);
+})).catch(() => {
+  console.error('Remote database unavailable or invalid. Server startup stopped to protect saved data.');
+  process.exitCode = 1;
+});

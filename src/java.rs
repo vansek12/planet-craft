@@ -72,11 +72,14 @@ pub async fn ensure_runtime(
     component: &str,
     on_log: &LogFn,
     on_progress: &ProgressFn,
+    concurrency: usize,
 ) -> Result<PathBuf> {
     let platform = platform_key().context("Для этой ОС нет готовой Java от Mojang")?;
     let root = base_dir.join("runtime").join(component).join(platform);
     let bin = java_bin(&root);
     let marker = root.join(".ready");
+    crate::storage::local(base_dir, &bin).map_err(anyhow::Error::msg)?;
+    crate::storage::local(base_dir, &marker).map_err(anyhow::Error::msg)?;
 
     if bin.exists() && marker.exists() {
         return Ok(bin);
@@ -117,6 +120,7 @@ pub async fn ensure_runtime(
 
     for (rel, file) in &manifest.files {
         let dest = root.join(rel);
+        crate::storage::local(&root, &dest).map_err(anyhow::Error::msg)?;
         match file.kind.as_str() {
             "directory" => {
                 tokio::fs::create_dir_all(&dest).await?;
@@ -144,7 +148,7 @@ pub async fn ensure_runtime(
         }
     }
 
-    run_downloads(client, tasks, 16, "java", on_progress.clone()).await?;
+    run_downloads(client, tasks, concurrency, "java", on_progress.clone()).await?;
 
     #[cfg(unix)]
     {

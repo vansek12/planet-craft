@@ -4,13 +4,10 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::Arc,
     time::Duration,
 };
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::task::JoinSet;
 
 pub type LogFn = Arc<dyn Fn(String) + Send + Sync>;
 /// (stage, done, total)
@@ -30,6 +27,7 @@ pub enum LoaderKind {
 }
 
 pub struct PreparedVersion {
+    pub minecraft_version: String,
     pub id: String,
     pub main_class: String,
     pub asset_index_id: String,
@@ -392,6 +390,7 @@ pub async fn prepare_version(
     requested_version: &str,
     on_log: &LogFn,
     on_progress: &ProgressFn,
+    concurrency: usize,
 ) -> Result<PreparedVersion> {
     let (raw_mc_ver, loader) = parse_version_spec(requested_version)?;
 
@@ -411,17 +410,19 @@ pub async fn prepare_version(
         .with_context(|| format!("Версия {target_id} не найдена в манифесте"))?;
 
     let version_dir = base_dir.join("versions").join(&version_entry.id);
+    crate::storage::local(base_dir, &version_dir).map_err(anyhow::Error::msg)?;
     tokio::fs::create_dir_all(&version_dir).await?;
     let version_json_path = version_dir.join(format!("{}.json", version_entry.id));
 
     let version_json_text = client.get(&version_entry.url).send().await?.text().await?;
-    tokio::fs::write(&version_json_path, &version_json_text).await?;
     let version: VersionDetails = serde_json::from_str(&version_json_text)?;
+    crate::storage::atomic(&version_json_path, version_json_text.as_bytes())?;
 
     let libraries_dir = base_dir.join("libraries");
     let assets_dir = base_dir.join("assets");
     let natives_dir = version_dir.join("natives");
     let game_dir = game_dir.to_path_buf();
+    crate::storage::local(base_dir, &natives_dir).map_err(anyhow::Error::msg)?;
     tokio::fs::create_dir_all(&natives_dir).await?;
     tokio::fs::create_dir_all(&game_dir).await?;
 
@@ -448,6 +449,7 @@ pub async fn prepare_version(
             main_class = profile.main_class;
 
             let loader_dir = base_dir.join("versions").join(&profile.id);
+            crate::storage::local(base_dir, &loader_dir).map_err(anyhow::Error::msg)?;
             tokio::fs::create_dir_all(&loader_dir).await?;
 
             for lib in &profile.libraries {
@@ -506,7 +508,7 @@ pub async fn prepare_version(
                 if let Some(p) = patched_jar.parent() {
                     tokio::fs::create_dir_all(p).await?;
                 }
-                let java_exe = match crate::java::ensure_runtime(client, base_dir, &java_component, on_log, on_progress).await {
+                let java_exe = match crate::java::ensure_runtime(client, base_dir, &java_component, on_log, on_progress, concurrency).await {
                     Ok(p) => p,
                     Err(_) => PathBuf::from("java"),
                 };
@@ -520,7 +522,7 @@ pub async fn prepare_version(
                     .arg(&patched_jar);
                 #[cfg(windows)]
                 cmd.creation_flags(0x0800_0000);
-                let out = cmd.output().await.context("Не удалось запустить Java для OptiFine Patcher")?;
+                let out = cmd.kill_on_drop(true).output().await.context("Не удалось запустить Java для OptiFine Patcher")?;
                 if !out.status.success() || !patched_jar.exists() {
                     let err = String::from_utf8_lossy(&out.stderr);
                     bail!("Ошибка патчинга OptiFine: {err}");
@@ -545,6 +547,7 @@ pub async fn prepare_version(
                 &java_component,
                 on_log,
                 on_progress,
+                concurrency,
             )
             .await?;
             if loader == LoaderKind::ForgeOptiFine {
@@ -681,6 +684,9 @@ pub async fn prepare_version(
     let asset_index: AssetIndex =
         serde_json::from_str(&tokio::fs::read_to_string(&index_path).await?)?;
     for obj in asset_index.objects.values() {
+        if obj.hash.len() != 40 || !obj.hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            bail!("Invalid asset hash");
+        }
         let prefix = &obj.hash[..2];
         let dest = assets_dir.join("objects").join(prefix).join(&obj.hash);
         let url = format!("https://resources.download.minecraft.net/{prefix}/{}", obj.hash);
@@ -693,7 +699,15 @@ pub async fn prepare_version(
     }
 
     on_log(format!("Проверка и загрузка файлов ({} шт.)...", downloads.len()));
-    run_downloads(client, downloads, 16, "files", on_progress.clone()).await?;
+    let mut checked = HashSet::new();
+    for task in &downloads {
+        if let Some(parent) = task.path.parent() {
+            if checked.insert(parent) {
+                crate::storage::local(base_dir, parent).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    run_downloads(client, downloads, concurrency, "files", on_progress.clone()).await?;
 
     // Старые версии (до 1.7) читают ресурсы из виртуальной папки / папки resources
     let mut game_assets_dir = assets_dir.clone();
@@ -707,6 +721,9 @@ pub async fn prepare_version(
             if asset_index.map_to_resources {
                 copies.push((src, game_dir.join("resources").join(name)));
             }
+        }
+        for (_, target) in &copies {
+            crate::storage::local(base_dir, target).map_err(anyhow::Error::msg)?;
         }
         if asset_index.r#virtual {
             game_assets_dir = assets_dir.join("virtual").join("legacy");
@@ -762,6 +779,7 @@ pub async fn prepare_version(
     classpath.extend(vanilla_classpath);
 
     Ok(PreparedVersion {
+        minecraft_version: target_id,
         id: launch_id,
         main_class,
         asset_index_id: version.asset_index.id,
@@ -865,6 +883,7 @@ async fn install_forge_or_neoforge(
     java_component: &str,
     on_log: &LogFn,
     on_progress: &ProgressFn,
+    concurrency: usize,
 ) -> Result<ForgeVersionJson> {
     let (expected_id, installer_url, display_name) = match loader {
         LoaderKind::Forge => {
@@ -927,6 +946,7 @@ async fn install_forge_or_neoforge(
     };
 
     let json_path = base_dir.join("versions").join(&expected_id).join(format!("{expected_id}.json"));
+    crate::storage::local(base_dir, &json_path).map_err(anyhow::Error::msg)?;
     if json_path.exists() {
         let text = tokio::fs::read_to_string(&json_path).await?;
         if let Ok(parsed) = serde_json::from_str::<ForgeVersionJson>(&text) {
@@ -946,7 +966,7 @@ async fn install_forge_or_neoforge(
     let installer_jar = work_dir.join("installer.jar");
     download_checked(client, &installer_url, &installer_jar, None).await?;
 
-    let java_exe = match crate::java::ensure_runtime(client, base_dir, java_component, on_log, on_progress).await {
+    let java_exe = match crate::java::ensure_runtime(client, base_dir, java_component, on_log, on_progress, concurrency).await {
         Ok(p) => p,
         Err(_) => PathBuf::from("java"),
     };
@@ -962,7 +982,7 @@ async fn install_forge_or_neoforge(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
 
-    let output = cmd.output().await.with_context(|| format!("Не удалось запустить установщик {display_name}"))?;
+    let output = cmd.kill_on_drop(true).output().await.with_context(|| format!("Не удалось запустить установщик {display_name}"))?;
     let _ = tokio::fs::remove_file(&installer_jar).await;
 
     if !output.status.success() {
@@ -1006,122 +1026,72 @@ pub async fn download_with_sha1(
     download_checked(client, url, path, Some(expected_sha1)).await
 }
 
-pub static DOWNLOAD_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub static DOWNLOAD_CANCELLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn reset_download_controls() {
-    DOWNLOAD_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
-    DOWNLOAD_CANCELLED.store(false, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub async fn wait_if_paused_or_cancelled() -> Result<()> {
-    if DOWNLOAD_CANCELLED.load(std::sync::atomic::Ordering::Relaxed) {
-        anyhow::bail!("Загрузка отменена");
-    }
-    while DOWNLOAD_PAUSED.load(std::sync::atomic::Ordering::Relaxed) {
-        if DOWNLOAD_CANCELLED.load(std::sync::atomic::Ordering::Relaxed) {
-            anyhow::bail!("Загрузка отменена");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    }
-    Ok(())
-}
-
 pub async fn download_with_sha1_progress<F>(
-    client: &reqwest::Client,
-    url: &str,
-    path: &Path,
-    expected_sha1: &str,
-    mut on_bytes: F,
-) -> Result<u64>
-where
-    F: FnMut(u64, u64),
-{
-    wait_if_paused_or_cancelled().await?;
-    if path.exists() {
-        let existing = tokio::fs::read(path).await?;
-        if sha1_hex(&existing) == expected_sha1 {
-            let len = existing.len() as u64;
-            on_bytes(len, len);
-            return Ok(len);
-        }
-    }
-
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let mut resp = client.get(url).send().await?.error_for_status()?;
-    let total = resp.content_length().unwrap_or(0);
-    let mut buf = if total > 0 && total < 256 * 1024 * 1024 {
-        Vec::with_capacity(total as usize)
-    } else {
-        Vec::new()
-    };
-    let mut downloaded: u64 = 0;
-    let mut last_emit = std::time::Instant::now();
-    on_bytes(0, total);
-
-    while let Some(chunk) = resp.chunk().await? {
-        wait_if_paused_or_cancelled().await?;
-        buf.extend_from_slice(&chunk);
-        downloaded += chunk.len() as u64;
-        if last_emit.elapsed().as_millis() >= 60 {
-            on_bytes(downloaded, total);
-            last_emit = std::time::Instant::now();
-        }
-    }
-    let final_total = if total > 0 { total } else { downloaded };
-    on_bytes(downloaded, final_total);
-
-    let actual_sha1 = sha1_hex(&buf);
-    if actual_sha1 != expected_sha1 {
-        bail!("Ошибка хэша для {url}: ожидался {expected_sha1}, получен {actual_sha1}");
-    }
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".part");
-    let tmp = PathBuf::from(tmp);
-    tokio::fs::write(&tmp, &buf).await?;
-    tokio::fs::rename(&tmp, path).await?;
-    Ok(downloaded)
+    client: &reqwest::Client, url: &str, path: &Path, expected: &str, on_bytes: F,
+) -> Result<u64> where F: FnMut(u64,u64) {
+    stream_file(client, url, path, Some(expected), u64::MAX, on_bytes).await
 }
 
 pub async fn download_checked(
-    client: &reqwest::Client,
-    url: &str,
-    path: &Path,
-    expected_sha1: Option<&str>,
+    client: &reqwest::Client, url: &str, path: &Path, expected: Option<&str>,
 ) -> Result<()> {
-    if path.exists() {
-        if let Some(expected) = expected_sha1 {
-            let existing = tokio::fs::read(path).await?;
-            if sha1_hex(&existing) == expected {
-                return Ok(());
-            }
-        } else {
-            return Ok(());
-        }
-    }
-
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
-    if let Some(expected) = expected_sha1 {
-        let actual_sha1 = sha1_hex(&bytes);
-        if actual_sha1 != expected {
-            bail!("Ошибка хэша для {url}: ожидался {expected}, получен {actual_sha1}");
-        }
-    }
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".part");
-    let tmp = PathBuf::from(tmp);
-    tokio::fs::write(&tmp, &bytes).await?;
-    tokio::fs::rename(&tmp, path).await?;
+    stream_file(client, url, path, expected, u64::MAX, |_, _| {}).await?;
     Ok(())
+}
+
+pub async fn stream_file(
+    client: &reqwest::Client, url: &str, path: &Path, expected: Option<&str>,
+    limit: u64, mut on_bytes: impl FnMut(u64, u64),
+) -> Result<u64> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if crate::is_reparse_or_symlink(path) { bail!("Linked destination"); }
+    if path.try_exists()? {
+        let mut file = tokio::fs::File::open(path).await?;
+        let size = file.metadata().await?.len();
+        let mut hash = Sha1::new();
+        if expected.is_some() {
+            let mut buffer = vec![0; 65536];
+            loop {
+                let n = file.read(&mut buffer).await?;
+                if n == 0 { break; }
+                hash.update(&buffer[..n]);
+            }
+        }
+        if size <= limit && expected.is_none_or(|sha| hex::encode(hash.finalize()).eq_ignore_ascii_case(sha)) {
+            on_bytes(size, size);
+            return Ok(size);
+        }
+    }
+    let parent = path.parent().context("Missing download directory")?;
+    tokio::fs::create_dir_all(parent).await?;
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    let total = response.content_length().unwrap_or(0);
+    if total > limit { bail!("Download exceeds declared size"); }
+    let staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = tokio::fs::File::from_std(staged.reopen()?);
+    let mut hash = Sha1::new();
+    let mut last = std::time::Instant::now();
+    let mut done = 0u64;
+    on_bytes(0, total);
+    while let Some(chunk) = response.chunk().await? {
+        done = done.checked_add(chunk.len() as u64).context("Oversized download")?;
+        if done > limit { bail!("Download exceeds declared size"); }
+        out.write_all(&chunk).await?;
+        hash.update(&chunk);
+        if last.elapsed().as_millis() >= 80 && (total == 0 || done < total) {
+            on_bytes(done, total);
+            last = std::time::Instant::now();
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    let actual = hex::encode(hash.finalize());
+    if let Some(sha) = expected {
+        if !actual.eq_ignore_ascii_case(sha) { bail!("SHA-1: expected {sha}, got {actual}"); }
+    }
+    staged.persist(path)?;
+    on_bytes(done, done);
+    Ok(done)
 }
 
 pub async fn run_downloads(
@@ -1132,60 +1102,34 @@ pub async fn run_downloads(
     on_progress: ProgressFn,
 ) -> Result<()> {
     let total = tasks.len();
-    let done = Arc::new(AtomicUsize::new(0));
-    let semaphore = Arc::new(Semaphore::new(max_concurrent));
     let mut set = JoinSet::new();
+    let mut done = 0;
     on_progress(stage, 0, total);
-
-    for task in tasks {
-        let permit = semaphore.clone().acquire_owned().await?;
-        let client = client.clone();
-        let done = done.clone();
-        let on_progress = on_progress.clone();
-        set.spawn(async move {
-            let _permit = permit;
-            let mut last_err = None;
-            for attempt in 0..3u64 {
-                let res = if task.trust_existing && task.path.exists() {
-                    Ok(())
-                } else {
-                    download_checked(&client, &task.url, &task.path, task.sha1.as_deref()).await
-                };
-                match res {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    }
-                    Err(e) => {
-                        last_err = Some(e);
-                        tokio::time::sleep(Duration::from_millis(500 * (attempt + 1))).await;
+    let mut pending = tasks.into_iter();
+    loop {
+        while set.len() < max_concurrent.clamp(1, 10) {
+            let Some(task) = pending.next() else { break };
+            let client = client.clone();
+            set.spawn(async move {
+                if task.trust_existing && task.path.is_file() && !crate::is_reparse_or_symlink(&task.path) {
+                    return Ok(());
+                }
+                for attempt in 1..=3 {
+                    match download_checked(&client, &task.url, &task.path, task.sha1.as_deref()).await {
+                        Ok(()) => return Ok(()),
+                        Err(error) if attempt == 3 => return Err(error),
+                        Err(_) => tokio::time::sleep(Duration::from_millis(500 * attempt)).await,
                     }
                 }
-            }
-            if let Some(e) = last_err {
-                return Err(e);
-            }
-            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if n % 20 == 0 || n == total {
-                on_progress(stage, n, total);
-            }
-            Ok(())
-        });
-    }
-
-    while let Some(res) = set.join_next().await {
-        if let Err(e) = res? {
-            set.abort_all();
-            return Err(e);
+                unreachable!()
+            });
         }
+        let Some(result) = set.join_next().await else { break };
+        result??;
+        done += 1;
+        if done % 20 == 0 || done == total { on_progress(stage, done, total); }
     }
     Ok(())
-}
-
-fn sha1_hex(data: &[u8]) -> String {
-    let mut hasher = Sha1::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
 }
 
 fn current_os_name() -> &'static str {
@@ -1276,6 +1220,7 @@ fn extract_natives(zip_path: &Path, dest_dir: &Path) -> Result<()> {
             continue;
         }
         let out_path = dest_dir.join(rel_path);
+        crate::storage::local(dest_dir, &out_path).map_err(anyhow::Error::msg)?;
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)?;
         } else {
@@ -1380,4 +1325,62 @@ async fn extract_optifine_launchwrapper(
     )
     .await?;
     Ok(fallback)
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+    async fn local_url(body: &'static [u8]) -> String {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = [0; 1024];
+            socket.read(&mut request).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").await.unwrap();
+            socket.write_all(body).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn hash_size_and_unknown_length_protect_existing_files() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("client.jar");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        std::fs::write(&path, "original").unwrap();
+        let valid = hex::encode(Sha1::digest(b"valid"));
+        let url = local_url(b"invalid").await;
+        assert!(download_checked(&client, &url, &path, Some(&valid)).await.is_err());
+        let url = local_url(b"too long").await;
+        assert!(stream_file(&client, &url, &path, Some(&valid), 2, |_, _| {}).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        let url = local_url(b"valid").await;
+        let mut events = Vec::new();
+        stream_file(&client, &url, &path, Some(&valid), 5, |n, t| events.push((n, t))).await.unwrap();
+        assert_eq!(events[0], (0, 0));
+        assert_eq!(events.last(), Some(&(5, 5)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"valid");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn parallel_same_destination_and_retry_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("client.jar");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url1 = local_url(b"same").await;
+        let url2 = local_url(b"same").await;
+        let sha = hex::encode(Sha1::digest(b"same"));
+        let (a, b) = tokio::join!(download_checked(&client, &url1, &path, Some(&sha)),
+            download_checked(&client, &url2, &path, Some(&sha)));
+        a.unwrap();
+        b.unwrap();
+        let task = DownloadTask { url: url1, path: path.clone(), sha1: Some("invalid".into()), trust_existing: false };
+        assert!(run_downloads(&client, vec![task], 1, "test", Arc::new(|_, n, _| assert_eq!(n, 0))).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"same");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
 }

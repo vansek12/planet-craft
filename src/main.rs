@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod storage;
+mod activity;
 mod catalog;
 mod discord;
 mod java;
@@ -23,12 +25,17 @@ use versions::{LogFn, ProgressFn};
 struct AppState {
     client: reqwest::Client,
     base_dir: PathBuf,
-    running: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    root_unavailable: bool,
+    running: Mutex<HashMap<String, (String, Option<oneshot::Sender<()>>)>>,
     mod_batch: tokio::sync::Mutex<()>,
+    writes: tokio::sync::Mutex<()>,
+    settings_revision: Arc<Mutex<Option<u64>>>,
 }
 
 #[derive(Serialize, Clone)]
 struct ProgressPayload {
+    operation: String,
+    id: String,
     stage: String,
     done: usize,
     total: usize,
@@ -37,11 +44,21 @@ struct ProgressPayload {
 #[derive(Serialize, Clone)]
 struct StatePayload {
     id: String,
-    running: bool,
+    operation: String,
+    phase: &'static str,
+}
+
+#[derive(Serialize)]
+struct LaunchOutcome {
+    phase: &'static str,
+    started: Option<u64>,
+    elapsed: u64,
+    error: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
 struct LogPayload {
+    operation: String,
     id: String,
     line: String,
 }
@@ -49,6 +66,7 @@ struct LogPayload {
 /// Допускаем только простые имена (id сборки), без путей.
 fn safe_segment(input: &str) -> Result<String, String> {
     let ok = !input.is_empty()
+        && storage::valid_name(input)
         && input.len() <= 64
         && input
             .chars()
@@ -89,7 +107,7 @@ fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
 }
 
 fn safe_file_name(name: &str) -> Result<&str, String> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+    if !storage::valid_name(name) || name.contains('/') || name.contains('\\') || name.contains("..") {
         Err("Недопустимое имя файла".to_string())
     } else {
         Ok(name)
@@ -97,22 +115,30 @@ fn safe_file_name(name: &str) -> Result<&str, String> {
 }
 
 #[tauri::command]
-fn load_launcher_data(state: State<'_, AppState>) -> Result<String, String> {
-    let path = state.base_dir.join("launcher_data.json");
-    if !path.exists() {
-        return Ok(String::new());
-    }
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+async fn load_launcher_data(state: State<'_, AppState>) -> Result<String, String> {
+    if state.root_unavailable { return Err("ROOT_UNAVAILABLE".into()); }
+    let base = state.base_dir.clone();
+    let revision = state.settings_revision.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut current = revision.lock().map_err(|e| e.to_string())?;
+        let raw = storage::read(&base).map_err(|e| e.to_string())?;
+        *current = Some(storage::revision(&raw));
+        Ok(raw)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn save_launcher_data(state: State<'_, AppState>, json: String) -> Result<(), String> {
-    std::fs::create_dir_all(&state.base_dir).map_err(|e| e.to_string())?;
-    let path = state.base_dir.join("launcher_data.json");
-    let tmp = state.base_dir.join("launcher_data.json.tmp");
-    std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(())
+async fn save_launcher_data(state: State<'_, AppState>, json: String) -> Result<(), String> {
+    let base = state.base_dir.clone();
+    let revision = state.settings_revision.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut current = revision.lock().map_err(|e| e.to_string())?;
+        let _writer = activity::lock(&base, "settings", false)?;
+        let expected = current.ok_or("Launcher data has not been loaded")?;
+        storage::save_checked(&base, &json, Some(expected)).map_err(|e| e.to_string())?;
+        *current = Some(storage::revision(&json));
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn is_reparse_or_symlink(path: &Path) -> bool {
@@ -135,106 +161,6 @@ fn is_reparse_or_symlink(path: &Path) -> bool {
     }
 }
 
-fn setup_shared_game_data(base_dir: &Path, game_dir: &Path, shared: bool) -> anyhow::Result<()> {
-    for dir_name in ["saves", "screenshots"] {
-        let inst_sub = game_dir.join(dir_name);
-        let shared_sub = base_dir.join(dir_name);
-
-        if shared {
-            std::fs::create_dir_all(&shared_sub)?;
-
-            if inst_sub.exists() && !is_reparse_or_symlink(&inst_sub) {
-                if let Ok(entries) = std::fs::read_dir(&inst_sub) {
-                    for entry in entries.flatten() {
-                        let src = entry.path();
-                        let dst = shared_sub.join(entry.file_name());
-                        if !dst.exists() {
-                            let _ = std::fs::rename(&src, &dst);
-                        }
-                    }
-                }
-                let _ = std::fs::remove_dir_all(&inst_sub);
-            }
-
-            if !inst_sub.exists() && !is_reparse_or_symlink(&inst_sub) {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let link_target: PathBuf = inst_sub.components().collect();
-                    let real_target: PathBuf = shared_sub.components().collect();
-                    let status = std::process::Command::new("cmd")
-                        .args(["/C", "mklink", "/J"])
-                        .arg(&link_target)
-                        .arg(&real_target)
-                        .creation_flags(0x0800_0000)
-                        .status()?;
-                    if !status.success() {
-                        anyhow::bail!("Не удалось создать junction для {}", dir_name);
-                    }
-                }
-                #[cfg(unix)]
-                {
-                    std::os::unix::fs::symlink(&shared_sub, &inst_sub)?;
-                }
-            }
-        } else if is_reparse_or_symlink(&inst_sub) {
-            let _ = std::fs::remove_dir(&inst_sub);
-            let _ = std::fs::create_dir_all(&inst_sub);
-        }
-    }
-
-    if shared {
-        for name in ["options.txt", "servers.dat"] {
-            let shared_file = base_dir.join(name);
-            let inst_file = game_dir.join(name);
-
-            // Убираем битые 0-байтовые servers.dat от старых версий
-            if name == "servers.dat" {
-                if shared_file.metadata().map(|m| m.len() == 0).unwrap_or(false) {
-                    let _ = std::fs::remove_file(&shared_file);
-                }
-                if inst_file.metadata().map(|m| m.len() == 0).unwrap_or(false) {
-                    let _ = std::fs::remove_file(&inst_file);
-                }
-            }
-
-            // Minecraft при сохранении servers.dat/options.txt пишет во временный файл и переименовывает его,
-            // разрывая hard_link. Поэтому более новый inst_file переносим в shared_file ДО перелинковки.
-            if inst_file.exists() {
-                let inst_meta = std::fs::metadata(&inst_file).ok();
-                let shared_meta = std::fs::metadata(&shared_file).ok();
-                let inst_newer = match (inst_meta, shared_meta) {
-                    (Some(im), Some(sm)) => {
-                        let im_time = im.modified().ok();
-                        let sm_time = sm.modified().ok();
-                        (sm.len() == 0 && im.len() > 0)
-                            || (im_time.is_some() && sm_time.is_some() && im_time > sm_time)
-                    }
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if inst_newer {
-                    let _ = std::fs::copy(&inst_file, &shared_file);
-                }
-            }
-
-            if !shared_file.exists() && name != "servers.dat" {
-                let _ = std::fs::File::create(&shared_file);
-            }
-            if shared_file.exists() {
-                if inst_file.exists() {
-                    let _ = std::fs::remove_file(&inst_file);
-                }
-                if std::fs::hard_link(&shared_file, &inst_file).is_err() {
-                    let _ = std::fs::copy(&shared_file, &inst_file);
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn launch_instance(
@@ -251,135 +177,126 @@ async fn launch_instance(
     discord_rpc: Option<bool>,
     discord_label: Option<String>,
     discord_client_id: Option<String>,
-) -> Result<(), String> {
+    operation: String,
+    confirm_version: Option<String>,
+    concurrency: Option<usize>,
+) -> Result<LaunchOutcome, String> {
     let id = safe_segment(&instance_id)?;
     let client = state.client.clone();
     let base_dir = state.base_dir.clone();
     let game_dir = base_dir.join("instances").join(&id);
 
+    let guard = state.operation(&id)?;
+    for directory in ["assets", "libraries", "versions", "runtime", "cache"] {
+        storage::local(&base_dir, &base_dir.join(directory))?;
+    }
+    storage::local(&base_dir, &game_dir.join("mods"))?;
+    let preparation = activity::lock(&base_dir, "preparation", false)?;
+    let shared = shared_data.unwrap_or(true);
+    let worlds = if shared { Some(activity::lock(&base_dir, "worlds", false)?) } else { None };
+    let concurrency = concurrency.unwrap_or(10).clamp(1, 10);
     let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
     {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(&id) {
-            return Err("Эта сборка уже запущена".to_string());
-        }
-        running.insert(id.clone(), kill_tx);
+        if running.contains_key(&id) { return Err("BUSY: instance".into()); }
+        running.insert(id.clone(), (operation.clone(), Some(kill_tx)));
     }
-    let _ = app.emit("mc-state", StatePayload { id: id.clone(), running: true });
-
+    let emit = |phase| {
+        let _ = app.emit("mc-state", StatePayload { id: id.clone(), operation: operation.clone(), phase });
+    };
+    emit("preparing");
     let log_fn: LogFn = {
-        let app = app.clone();
-        let lid = id.clone();
+        let (app, id, operation) = (app.clone(), id.clone(), operation.clone());
+        let token = auth.as_ref().map(|a| a.access_token.clone()).unwrap_or_default();
         Arc::new(move |line| {
-            let _ = app.emit("mc-log", LogPayload { id: lid.clone(), line });
+            let line = if token.is_empty() { line } else { line.replace(&token, "[redacted]") };
+            let _ = app.emit("mc-log", LogPayload { id: id.clone(), operation: operation.clone(), line });
         })
     };
     let progress_fn: ProgressFn = {
-        let app = app.clone();
+        let (app, id, operation) = (app.clone(), id.clone(), operation.clone());
         Arc::new(move |stage, done, total| {
-            let _ = app.emit(
-                "mc-progress",
-                ProgressPayload { stage: stage.to_string(), done, total },
-            );
+            let _ = app.emit("mc-progress", ProgressPayload {
+                id: id.clone(), operation: operation.clone(), stage: stage.to_string(), done, total,
+            });
         })
     };
 
     let prep_result: anyhow::Result<Option<(versions::PreparedVersion, PathBuf, runner::AuthPayload)>> = tokio::select! {
-        _ = &mut kill_rx => {
-            log_fn("Запуск отменён пользователем.".to_string());
-            Ok(None)
-        }
+        biased;
+        _ = &mut kill_rx => Ok(None),
         res = async {
             tokio::fs::create_dir_all(&game_dir).await?;
-            if let Err(e) = setup_shared_game_data(&base_dir, &game_dir, shared_data.unwrap_or(true)) {
-                log_fn(format!("Предупреждение (общие миры/настройки): {e:#}"));
-            }
             log_fn(format!("Подготовка сборки ({spec})..."));
-            let prepared =
-                versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn)
-                    .await?;
-
-            let java_exe: PathBuf = if !java_path.trim().is_empty() {
+            let prepared = versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn, concurrency).await?;
+            let java_exe = if !java_path.trim().is_empty() {
                 PathBuf::from(java_path.trim())
             } else {
-                match java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn)
-                    .await
-                {
-                    Ok(p) => p,
-                    Err(e) => {
-                        log_fn(format!("Не удалось получить Java от Mojang ({e:#}), пробую системную..."));
+                java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn, concurrency)
+                    .await.unwrap_or_else(|e| {
+                        log_fn(format!("Mojang Java: {e:#}. Пробую системную Java."));
                         PathBuf::from("java")
-                    }
-                }
+                    })
             };
-
             let mut auth_cfg = auth.unwrap_or_default();
             if auth_cfg.kind == "elyby" && !auth_cfg.access_token.is_empty() {
-                log_fn("Проверка authlib-injector для Ely.by...".to_string());
-                let al_path = ensure_authlib_injector(&client, &base_dir).await?;
-                auth_cfg.authlib_path = al_path.to_string_lossy().into_owned();
+                auth_cfg.authlib_path = ensure_authlib_injector(&client, &base_dir).await?.to_string_lossy().into_owned();
             }
+            storage::setup(&base_dir, &game_dir, shared, &prepared.minecraft_version, confirm_version.as_deref())?;
             Ok(Some((prepared, java_exe, auth_cfg)))
         } => res,
     };
-
-    let result: anyhow::Result<()> = match prep_result {
+    drop(preparation);
+    progress_fn("done", 0, 0);
+    let mut session = None;
+    let mut result = match prep_result {
         Ok(Some((prepared, java_exe, auth_cfg))) => {
-            let _ = app.emit(
-                "mc-progress",
-                ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
-            );
-            let _ = app.emit("mc-status", format!("Запущено: {spec}"));
-            if discord_rpc.unwrap_or(true) {
-                let d_details = format!("Minecraft {spec}");
-                let d_state = discord_label.as_deref().unwrap_or("").trim().to_string();
-                let d_cid = discord_client_id.clone();
-                tokio::task::spawn_blocking(move || {
-                    discord::set_presence(d_cid.as_deref(), &d_details, &d_state, None);
-                });
-            }
-            let opts = launch_opts.unwrap_or_default();
-            let game_res = runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb, &opts, &auth_cfg, log_fn.clone(), kill_rx)
-                .await;
-            if discord_rpc.unwrap_or(true) {
-                tokio::task::spawn_blocking(|| {
-                    discord::clear_presence();
-                });
-            }
-            game_res
+            emit("starting");
+            runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb,
+                &launch_opts.unwrap_or_default(), &auth_cfg, log_fn.clone(), kill_rx, || {
+                    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                    session = Some((ts.as_millis() as u64, std::time::Instant::now()));
+                    emit("running");
+                    if discord_rpc.unwrap_or(true) {
+                        let details = format!("Minecraft {spec}");
+                        let label = discord_label.unwrap_or_default();
+                        tokio::task::spawn_blocking(move || discord::set_presence(discord_client_id.as_deref(), &details, label.trim(), None));
+                    }
+                }).await
         }
-        Ok(None) => Ok(()),
+        Ok(None) => Ok(true),
         Err(e) => Err(e),
     };
-
-    if shared_data.unwrap_or(true) {
-        let _ = setup_shared_game_data(&base_dir, &game_dir, true);
+    let elapsed = session.map(|(_,clock)| clock.elapsed().as_millis() as u64).unwrap_or(0);
+    if session.is_some() {
+        if discord_rpc.unwrap_or(true) {
+            tokio::task::spawn_blocking(discord::clear_presence);
+        }
+        if shared {
+            if let Err(e) = storage::finish_shared(&base_dir, &game_dir) {
+                log_fn(format!("Shared data: {e:#}"));
+                if result.is_ok() { result = Err(e); }
+            }
+        }
     }
-    if let Ok(mut running) = state.running.lock() {
-        running.remove(&id);
-    }
-    let _ = app.emit("mc-state", StatePayload { id: id.clone(), running: false });
-    let _ = app.emit(
-        "mc-progress",
-        ProgressPayload { stage: "done".to_string(), done: 0, total: 0 },
-    );
-    let _ = app.emit("mc-status", "");
-
-    result.map_err(|e| format!("{e:#}"))
+    let phase = match &result { Ok(true) => "cancelled", Ok(false) => "exited", Err(_) => "failed" };
+    state.running.lock().map_err(|e| e.to_string())?.remove(&id);
+    drop((worlds,guard));
+    emit(phase);
+    Ok(LaunchOutcome { phase, started: session.map(|(ts,_)|ts), elapsed, error: result.err().map(|e| format!("{e:#}")) })
 }
 
 #[tauri::command]
-fn stop_instance(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
+fn stop_instance(app: AppHandle, state: State<'_, AppState>, instance_id: String, operation: String) -> Result<bool, String> {
     let id = safe_segment(&instance_id)?;
-    let sender = state
-        .running
-        .lock()
-        .map_err(|e| e.to_string())?
-        .remove(&id);
-    if let Some(tx) = sender {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let Some((current, sender)) = running.get_mut(&id) else { return Ok(false); };
+    if *current != operation { return Ok(false); }
+    if let Some(tx) = sender.take() {
         let _ = tx.send(());
+        let _ = app.emit("mc-state", StatePayload { id, operation, phase: "stopping" });
     }
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]
@@ -407,8 +324,9 @@ async fn install_mod(
     task_key: Option<String>,
     ignore_version: Option<bool>,
 ) -> Result<catalog::InstallResult, String> {
-    versions::reset_download_controls();
-    let target_dir = safe_join(&state.base_dir, &folder)?;
+    let _active = activity::lock(&state.base_dir, "storage", true)?;
+    let _write = state.writes.lock().await;
+    let (_guard, target_dir) = state.content(&folder)?;
     catalog::install_mod(&app, &state.client, &slug, &spec, &target_dir, use_loader, task_key.as_deref(), ignore_version.unwrap_or(false))
         .await
         .map_err(|e| format!("{e:#}"))
@@ -441,10 +359,13 @@ async fn install_modpack(
     slug: String,
     instance_id: String,
     version_id: Option<String>,
+    concurrency: Option<usize>,
+    task_id: Option<String>,
 ) -> Result<catalog::ModpackInstallResult, String> {
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let instance_dir = state.base_dir.join("instances").join(id);
-    catalog::install_modpack(&app, &state.client, &slug, &instance_dir, version_id.as_deref())
+    catalog::install_modpack(&app, &state.client, &slug, &instance_dir, version_id.as_deref(), concurrency.unwrap_or(10).clamp(1, 10), task_id)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -456,10 +377,13 @@ async fn install_modpack_bytes(
     state: State<'_, AppState>,
     bytes: Vec<u8>,
     instance_id: String,
+    concurrency: Option<usize>,
+    task_id: Option<String>,
 ) -> Result<catalog::ModpackInstallResult, String> {
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let instance_dir = state.base_dir.join("instances").join(id);
-    catalog::install_modpack_from_bytes(&app, &state.client, bytes, &instance_dir)
+    catalog::install_modpack_from_bytes(&app, &state.client, bytes, &instance_dir, concurrency.unwrap_or(10).clamp(1, 10), task_id)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -479,7 +403,9 @@ async fn install_mod_file(
     title: String,
     task_key: Option<String>,
 ) -> Result<catalog::InstallResult, String> {
-    let target_dir = safe_join(&state.base_dir, &folder)?;
+    let _active = activity::lock(&state.base_dir, "storage", true)?;
+    let _write = state.writes.lock().await;
+    let (_guard, target_dir) = state.content(&folder)?;
     catalog::install_mod_file(&app, &state.client, &url, &filename, &sha1, &target_dir, task_key.as_deref())
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -510,10 +436,13 @@ fn save_dropped_file(
     file_name: String,
     bytes: Vec<u8>,
 ) -> Result<(), String> {
-    let target_dir = safe_join(&state.base_dir, &folder)?;
+    let (_guard, target_dir) = state.content(&folder)?;
     let name = safe_file_name(&file_name)?;
     std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-    std::fs::write(target_dir.join(name), &bytes).map_err(|e| e.to_string())?;
+    let path = target_dir.join(name);
+    storage::local(&state.base_dir, &path)?;
+    if path.exists() { return Err("File already exists".into()); }
+    storage::atomic(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -544,6 +473,9 @@ async fn scan_installed_content(
 ) -> Result<catalog::ScanResult, String> {
     let id = safe_segment(&instance_id)?;
     let instance_dir = state.base_dir.join("instances").join(id);
+    for folder in ["mods", "resourcepacks", "shaderpacks"] {
+        storage::local(&state.base_dir, &instance_dir.join(folder))?;
+    }
     catalog::scan_installed_content(&state.client, &instance_dir)
         .await
         .map_err(|e| format!("{e:#}"))
@@ -557,6 +489,9 @@ async fn check_content_updates(
 ) -> Result<catalog::UpdateCheckResult, String> {
     let id = safe_segment(&instance_id)?;
     let instance_dir = state.base_dir.join("instances").join(id);
+    for folder in ["mods", "resourcepacks", "shaderpacks"] {
+        storage::local(&state.base_dir, &instance_dir.join(folder))?;
+    }
     catalog::check_content_updates(&state.client, &instance_dir, &spec)
         .await
         .map_err(|e| format!("{e:#}"))
@@ -569,6 +504,9 @@ async fn apply_content_update(
     instance_id: String,
     update: catalog::ContentUpdate,
 ) -> Result<String, String> {
+    let _active = activity::lock(&state.base_dir, "storage", true)?;
+    let _write = state.writes.lock().await;
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let instance_dir = state.base_dir.join("instances").join(id);
     catalog::apply_content_update(&app, &state.client, &instance_dir, &update)
@@ -598,6 +536,7 @@ async fn apply_mod_batch(
     instance_id: String,
     updates: Vec<catalog::ContentUpdate>,
 ) -> Result<Vec<String>, String> {
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
     if updates.is_empty() || updates.iter().any(|update| update.folder != "mods") {
@@ -667,6 +606,7 @@ fn has_mod_snapshot(state: State<'_, AppState>, instance_id: String) -> Result<b
 
 #[tauri::command]
 async fn restore_mod_snapshot(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let _batch = state.mod_batch.try_lock().map_err(|e| e.to_string())?;
     let running = state.running.lock().map_err(|e| e.to_string())?;
@@ -683,6 +623,7 @@ fn list_content(
     folder: String,
 ) -> Result<Vec<catalog::ContentEntry>, String> {
     let dir = safe_join(&state.base_dir, &folder)?;
+    storage::local(&state.base_dir, &dir)?;
     catalog::list_content(&dir).map_err(|e| format!("{e:#}"))
 }
 
@@ -693,13 +634,16 @@ fn toggle_content(
     file_name: String,
 ) -> Result<(), String> {
     let name = safe_file_name(&file_name)?;
-    let dir = safe_join(&state.base_dir, &folder)?;
+    let (_guard, dir) = state.content(&folder)?;
     let from = dir.join(name);
     let to = if let Some(stripped) = name.strip_suffix(".disabled") {
         dir.join(stripped)
     } else {
         dir.join(format!("{name}.disabled"))
     };
+    storage::local(&state.base_dir, &from)?;
+    storage::local(&state.base_dir, &to)?;
+    if to.exists() { return Err("File already exists".into()); }
     std::fs::rename(from, to).map_err(|e| e.to_string())
 }
 
@@ -710,18 +654,28 @@ fn remove_content(
     file_name: String,
 ) -> Result<(), String> {
     let name = safe_file_name(&file_name)?;
-    let dir = safe_join(&state.base_dir, &folder)?;
-    std::fs::remove_file(dir.join(name)).map_err(|e| e.to_string())
+    let (_guard, dir) = state.content(&folder)?;
+    let target = dir.join(name);
+    let path = if !name.ends_with(".disabled") && !target.try_exists().map_err(|e| e.to_string())? {
+        dir.join(format!("{name}.disabled"))
+    } else { target };
+    storage::recover_content(&state.base_dir, &path).map_err(|e| e.to_string())
+}
+
+fn require_current_library(state: &AppState) -> Result<(), String> {
+    let saved = storage::read(&state.base_dir).map_err(|e| e.to_string())?;
+    if *state.settings_revision.lock().map_err(|e| e.to_string())? != Some(storage::revision(&saved)) {
+        return Err("STALE_SETTINGS".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_instance_dir(state: State<'_, AppState>, instance_id: String) -> Result<(), String> {
-    let id = safe_segment(&instance_id)?;
-    let dir = state.base_dir.join("instances").join(id);
-    if dir.exists() {
-        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    let _guard = state.maintenance()?;
+    let _writer = activity::lock(&state.base_dir, "settings", false)?;
+    require_current_library(&state)?;
+    storage::recover_instances(&state.base_dir, &[instance_id], false).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -777,6 +731,7 @@ fn open_url(url: String) -> Result<(), String> {
 
 
 fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) -> std::io::Result<usize> {
+    if is_reparse_or_symlink(src) || is_reparse_or_symlink(dst) { return Err(std::io::Error::other("Linked folder")); }
     if !src.is_dir() {
         return Ok(0);
     }
@@ -791,6 +746,10 @@ fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) -> std::io::Re
         }
         let s_path = entry.path();
         let d_path = dst.join(&name);
+        if is_reparse_or_symlink(&s_path) || is_reparse_or_symlink(&d_path) {
+            if matches!(name_str.as_ref(), "saves" | "screenshots") { continue; }
+            return Err(std::io::Error::other("Linked instance content"));
+        }
         if s_path.is_dir() {
             count += copy_dir_filtered(&s_path, &d_path, &[])?;
         } else if s_path.is_file() {
@@ -807,10 +766,13 @@ async fn duplicate_instance(
     source_id: String,
     new_id: String,
 ) -> Result<(), String> {
+    let _source = state.operation(&source_id)?;
+    let _target = state.operation(&new_id)?;
     let src_seg = safe_segment(&source_id)?;
     let dst_seg = safe_segment(&new_id)?;
     let src_dir = state.base_dir.join("instances").join(src_seg);
     let dst_dir = state.base_dir.join("instances").join(dst_seg);
+    if dst_dir.exists() { return Err("Instance already exists".into()); }
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         copy_dir_filtered(&src_dir, &dst_dir, &["logs", "crash-reports"])?;
         Ok(())
@@ -826,12 +788,14 @@ async fn import_instance_from_dir(
     source_path: String,
     instance_id: String,
 ) -> Result<usize, String> {
+    let _guard = state.operation(&instance_id)?;
     let dst_seg = safe_segment(&instance_id)?;
     let src_dir = PathBuf::from(source_path.trim());
-    if !src_dir.is_dir() {
+    if is_reparse_or_symlink(&src_dir) || !src_dir.is_dir() {
         return Err("Указанная папка не найдена".to_string());
     }
     let dst_dir = state.base_dir.join("instances").join(dst_seg);
+    if dst_dir.exists() { return Err("Instance already exists".into()); }
     tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
         std::fs::create_dir_all(&dst_dir)?;
         let mut total = 0usize;
@@ -843,7 +807,7 @@ async fn import_instance_from_dir(
         }
         for fname in ["options.txt", "servers.dat"] {
             let f = src_dir.join(fname);
-            if f.is_file() {
+            if !is_reparse_or_symlink(&f) && f.is_file() {
                 std::fs::copy(&f, dst_dir.join(fname))?;
                 total += 1;
             }
@@ -863,13 +827,15 @@ async fn export_mrpack(
     version: String,
     loader: String,
 ) -> Result<Vec<u8>, String> {
+    let _guard = state.operation(&instance_id)?;
     let id = safe_segment(&instance_id)?;
     let inst_dir = state.base_dir.join("instances").join(id);
     let bytes = catalog::export_mrpack(&state.client, &inst_dir, &name, &version, &loader)
         .await
         .map_err(|e| format!("{e:#}"))?;
     let exports_dir = state.base_dir.join("exports");
-    let _ = tokio::fs::create_dir_all(&exports_dir).await;
+    storage::local(&state.base_dir, &exports_dir)?;
+    tokio::fs::create_dir_all(&exports_dir).await.map_err(|e| e.to_string())?;
     let safe_name: String = name
         .trim()
         .chars()
@@ -878,7 +844,15 @@ async fn export_mrpack(
         .trim_matches('.')
         .to_string();
     let out_name = if safe_name.is_empty() { "modpack".to_string() } else { safe_name };
-    let _ = tokio::fs::write(exports_dir.join(format!("{out_name}.mrpack")), &bytes).await;
+    let mut path = exports_dir.join(format!("{out_name}.mrpack"));
+    storage::local(&state.base_dir, &path)?;
+    let mut n = 1;
+    while path.try_exists().map_err(|e| e.to_string())? {
+        path = exports_dir.join(format!("{out_name} ({n}).mrpack"));
+        storage::local(&state.base_dir, &path)?;
+        n += 1;
+    }
+    storage::atomic(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(bytes)
 }
 
@@ -1002,6 +976,7 @@ fn encode_base64(data: &[u8]) -> String {
 
 fn dir_size_bytes(p: &Path) -> u64 {
     let mut total = 0u64;
+    if is_reparse_or_symlink(p) { return 0; }
     if let Ok(rd) = std::fs::read_dir(p) {
         for e in rd.flatten() {
             let path = e.path();
@@ -1048,6 +1023,7 @@ async fn list_worlds(
     } else {
         state.base_dir.join("instances").join(id).join("saves")
     };
+    storage::local(&state.base_dir, &saves_dir)?;
     tokio::task::spawn_blocking(move || -> Result<Vec<WorldEntry>, String> {
         let mut out = Vec::new();
         if !saves_dir.is_dir() {
@@ -1056,7 +1032,7 @@ async fn list_worlds(
         let rd = std::fs::read_dir(&saves_dir).map_err(|e| e.to_string())?;
         for entry in rd.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if is_reparse_or_symlink(&path) || !path.is_dir() {
                 continue;
             }
             let folder = entry.file_name().to_string_lossy().into_owned();
@@ -1068,6 +1044,7 @@ async fn list_worlds(
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             let icon_path = path.join("icon.png");
+            if is_reparse_or_symlink(&icon_path) { continue; }
             let icon_url = std::fs::read(&icon_path)
                 .ok()
                 .map(|b| format!("data:image/png;base64,{}", encode_base64(&b)));
@@ -1086,77 +1063,38 @@ async fn list_worlds(
 }
 
 #[tauri::command]
+async fn backup_instance_worlds(
+    state: State<'_, AppState>,
+    instance_id: String,
+    shared_data: bool,
+) -> Result<usize, String> {
+    let gate = state.maintenance()?;
+    let base = state.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = gate;
+        storage::backup_worlds(&base, &instance_id, shared_data).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn backup_world(
     state: State<'_, AppState>,
     instance_id: String,
     world_folder: String,
     shared_data: Option<bool>,
 ) -> Result<String, String> {
+    let gate = state.maintenance()?;
+    let base = state.base_dir.clone();
     let id = safe_segment(&instance_id)?;
-    if world_folder.is_empty() || world_folder.contains('/') || world_folder.contains('\\') || world_folder.contains("..") {
-        return Err("Недопустимое имя мира".to_string());
-    }
-    let saves_dir = if shared_data.unwrap_or(true) {
-        state.base_dir.join("saves")
-    } else {
-        state.base_dir.join("instances").join(id).join("saves")
-    };
-    let world_dir = saves_dir.join(&world_folder);
-    if !world_dir.is_dir() {
-        return Err("Папка мира не найдена".to_string());
-    }
-    let backups_dir = state.base_dir.join("backups");
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let safe_w: String = world_folder
-        .trim()
-        .chars()
-        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
-        .collect::<String>()
-        .trim_matches('.')
-        .to_string();
-    let zip_name = format!("{safe_w}-{ts}.zip");
-    let out_zip = backups_dir.join(&zip_name);
-
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        use std::io::Write;
-        use zip::write::SimpleFileOptions;
-        std::fs::create_dir_all(&backups_dir).map_err(|e| e.to_string())?;
-        let file = std::fs::File::create(&out_zip).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-        fn add_dir(
-            zip: &mut zip::ZipWriter<std::fs::File>,
-            base: &Path,
-            prefix: &str,
-            options: SimpleFileOptions,
-        ) -> std::io::Result<()> {
-            for entry in std::fs::read_dir(base)? {
-                let entry = entry?;
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
-                if path.is_dir() {
-                    add_dir(zip, &path, &rel, options)?;
-                } else if path.is_file() {
-                    zip.start_file(&rel, options).map_err(std::io::Error::other)?;
-                    let data = std::fs::read(&path)?;
-                    zip.write_all(&data)?;
-                }
-            }
-            Ok(())
-        }
-        add_dir(&mut zip, &world_dir, &world_folder, options).map_err(|e| e.to_string())?;
-        zip.finish().map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    Ok(zip_name)
+    let name = if storage::valid_name(&world_folder) { &world_folder } else { return Err("Invalid world name".into()); };
+    let root = if shared_data.unwrap_or(true) { base.clone() } else { base.join("instances").join(id) };
+    let world = root.join("saves").join(name);
+    tokio::task::spawn_blocking(move || {
+        let _guard = gate;
+        storage::backup(&base, &world).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1171,6 +1109,7 @@ async fn list_screenshots(
     } else {
         state.base_dir.join("instances").join(id).join("screenshots")
     };
+    storage::local(&state.base_dir, &shots_dir)?;
     tokio::task::spawn_blocking(move || -> Result<Vec<ScreenshotEntry>, String> {
         let mut items: Vec<(u64, String, PathBuf)> = Vec::new();
         if !shots_dir.is_dir() {
@@ -1179,7 +1118,7 @@ async fn list_screenshots(
         let rd = std::fs::read_dir(&shots_dir).map_err(|e| e.to_string())?;
         for entry in rd.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            if is_reparse_or_symlink(&path) || !path.is_file() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -1221,6 +1160,7 @@ async fn check_missing_deps(
 ) -> Result<Vec<catalog::MissingDep>, String> {
     let id = safe_segment(&instance_id)?;
     let inst_dir = state.base_dir.join("instances").join(id);
+    storage::local(&state.base_dir, &inst_dir.join("mods"))?;
     catalog::check_missing_deps(&state.client, &inst_dir, spec.as_deref())
         .await
         .map_err(|e| format!("{e:#}"))
@@ -1265,10 +1205,11 @@ fn dir_or_zero(p: &Path) -> u64 {
 fn collect_logs_bytes(base: &Path) -> u64 {
     let mut sum = dir_or_zero(&base.join("logs")) + dir_or_zero(&base.join("crash-reports"));
     let insts = base.join("instances");
+    if is_reparse_or_symlink(&insts) { return sum; }
     if let Ok(entries) = std::fs::read_dir(&insts) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if !is_reparse_or_symlink(&p) && p.is_dir() {
                 sum += dir_or_zero(&p.join("logs")) + dir_or_zero(&p.join("crash-reports"));
             }
         }
@@ -1296,10 +1237,10 @@ async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, S
         let other_bytes = total_bytes.saturating_sub(accounted);
 
         let mut downloaded_versions = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+        if let Ok(entries) = storage::local(&base, &versions_dir).and_then(|_| std::fs::read_dir(&versions_dir).map_err(|e| e.to_string())) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_dir() {
+                if is_reparse_or_symlink(&path) || !path.is_dir() {
                     continue;
                 }
                 let id = entry.file_name().to_string_lossy().to_string();
@@ -1321,30 +1262,26 @@ async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, S
         downloaded_versions.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.id.cmp(&b.id)));
 
         let mut active_names: HashMap<String, String> = HashMap::new();
-        if let Ok(raw) = std::fs::read_to_string(base.join("launcher_data.json")) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(arr) = v.get("instances").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
-                            let name = item.get("name").and_then(|x| x.as_str()).unwrap_or(id);
-                            active_names.insert(id.to_string(), name.to_string());
-                        }
-                    }
-                }
+        let saved = storage::read(&base).and_then(|s| storage::validate(&s));
+        if let Ok(v) = &saved {
+            for item in v["instances"].as_array().unwrap() {
+                let id = item["id"].as_str().unwrap();
+                active_names.insert(id.to_ascii_lowercase(), item["name"].as_str().unwrap_or(id).to_owned());
             }
         }
 
         let mut instance_folders = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&inst_dir) {
+        if let Ok(entries) = storage::local(&base, &inst_dir).and_then(|_| std::fs::read_dir(&inst_dir).map_err(|e| e.to_string())) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_dir() {
+                if is_reparse_or_symlink(&path) || !path.is_dir() {
                     continue;
                 }
                 let id = entry.file_name().to_string_lossy().to_string();
                 let size_bytes = dir_size_bytes(&path);
-                let orphaned = !active_names.contains_key(&id);
-                let name = active_names.get(&id).cloned().unwrap_or_else(|| id.clone());
+                if safe_segment(&id).is_err() { continue; }
+                let orphaned = saved.is_ok() && !active_names.contains_key(&id.to_ascii_lowercase());
+                let name = active_names.get(&id.to_ascii_lowercase()).cloned().unwrap_or_else(|| id.clone());
                 instance_folders.push(InstanceFolderEntry {
                     id,
                     name,
@@ -1375,124 +1312,38 @@ async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, S
     .map_err(|e| e.to_string())
 }
 
-fn safe_remove_instance_folder(target: &Path) -> Result<u64, String> {
-    if !target.is_dir() {
-        return Ok(0);
-    }
-    let size = dir_size_bytes(target);
-    // Сначала отвязываем junction/symlink saves и screenshots, чтобы не задеть общие данные
-    for sub in ["saves", "screenshots"] {
-        let link = target.join(sub);
-        if is_reparse_or_symlink(&link) {
-            let _ = std::fs::remove_dir(&link);
-        }
-    }
-    std::fs::remove_dir_all(target).map_err(|e| e.to_string())?;
-    Ok(size)
+#[tauri::command]
+async fn delete_orphaned_instances(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    let _gate = state.maintenance()?;
+    let _writer = activity::lock(&state.base_dir, "settings", false)?;
+    require_current_library(&state)?;
+    storage::recover_instances(&state.base_dir, &ids, true).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn delete_orphaned_instances(state: State<'_, AppState>, ids: Vec<String>) -> Result<u64, String> {
+async fn delete_downloaded_version(state: State<'_, AppState>, version_id: String) -> Result<storage::Removal, String> {
+    let gate = state.maintenance()?;
+    let writer = activity::lock(&state.base_dir, "settings", false)?;
+    require_current_library(&state)?;
     let base = state.base_dir.clone();
-    tokio::task::spawn_blocking(move || -> Result<u64, String> {
-        let mut freed = 0u64;
-        for id in ids {
-            let seg = safe_segment(&id)?;
-            let target = base.join("instances").join(seg);
-            freed += safe_remove_instance_folder(&target)?;
-        }
-        Ok(freed)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        let _guards = (gate, writer);
+        storage::remove_version(&base, &version_id).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn delete_downloaded_version(state: State<'_, AppState>, version_id: String) -> Result<u64, String> {
-    let seg = safe_version_id(&version_id)?;
-    let target = state.base_dir.join("versions").join(seg);
-    tokio::task::spawn_blocking(move || -> Result<u64, String> {
-        if !target.is_dir() {
-            return Ok(0);
-        }
-        let size = dir_size_bytes(&target);
-        std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-        Ok(size)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn cleanup_storage(state: State<'_, AppState>, targets: Vec<String>) -> Result<u64, String> {
+async fn cleanup_storage(state: State<'_, AppState>, targets: Vec<String>) -> Result<storage::Removal, String> {
+    let gate = state.maintenance()?;
     let base = state.base_dir.clone();
-    tokio::task::spawn_blocking(move || -> u64 {
-        let mut freed: u64 = 0;
-        for t in targets {
-            match t.as_str() {
-                "cache" => {
-                    let p = base.join("cache");
-                    if p.is_dir() {
-                        freed += dir_size_bytes(&p);
-                        let _ = std::fs::remove_dir_all(&p);
-                    }
-                }
-                "logs" => {
-                    for sub in ["logs", "crash-reports"] {
-                        let p = base.join(sub);
-                        if p.is_dir() {
-                            freed += dir_size_bytes(&p);
-                            let _ = std::fs::remove_dir_all(&p);
-                        }
-                    }
-                    let insts = base.join("instances");
-                    if let Ok(entries) = std::fs::read_dir(&insts) {
-                        for entry in entries.flatten() {
-                            let ip = entry.path();
-                            if ip.is_dir() {
-                                for sub in ["logs", "crash-reports"] {
-                                    let lp = ip.join(sub);
-                                    if lp.is_dir() {
-                                        freed += dir_size_bytes(&lp);
-                                        let _ = std::fs::remove_dir_all(&lp);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                "assets" => {
-                    let p = base.join("assets");
-                    if p.is_dir() {
-                        freed += dir_size_bytes(&p);
-                        let _ = std::fs::remove_dir_all(&p);
-                    }
-                }
-                "libraries" => {
-                    let p = base.join("libraries");
-                    if p.is_dir() {
-                        freed += dir_size_bytes(&p);
-                        let _ = std::fs::remove_dir_all(&p);
-                    }
-                }
-                "runtime" => {
-                    let p = base.join("runtime");
-                    if p.is_dir() {
-                        freed += dir_size_bytes(&p);
-                        let _ = std::fs::remove_dir_all(&p);
-                    }
-                }
-                _ => {}
-            }
-        }
-        freed
-    })
-    .await
-    .map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        let _guard = gate;
+        storage::cleanup(&base, targets).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
+async fn clear_cache(state: State<'_, AppState>) -> Result<storage::Removal, String> {
     cleanup_storage(state, vec!["cache".to_string()]).await
 }
 
@@ -1502,7 +1353,7 @@ async fn pick_app_dir() -> Result<Option<String>, String> {
     {
         return tokio::task::spawn_blocking(|| -> Result<Option<String>, String> {
             use std::os::windows::process::CommandExt;
-            let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Select Planet Craft data directory'; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }";
+            let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Select Planet Craft data directory'; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }";
             let out = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-STA", "-Command", script])
                 .creation_flags(0x0800_0000)
@@ -1521,18 +1372,29 @@ async fn pick_app_dir() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn set_app_dir(path: String) -> Result<String, String> {
+async fn set_app_dir(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let _guard = state.maintenance()?;
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         return Err("Путь не может быть пустым".into());
     }
     let p = std::path::PathBuf::from(&trimmed);
-    std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+    if !p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !p.is_dir() || p.parent().is_none() || is_reparse_or_symlink(&p) {
+        return Err("Invalid data directory".into());
+    }
+    let existing = storage::read(&p).map_err(|e| e.to_string())?;
+    if existing.is_empty() && std::fs::read_dir(&p).map_err(|e| e.to_string())?.next().is_some() {
+        return Err("Choose an empty folder or a Planet Craft folder".into());
+    }
+    tempfile::NamedTempFile::new_in(&p).map_err(|e| e.to_string())?;
+    if existing.is_empty() {
+        storage::save(&p, r#"{"settings":{},"instances":[],"servers":[],"selectedId":null}"#).map_err(|e| e.to_string())?;
+    }
     let base_dirs = BaseDirs::new().ok_or("Не удалось определить AppData")?;
     let default_dir = base_dirs.data_dir().join(".minecraft");
     std::fs::create_dir_all(&default_dir).map_err(|e| e.to_string())?;
     let marker = default_dir.join(".planet_craft_dir");
-    std::fs::write(&marker, &trimmed).map_err(|e| e.to_string())?;
+    storage::atomic(&marker, trimmed.as_bytes()).map_err(|e| e.to_string())?;
     Ok(trimmed)
 }
 
@@ -1556,7 +1418,8 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<Option<AppUpdateInfo>
 }
 
 #[tauri::command]
-async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
+async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _guard = state.maintenance()?;
     use tauri_plugin_updater::UpdaterExt;
     let updater = app.updater().map_err(|e| e.to_string())?;
     if let Some(u) = updater.check().await.map_err(|e| e.to_string())? {
@@ -1569,19 +1432,77 @@ async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn physical_memory_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatus { length: u32, load: u32, total: u64, remaining: [u64; 6] }
+        #[link(name = "kernel32")]
+        extern "system" { fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32; }
+        let mut status = MemoryStatus {
+            length: std::mem::size_of::<MemoryStatus>() as u32, load: 0, total: 0, remaining: [0; 6],
+        };
+        // SAFETY: MEMORYSTATUSEX is initialized, has the Win32 layout and lives through the call.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 { return Some(status.total >> 20); }
+    }
+    None
+}
+
+#[tauri::command]
+async fn pick_java() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(|| {
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+                $ErrorActionPreference = 'Stop'
+                [Console]::OutputEncoding = [Text.Encoding]::UTF8
+                Add-Type -AssemblyName System.Windows.Forms
+                $dialog = New-Object System.Windows.Forms.OpenFileDialog
+                $dialog.Filter = 'Java (java.exe, javaw.exe)|java.exe;javaw.exe'
+                if ($dialog.ShowDialog() -eq 'OK') { Write-Output $dialog.FileName }
+            "#;
+            let result = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(0x0800_0000)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err("Java file dialog unavailable".into());
+            }
+            let value = String::from_utf8(result.stdout).map_err(|e| e.to_string())?;
+            let path = Path::new(value.trim());
+            if path.as_os_str().is_empty() {
+                return Ok(None);
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !path.is_file() || !matches!(name.to_ascii_lowercase().as_str(), "java.exe" | "javaw.exe") {
+                return Err("Select java.exe or javaw.exe".into());
+            }
+            Ok(Some(value.trim().to_owned()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    Err("Java file dialog requires Windows".into())
+}
+
+#[tauri::command]
 async fn check_java(path: String) -> Result<String, String> {
     let exe = if path.trim().is_empty() { "java".to_string() } else { path.trim().to_string() };
     let mut cmd = tokio::process::Command::new(&exe);
     cmd.arg("-version");
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    let out = cmd
-        .output()
-        .await
+    let out = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.kill_on_drop(true).output())
+        .await.map_err(|_| "Java timeout")?
         .map_err(|e| format!("Java не найдена ({exe}): {e}"))?;
     let text = String::from_utf8_lossy(&out.stderr).to_string()
         + &String::from_utf8_lossy(&out.stdout);
-    Ok(text.lines().next().unwrap_or("").trim().to_string())
+    if !out.status.success() { return Err(format!("Java: {}", out.status)); }
+    text.lines().find(|line| line.contains("version")).map(|line| line.trim().to_owned())
+        .ok_or_else(|| "Java version unavailable".into())
 }
 
 #[tauri::command]
@@ -1613,9 +1534,16 @@ fn set_launch_on_boot(enabled: bool) -> Result<(), String> {
                 return Err(String::from_utf8_lossy(&out.stderr).to_string());
             }
         } else {
-            let _ = std::process::Command::new("reg")
+            let out = std::process::Command::new("reg")
                 .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "PlanetCraft", "/f"])
-                .output();
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).to_string());
+            }
+        }
+        if get_launch_on_boot()? != enabled {
+            return Err("Could not verify Planet Craft startup setting".into());
         }
         return Ok(());
     }
@@ -1642,14 +1570,14 @@ fn main() -> anyhow::Result<()> {
     }
     let base_dirs = BaseDirs::new().context("Не удалось определить папку AppData")?;
     let default_dir = base_dirs.data_dir().join(".minecraft");
-    let base_dir = std::fs::read_to_string(default_dir.join(".planet_craft_dir"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(default_dir);
+    // A missing drive or invalid marker must not silently open a different library.
+    let chosen = storage::data_root(&default_dir);
+    let root_unavailable = chosen.is_err();
+    let base_dir = chosen.unwrap_or(default_dir);
 
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
         .user_agent(concat!("planet-craft-launcher/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
@@ -1658,8 +1586,11 @@ fn main() -> anyhow::Result<()> {
         .manage(AppState {
             client,
             base_dir,
+            root_unavailable,
             running: Mutex::new(HashMap::new()),
             mod_batch: tokio::sync::Mutex::new(()),
+            writes: tokio::sync::Mutex::new(()),
+            settings_revision: Arc::new(Mutex::new(None)),
         })
         .invoke_handler(tauri::generate_handler![
             load_launcher_data,
@@ -1671,6 +1602,7 @@ fn main() -> anyhow::Result<()> {
             get_project_detail,
             get_project_versions,
             install_modpack,
+            activity::control_pack,
             install_modpack_bytes,
             install_mod_file,
             get_tags,
@@ -1695,10 +1627,9 @@ fn main() -> anyhow::Result<()> {
             get_default_mc_dir,
             elyby_login,
             list_worlds,
+            backup_instance_worlds,
             backup_world,
             list_screenshots,
-            set_downloads_paused,
-            cancel_downloads,
             check_missing_deps,
             get_storage_stats,
             delete_downloaded_version,
@@ -1710,6 +1641,8 @@ fn main() -> anyhow::Result<()> {
             check_app_update,
             install_app_update,
             save_dropped_file,
+            physical_memory_mb,
+            pick_java,
             check_java,
             set_window_icon,
             get_launch_on_boot,
@@ -1721,17 +1654,6 @@ fn main() -> anyhow::Result<()> {
         .context("Ошибка запуска Tauri")?;
 
     Ok(())
-}
-
-#[tauri::command]
-fn set_downloads_paused(paused: bool) {
-    versions::DOWNLOAD_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[tauri::command]
-fn cancel_downloads() {
-    versions::DOWNLOAD_CANCELLED.store(true, std::sync::atomic::Ordering::Relaxed);
-    versions::DOWNLOAD_PAUSED.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[tauri::command]

@@ -1,12 +1,12 @@
 <script setup>
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import {
   Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
   Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
-import { marked } from 'marked';
+import { visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime } from './preferences.js';
 import GlassLens from './GlassLens.vue';
 import SeasonalScene from './SeasonalScene.vue';
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
@@ -19,7 +19,14 @@ const tauri = window.__TAURI__;
 const invoke = tauri
   ? tauri.core.invoke
   : async () => { throw new Error(t('errTauriUnavailable')); };
-const listen = tauri ? tauri.event.listen : async () => () => {};
+const subscriptions = [];
+const events = new AbortController();
+const listen = (event, handler) => {
+  if (tauri) tauri.event.listen(event, handler).then(off => {
+    if (events.signal.aborted) off();
+    else subscriptions.push(off);
+  }).catch(e => notify(e, 'error'));
+};
 const appWin = tauri ? tauri.window.getCurrentWindow() : null;
 
 /* ------------------------------------------------------------------ */
@@ -32,13 +39,13 @@ const load = (key, fallback) => {
   } catch { return fallback; }
 };
 const save = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 };
 
 const DEFAULT_FRIENDS_SERVER = 'wss://planet-craft.onrender.com';
 const ACCENT_PRESETS = ['#1bd96a', '#4f9cff', '#c78aff', '#ffa347', '#ff496e', '#22d3ee'];
 const _loadedSettings = load('mcl.settings', {});
-const settings = ref({
+const defaults = {
   username: 'Steve', memoryMb: 4096, javaPath: '', lang: 'ru', sharedData: true,
   accountType: 'offline', elyby: null, minimizeOnLaunch: true,
   accentColor: '#1bd96a', theme: 'dark', compactMode: false,
@@ -50,9 +57,48 @@ const settings = ref({
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
   pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '',
   cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
-  ..._loadedSettings,
-  friendsServer: (_loadedSettings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
-});
+  uiScale: 100, motion: 'system', sharePlaying: true, glassReduceTransparency: false, glassMatte: 12,
+};
+const settings = ref(normalizeSettings(defaults, _loadedSettings));
+const appliedScale = ref(100);
+function fitWindow() {
+  appliedScale.value = fittedScale(settings.value.uiScale, window.innerWidth, window.innerHeight);
+  document.documentElement.style.fontSize = (16 * appliedScale.value / 100) + 'px';
+}
+watch(() => settings.value.uiScale, fitWindow, { immediate: true });
+const appearanceInput = ref('');
+function setAccent(event) {
+  const value = event.target.value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(value)) settings.value.accentColor = value.toLowerCase();
+  event.target.value = settings.value.accentColor;
+}
+async function applyAppearance(reset = false) {
+  let values;
+  try {
+    values = reset ? visualPreferences(defaults) : readVisualPreferences(appearanceInput.value);
+  } catch {
+    return notify(t('appearanceInvalid'), 'error');
+  }
+  if (!await confirmAction(t('appearanceConfirm'), t(reset ? 'appearanceReset' : 'importBtn'))) return;
+  Object.assign(settings.value, values);
+  appearanceInput.value = '';
+  if (await persistToDisk(true)) notify(t('appearanceApplied'), 'success');
+}
+const colorScheme = window.matchMedia('(prefers-color-scheme: light)');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const slowDisplay = window.matchMedia('(update: slow)');
+function applyMotion() {
+  const mode = settings.value.motion;
+  document.documentElement.dataset.motion = mode === 'off' ? 'off'
+    : mode === 'reduced' || reducedMotion.matches || (mode === 'system' && slowDisplay.matches) ? 'reduced' : 'full';
+  save('mcl.motion', mode);
+}
+watch(() => settings.value.motion, applyMotion, { immediate: true });
+slowDisplay.addEventListener('change', applyMotion, { signal: events.signal });
+reducedMotion.addEventListener('change', applyMotion, { signal: events.signal });
+colorScheme.addEventListener('change', () => {
+  if (settings.value.theme === 'system') applyTheme('system');
+}, { signal: events.signal });
 function resolvedThemeName(themeName) {
   const t = themeName || 'dark';
   if (t === 'system') return window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
@@ -103,18 +149,16 @@ function updateAppIconColor(r, g, b) {
   const img = new Image();
   img.onload = () => {
     _baseLogoImg = img;
-    const hex = settings.value.accentColor || '#1bd96a';
-    const c = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#1bd96a';
-    renderTintedLogo(parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16));
+    const palette = accentPalette(settings.value.accentColor, resolvedThemeName(settings.value.theme) === 'light');
+    renderTintedLogo(...palette.rgb);
   };
   img.src = '/logo.png';
 }
 function applyAccent(hex) {
-  let c = /^#[0-9a-fA-F]{6}$/.test(hex || '') ? hex : '#1bd96a';
-  if (resolvedThemeName(settings.value.theme) === 'light' && c.toLowerCase() === '#1bd96a') c = '#00af5c';
-  const r = parseInt(c.slice(1, 3), 16), g = parseInt(c.slice(3, 5), 16), b = parseInt(c.slice(5, 7), 16);
+  const { color: c, rgb: [r, g, b], foreground } = accentPalette(hex, resolvedThemeName(settings.value.theme) === 'light');
   const root = document.documentElement.style;
   root.setProperty('--color-brand', c);
+  root.setProperty('--color-accent-contrast', foreground);
   root.setProperty('--color-brand-highlight', `rgba(${r}, ${g}, ${b}, 0.2)`);
   root.setProperty('--color-brand-shadow', `rgba(${r}, ${g}, ${b}, 0.6)`);
   updateAppIconColor(r, g, b);
@@ -130,7 +174,65 @@ const glassOpacity = computed(() => Math.max(glassMatte.value / 100, settings.va
 const showSettingsModal = ref(false);
 const settingsTab = ref('appearance');
 const appVersion = ref('');
-const langSearch = ref('');
+const settingsQuery = ref('');
+const settingGroups = {
+  appearance: 'uiScaleTitle appearanceTransfer motionTitle themeTitle accentColorLabel customBgTitle compactModeTitle',
+  behavior: 'launchOnBootTitle minimizeOnLaunchTitle focusOnExitTitle hideSidebarTitle compactLibraryTitle showPlaytimeTitle sharedDataTitle discordRpcTitle warnThirdPartyTitle skipMinorConfirmTitle hiddenInstancesTitle',
+  language: 'languageTitle',
+  profile: 'profileAvatarTitle pcAccountTitle sharePlayingTitle profileBioTitle',
+  java: 'javaLocationTitle allocatedMemoryTitle jvmArgsGlobalTitle envVarsTitle',
+  resources: 'storageTitle cleanupTitle downloadedVersionsTitle appDirTitle maxDlTitle',
+};
+const settingsResults = computed(() => {
+  const q = settingsQuery.value.trim().toLowerCase();
+  if (!q) return [];
+  return Object.entries(settingGroups).flatMap(([tab, keys]) => keys.split(' ').map(key => ({ key, tab })))
+    .filter(({ key }) => [key, MESSAGES.ru[key], MESSAGES.en[key],
+      key === 'allocatedMemoryTitle' ? 'ram озу' : '', key === 'sharedDataTitle' ? 'saves миры worlds' : '',
+      key === 'appDirTitle' ? 'recovery восстановление updates обновления' : '',
+    ].join(' ').toLowerCase().includes(q));
+});
+function clearSettingsSearch(event) {
+  if (settingsQuery.value) {
+    event.stopPropagation();
+    settingsQuery.value = '';
+  }
+}
+async function revealSetting(item) {
+  if (!item) return;
+  settingsTab.value = item.tab;
+  settingsQuery.value = '';
+  await nextTick();
+  const pane = document.querySelector('.settings-pane');
+  const label = [...pane.querySelectorAll('.settings-sec-title, .bold, label')].find(el => el.textContent.trim() === t(item.key));
+  const section = label?.closest('.settings-block, .settings-toggle-row') || label || pane;
+  if (section.closest('details')) section.closest('details').open = true;
+  section.scrollIntoView({ block: 'center' });
+  const control = section.querySelector('input:not([type=hidden]), button:not([disabled]), select, textarea') || section;
+  if (!control.matches('input,button,select,textarea')) control.tabIndex = -1;
+  control.focus({ preventScroll: true });
+}
+watch(settingsTab, async () => {
+  settingsQuery.value = '';
+  await nextTick();
+  document.querySelector('.settings-pane')?.scrollTo(0, 0);
+});
+const storageError = ref('');
+const pendingDirectory = ref('');
+const safety = ref(null);
+function confirmAction(message, action) {
+  if (safety.value) return Promise.resolve(false);
+  return new Promise(resolve => { safety.value = { message, action, resolve }; });
+}
+function decide(accepted) {
+  safety.value?.resolve(accepted);
+  safety.value = null;
+}
+function reportRemoval(result, message) {
+  const details = result.errors || [];
+  notify(message + (details.length ? ' · ' + t('partialFailure', { n: details.length }) + ' ' + details[0] : ''),
+    details.length ? 'error' : 'success');
+}
 const storageStats = ref({
   base_dir: '',
   instances_bytes: 0,
@@ -162,10 +264,12 @@ const orphanedBytes = computed(() => orphanedFolders.value.reduce((s, f) => s + 
 const deletingOrphanId = ref('');
 async function deleteOrphanedFolders(ids) {
   if (!tauri || !ids.length || deletingOrphanId.value) return;
+  if (isBusy.value || !await confirmAction(t('recoverPrompt', { n: ids.length }), t('recoverMove'))) return;
+  if (!await persistToDisk(true)) return;
   deletingOrphanId.value = ids.length === 1 ? ids[0] : 'all';
   try {
-    const freed = await invoke('delete_orphaned_instances', { ids });
-    notify(t('orphanedDeletedMsg', { size: fmtSize(freed) }), 'success');
+    await invoke('delete_orphaned_instances', { ids });
+    notify(t('recoverDone'), 'success');
     await loadStorageStats();
   } catch (e) {
     notify(String(e), 'error');
@@ -174,38 +278,44 @@ async function deleteOrphanedFolders(ids) {
   }
 }
 async function loadStorageStats() {
-  if (!tauri) return;
+  if (!tauri || storageStats.value.loading) return;
+  storageError.value = '';
   storageStats.value.loading = true;
   try {
     const res = await invoke('get_storage_stats');
     storageStats.value = { ...res, loading: false };
-  } catch {
+  } catch (e) {
+    storageError.value = String(e);
     storageStats.value.loading = false;
   }
 }
+const bootPending = ref(false);
 async function syncLaunchOnBoot() {
-  if (!tauri) return;
-  try { settings.value.launchOnBoot = Boolean(await invoke('get_launch_on_boot')); } catch {}
+  if (!tauri || bootPending.value) return;
+  bootPending.value = true;
+  try { settings.value.launchOnBoot = Boolean(await invoke('get_launch_on_boot')); }
+  catch (e) { notify(e, 'error'); }
+  finally { bootPending.value = false; }
 }
 async function toggleLaunchOnBoot() {
+  if (!tauri || bootPending.value) return;
+  bootPending.value = true;
   const next = !settings.value.launchOnBoot;
-  settings.value.launchOnBoot = next;
-  if (!tauri) return;
   try {
     await invoke('set_launch_on_boot', { enabled: next });
-  } catch (e) {
-    settings.value.launchOnBoot = !next;
-    notify(String(e), 'error');
-  }
+    settings.value.launchOnBoot = next;
+  } catch (e) { notify(e, 'error'); }
+  finally { bootPending.value = false; }
 }
-watch(settingsTab, (v) => { if (v === 'resources') loadStorageStats(); });
 function openSettings(tab = 'appearance') {
   settingsTab.value = tab || 'appearance';
   showSettingsModal.value = true;
+}
+watch([showSettingsModal, settingsTab], ([open, tab]) => {
+  if (!open) { settingsQuery.value = ''; appearanceInput.value = ''; return; }
   if (tab === 'resources') loadStorageStats();
   if (tab === 'behavior') syncLaunchOnBoot();
-}
-watch(settingsTab, (v) => { if (v === 'resources') loadStorageStats(); if (v === 'behavior') syncLaunchOnBoot(); });
+});
 const activeUsername = computed(() =>
   settings.value.accountType === 'elyby' && settings.value.elyby?.username
     ? settings.value.elyby.username
@@ -279,7 +389,7 @@ function onCustomBgSelected(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  if (!file.type || !file.type.startsWith('image/')) {
+  if (file.size > 12 * 1024 ** 2 || !/^image\/(png|jpeg|webp|gif|bmp|avif)$/i.test(file.type)) {
     notify(t('customBgInvalid'), 'error');
     return;
   }
@@ -287,6 +397,7 @@ function onCustomBgSelected(e) {
   reader.onload = () => {
     const img = new Image();
     img.onload = () => {
+      if (!img.naturalWidth || img.naturalWidth * img.naturalHeight > 40_000_000) return notify(t('customBgInvalid'), 'error');
       const maxW = 1920, maxH = 1080;
       const ratio = Math.min(1, maxW / img.width, maxH / img.height);
       const w = Math.max(1, Math.round(img.width * ratio));
@@ -356,6 +467,7 @@ function signOutElyby() {
 }
 const lang = computed(() => (settings.value.lang === 'en' ? 'en' : 'ru'));
 
+watch(lang, value => { document.documentElement.lang = value; }, { immediate: true });
 function t(key, vars = {}) {
   const dict = MESSAGES[lang.value] || MESSAGES.ru;
   let str = dict[key] ?? MESSAGES.ru[key] ?? key;
@@ -363,7 +475,8 @@ function t(key, vars = {}) {
   return str;
 }
 
-const instances = ref(load('mcl.instances', []));
+const localInstances = load('mcl.instances', []);
+const instances = ref(Array.isArray(localInstances) ? localInstances.filter(i => i?.id && typeof i.name === 'string') : []);
 const PALETTE = ['#1bd96a', '#4f9cff', '#c78aff', '#ffa347', '#ff496e', '#42e686', '#facc15', '#90c4ff'];
 const newId = () => 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const colorFor = (id) => PALETTE[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % PALETTE.length];
@@ -376,58 +489,60 @@ if (!instances.value.length && !load('mcl.seeded', false)) {
   });
   save('mcl.seeded', true);
 }
-const pinnedServers = ref(load('mcl.servers', []));
+const localServers = load('mcl.servers', []);
+const pinnedServers = ref(Array.isArray(localServers) ? localServers.filter(Boolean) : []);
 const activeServerModal = ref(null);
 let diskReady = false;
 let saveDiskTimer = null;
+let updateCheckTimer = null;
+const hydrationError = ref('');
+let writeQueue = Promise.resolve(true);
+let lastSaved = '';
 function persistToDisk(immediate = false) {
-  save('mcl.settings', settings.value);
-  save('mcl.instances', instances.value);
-  save('mcl.selected', selectedId.value);
-  save('mcl.servers', pinnedServers.value);
-  if (!diskReady || !tauri) return;
-  const payload = JSON.stringify({
-    settings: settings.value,
-    instances: instances.value,
-    selectedId: selectedId.value,
-    servers: pinnedServers.value,
-  });
-  if (immediate) {
-    invoke('save_launcher_data', { json: payload }).catch(() => {});
+  if (!diskReady) return Promise.resolve(false);
+  clearTimeout(saveDiskTimer);
+  if (!immediate) {
+    saveDiskTimer = setTimeout(() => persistToDisk(true), 200);
     return;
   }
-  clearTimeout(saveDiskTimer);
-  saveDiskTimer = setTimeout(() => {
-    invoke('save_launcher_data', { json: payload }).catch(() => {});
-  }, 150);
+  writeQueue = writeQueue.then(async () => {
+    const data = {
+      settings: normalizeSettings(defaults, settings.value),
+      instances: instances.value, selectedId: selectedId.value, servers: pinnedServers.value,
+    };
+    const json = JSON.stringify(data);
+    if (json === lastSaved) return true;
+    if (tauri) await invoke('save_launcher_data', { json });
+    else if (!Object.entries(data).every(([key, value]) => save('mcl.' + (key === 'selectedId' ? 'selected' : key), value))) {
+      throw new Error('localStorage');
+    }
+    lastSaved = json;
+    return true;
+  }).catch(e => {
+    notify(String(e).includes('STALE_SETTINGS') ? t('staleSettings') : t('saveFailed', { error: String(e) }), 'error', 'persistence');
+    return false;
+  });
+  return writeQueue;
 }
 async function hydrateFromDisk() {
   if (!tauri) { diskReady = true; return; }
   try {
     const raw = await invoke('load_launcher_data');
-    if (raw && raw.trim()) {
-      const data = JSON.parse(raw);
-      if (data.settings && typeof data.settings === 'object') {
-        settings.value = {
-          ...settings.value,
-          ...data.settings,
-          friendsServer: (data.settings.friendsServer || '').trim() || DEFAULT_FRIENDS_SERVER,
-          onboarded: Boolean(data.settings.onboarded),
-        };
-        if (!settings.value.onboarded) onboardNick.value = settings.value.username || 'Steve';
-      }
-      if (Array.isArray(data.instances)) {
-        instances.value = data.instances;
-      }
-      if (data.selectedId !== undefined) {
-        selectedId.value = data.selectedId;
-      }
-      if (Array.isArray(data.servers)) {
-        pinnedServers.value = data.servers;
-      }
+    if (raw) {
+      const data = parseSnapshot(raw, defaults);
+      settings.value = data.settings;
+      if (!data.settings.onboarded) onboardNick.value = data.settings.username;
+      instances.value = data.instances;
+      selectedId.value = data.selectedId;
+      targetId.value = data.selectedId;
+      pinnedServers.value = data.servers;
+      lastSaved = raw;
     }
-  } catch { /* ignore */ }
-  if (!settings.value.pcAccountV2) {
+  } catch (e) {
+    hydrationError.value = String(e);
+    return;
+  }
+  if (!settings.value.pcAccountV2 && !settings.value.pcToken && !settings.value.friendsToken) {
     settings.value.pcLogin = '';
     settings.value.pcToken = '';
     settings.value.friendsToken = '';
@@ -437,7 +552,7 @@ async function hydrateFromDisk() {
   }
   diskReady = true;
   if (appVersion.value) checkPostUpdateChangelog(appVersion.value);
-  setTimeout(() => checkAppUpdate(false), 1800);
+  if (!events.signal.aborted) updateCheckTimer = setTimeout(() => checkAppUpdate(false), 1800);
   if (!selectedId.value && instances.value[0]) selectedId.value = instances.value[0].id;
   if (!targetId.value) targetId.value = selectedId.value;
   persistToDisk(true);
@@ -480,9 +595,15 @@ function applyRoute(r) {
 /* Global status / toasts / progress                                   */
 /* ------------------------------------------------------------------ */
 const customStatus = ref('');
-const statusText = computed(() => customStatus.value || t('noActiveInstances'));
+const launches = reactive(Object.create(null));
+const activeIds = computed(() => Object.keys(launches));
+const phaseLabel = id => launches[id] ? t('phase_' + launches[id].phase) : '';
+const statusText = computed(() => {
+  const id = activeIds.value.at(-1);
+  return id ? [instById(id)?.name, phaseLabel(id)].filter(Boolean).join(' · ') : customStatus.value || t('noActiveInstances');
+});
 const busyCount = ref(0);
-const isBusy = computed(() => busyCount.value > 0 || runningIds.value.length > 0);
+const isBusy = computed(() => busyCount.value > 0 || activeIds.value.length > 0 || !!modOperation.value || liveApplyCount.value > 0);
 const toasts = ref([]);
 const progress = ref({ stage: 'done', done: 0, total: 0 });
 const runningIds = ref([]);
@@ -605,10 +726,16 @@ async function disableCulpritMod(item) {
 }
 function appendInstanceLog(id, line) {
   if (!id) return;
+  line = safeLog(line);
   const prev = logsByInstance.value[id] || '';
   let next = prev + line + '\n';
   if (next.length > 250000) next = next.slice(-180000);
   logsByInstance.value = { ...logsByInstance.value, [id]: next };
+}
+const followLogs = ref(true);
+function safeLog(value) {
+  const s = settings.value;
+  return redact(value, [s.elyby?.accessToken, s.pcToken, s.friendsToken]);
 }
 function clearCurrentLog() {
   const inst = routeInstance.value;
@@ -637,7 +764,8 @@ function saveCurrentLog() {
 
 const toastTimers = new Map();
 function notify(text, type = 'info', replaceKey = null) {
-  const str = String(text);
+  const str = safeLog(text);
+  replaceKey ||= type + ':' + str;
   const ttl = type === 'error' ? 9000 : 4500;
   if (replaceKey) {
     const existing = toasts.value.find(x => x.key === replaceKey);
@@ -645,7 +773,7 @@ function notify(text, type = 'info', replaceKey = null) {
       existing.text = str;
       existing.type = type;
       clearTimeout(toastTimers.get(existing.id));
-      toastTimers.set(existing.id, setTimeout(() => {
+      if (type !== 'error') toastTimers.set(existing.id, setTimeout(() => {
         toasts.value = toasts.value.filter(x => x.id !== existing.id);
         toastTimers.delete(existing.id);
       }, ttl));
@@ -655,7 +783,7 @@ function notify(text, type = 'info', replaceKey = null) {
   const id = Math.random();
   const next = [...toasts.value, { id, key: replaceKey, text: str, type }];
   toasts.value = next.length > 4 ? next.slice(-4) : next;
-  toastTimers.set(id, setTimeout(() => {
+  if (type !== 'error') toastTimers.set(id, setTimeout(() => {
     toasts.value = toasts.value.filter(x => x.id !== id);
     toastTimers.delete(id);
   }, ttl));
@@ -666,7 +794,7 @@ async function withBusy(fn) {
 }
 
 const progressPct = computed(() =>
-  progress.value.total > 0 ? Math.round((progress.value.done / progress.value.total) * 100) : 0);
+  progress.value.total > 0 ? Math.floor((progress.value.done / progress.value.total) * 100) : 0);
 const progressLabel = computed(() =>
   progress.value.stage === 'java' ? t('downloadingJava') : progress.value.stage === 'modpack' ? t('downloadingModpack') : t('downloadingGame'));
 const showProgress = computed(() => progress.value.stage !== 'done' && progress.value.total > 0);
@@ -674,25 +802,6 @@ const showProgress = computed(() => progress.value.stage !== 'done' && progress.
 /* Tasks popover */
 const tasks = ref([]);
 const tasksOpen = ref(false);
-const tasksPaused = ref(false);
-async function toggleTasksPause() {
-  tasksPaused.value = !tasksPaused.value;
-  if (tauri) {
-    try { await invoke('set_downloads_paused', { paused: tasksPaused.value }); } catch {}
-  }
-}
-async function cancelTaskItem(tk) {
-  if (!tk) return;
-  if (tk.onCancel) {
-    tk.onCancel();
-    return;
-  }
-  if (tauri) {
-    try { await invoke('cancel_downloads'); } catch {}
-  }
-  tasksPaused.value = false;
-  removeTask(tk.id);
-}
 const activeTasks = computed(() => tasks.value.filter(x => x.status === 'active'));
 const issueTasks = computed(() => tasks.value.filter(x => x.status === 'error'));
 const doneTasks = computed(() => tasks.value.filter(x => x.status === 'done'));
@@ -732,7 +841,6 @@ function updateTaskSpeed(tk, newBytes) {
   }
 }
 function startTask(title, subtitle, iconUrl = '', key = '', cancellable = false, onCancel = null) {
-  tasksPaused.value = false;
   const id = newId();
   tasks.value.unshift({
     id, key, title, subtitle, iconUrl, cancellable, onCancel,
@@ -741,26 +849,41 @@ function startTask(title, subtitle, iconUrl = '', key = '', cancellable = false,
   });
   return id;
 }
+async function controlPack(task, action) {
+  if (!task.transfer || task.pending || task.cancelled) return;
+  task.pending = true;
+  try {
+    const accepted = await invoke('control_pack', { taskId: task.id, action });
+    if (!accepted) return;
+    task.paused = action === 'paused';
+    task.cancelled = action === 'cancelled';
+    task.speedBps = task._lastTs = 0;
+  } catch (e) { notify(e, 'error'); }
+  finally { task.pending = false; }
+}
+function packIssue(taskId, error) {
+  if (String(error).includes('PACK_CANCELLED')) {
+    if (progress.value.task_id === taskId) progress.value = { stage: 'done' };
+    removeTask(taskId);
+    notify(t('packCancelled'));
+    return;
+  }
+  const reason = safeLog(error).replace('PACK_CONFLICT:', t('packConflict'));
+  finishTask(taskId, false, reason);
+  notify(t('errInstall', { e: reason }), 'error');
+}
 function finishTask(id, ok = true, errMsg = '') {
+  if (progress.value.task_id === id) progress.value = { stage: 'done' };
   const tItem = tasks.value.find(x => x.id === id);
   if (!tItem) return;
   if (!ok) {
     tItem.status = 'error';
-    if (errMsg) tItem.error = String(errMsg);
+    if (errMsg) tItem.error = safeLog(errMsg);
     return;
   }
   if (tItem.total > 0) tItem.done = tItem.total;
   if (tItem.bytesTotal > 0) tItem.bytesDone = tItem.bytesTotal;
-  const elapsed = performance.now() - (tItem._startedAt || 0);
-  const holdMs = Math.max(0, 450 - elapsed);
-  if (holdMs > 30) {
-    setTimeout(() => {
-      const cur = tasks.value.find(x => x.id === id);
-      if (cur && cur.status === 'active') cur.status = 'done';
-    }, holdMs);
-  } else {
-    tItem.status = 'done';
-  }
+  tItem.status = 'done';
 }
 function removeTask(id) {
   tasks.value = tasks.value.filter(x => x.id !== id);
@@ -778,11 +901,11 @@ const LOADER_NAMES = { fabric: 'Fabric', quilt: 'Quilt', vanilla: 'Vanilla', for
 const loaderName = (l) => LOADER_NAMES[l] || (l ? l.charAt(0).toUpperCase() + l.slice(1) : '');
 const specOf = (inst) => (inst.loader === 'vanilla' ? inst.version : `${inst.version}-${inst.loader}`);
 const instById = (id) => instances.value.find(i => i.id === id);
-const isRunning = (id) => runningIds.value.includes(id);
+const isRunning = id => Boolean(launches[id]);
 
 const recentInstances = computed(() =>
-  [...instances.value]
-    .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || (b.created || 0) - (a.created || 0))
+  instances.value.filter(i => !i.hidden)
+    .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || Number(b.id === selectedId.value) - Number(a.id === selectedId.value) || (b.created || 0) - (a.created || 0))
     .slice(0, 8));
 
 const libSearch = ref('');
@@ -790,7 +913,7 @@ const libLoader = ref('');
 const hiddenInstances = computed(() => instances.value.filter(i => i.hidden));
 function fmtPlaytime(ms) {
   const mins = Math.floor((ms || 0) / 60000);
-  if (mins < 60) return t('playtimeMins', { m: Math.max(1, mins) });
+  if (mins < 60) return t('playtimeMins', { m: mins || '< 1' });
   return t('playtimeHours', { h: Math.floor(mins / 60), m: mins % 60 });
 }
 const libraryList = computed(() => {
@@ -875,6 +998,7 @@ async function onLocalMrpack(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
+  if (file.size > 256 * 1024 ** 2) return notify(t('packLarge'), 'error');
   showCreate.value = false;
   const title = file.name.replace(/\.mrpack$/i, '');
   const id = newId();
@@ -891,6 +1015,7 @@ async function onLocalMrpack(e) {
   try {
     const buf = await file.arrayBuffer();
     const res = await withBusy(() => invoke('install_modpack_bytes', {
+      taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
       bytes: Array.from(new Uint8Array(buf)),
       instanceId: id,
     }));
@@ -906,10 +1031,8 @@ async function onLocalMrpack(e) {
     notify(t('installedModpack', { name: res.name || title, n: res.files_count }), 'success');
     if (route.value.name === 'instance' && route.value.id === id) refreshContent();
   } catch (err) {
-    finishTask(taskId, false, err);
+    packIssue(taskId, err);
     instances.value = instances.value.filter(i => i.id !== id);
-    try { await invoke('delete_instance_dir', { instanceId: id }); } catch { /* ignore */ }
-    notify(t('errInstall', { e: err }), 'error');
     if (route.value.name === 'instance' && route.value.id === id) go('home');
   }
 }
@@ -956,7 +1079,9 @@ async function resolveProjectTypes(slugs) {
 }
 const liveViews = ref({});
 const liveRequests = new Map();
-const liveTransfers = new Set();
+const liveTransfers = reactive(new Set());
+const liveSyncErrors = ref({});
+const liveHistory = ref(null);
 const liveTimers = new Map();
 const liveCreating = new Map();
 const liveApplyCount = ref(0);
@@ -1014,6 +1139,17 @@ function liveError(error) {
   if (message === 'LIVE_TOO_LARGE') return t('liveTooLarge');
   if (message === 'LIVE_SERVER_LIMIT') return t('liveServerLimit');
   if (message === 'LIVE_CONFLICT') return t('liveConflict');
+  if (message === 'Unknown share command') return t('liveHistoryUpgrade');
+  if (message === 'Shared pack not found') return t('livePackMissing');
+  if (message === 'Shared pack access denied') return t('liveForbidden');
+  const observedSize = /^LIVE_TOO_LARGE:(\d+)$/.exec(message);
+  if (observedSize) return t('liveObservedLimit', { size: fmtSize(Number(observedSize[1])) });
+  const code = {
+    LIVE_FORBIDDEN: 'liveForbidden', LIVE_PACK_MISSING: 'livePackMissing',
+    LIVE_SNAPSHOT_MISSING: 'liveSnapshotMissing', LIVE_TRANSFER_TIMEOUT: 'liveTransferTimeout',
+    LIVE_SERVER_ERROR: 'liveServerError',
+  }[message];
+  if (code) return t(code);
   return message;
 }
 
@@ -1030,37 +1166,55 @@ function queueLiveSync(inst) {
   }, 650));
 }
 
-async function syncLivePack(inst, discard = false) {
+function reportLiveSyncError(inst, error, phase, discard) {
+  const details = liveError(error);
+  liveSyncErrors.value[inst.id] = { phase, details, discard };
+  notify(details, 'error', 'live-' + inst.id);
+}
+
+async function syncLivePack(inst, discard = false, manual = false) {
   const link = inst.livePack;
-  if (!link || !liveReady(inst) || liveTransfers.has(inst.id) || !instById(inst.id)
-      || isRunning(inst.id) || busyCount.value > 0) return;
+  if (!link || liveTransfers.has(inst.id) || !instById(inst.id)) return;
+  if (!liveReady(inst) || isRunning(inst.id) || busyCount.value > 0) {
+    if (manual) reportLiveSyncError(inst, t(!liveReady(inst) ? 'liveSignIn' : 'liveBusy'), 'livePhaseStatus', discard);
+    return;
+  }
   liveTransfers.add(inst.id);
+  delete liveSyncErrors.value[inst.id];
+  let phase = 'livePhaseStatus';
   try {
     let remote = liveViews.value[link.id];
-    if (!remote || discard) {
+    if (!remote || discard || manual) {
       remote = await liveRequest('live_status', { id: link.id });
       recordLiveView(remote);
-      if (busyCount.value || isRunning(inst.id)) return;
+      if (busyCount.value || isRunning(inst.id)) {
+        if (manual) reportLiveSyncError(inst, t('liveBusy'), phase, discard);
+        return;
+      }
     }
     if (!discard && link.dirty && ['owner', 'editor'].includes(remote.role)) {
       if (remote.revision !== link.revision) {
-        notify(t('liveConflict'), 'error', 'live-' + inst.id);
-        return;
+        throw 'LIVE_CONFLICT';
       }
+      phase = 'livePhaseUpload';
       const generation = link.dirty;
       const published = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, link.revision) });
       link.revision = published.revision;
       if (link.dirty === generation) link.dirty = 0;
       recordLiveView(published);
       if (link.dirty) queueLiveSync(inst);
+      if (manual) notify(t('liveSynced'), 'success', 'live-' + inst.id);
       return;
     }
     if (remote.revision > link.revision || discard) {
+      phase = 'livePhaseDownload';
       await applyLiveRevision(inst, remote);
       if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);
+    } else if (manual) {
+      notify(t('liveSynced'), 'success', 'live-' + inst.id);
     }
   } catch (e) {
-    notify(liveError(e), 'error', 'live-' + inst.id);
+    reportLiveSyncError(inst, e, phase, discard);
     if (String(e) === 'LIVE_CONFLICT') {
       liveRequest('live_status', { id: link.id }).then(recordLiveView).catch(() => {});
     }
@@ -1069,10 +1223,52 @@ async function syncLivePack(inst, discard = false) {
   }
 }
 
+async function openLiveHistory(inst) {
+  const dialog = reactive({ inst, busy: true, error: '', entries: [], head: 0, selected: null });
+  liveHistory.value = dialog;
+  try {
+    const pack = await liveRequest('live_history', { id: inst.livePack.id });
+    recordLiveView(pack);
+    dialog.head = pack.revision;
+    dialog.entries = pack.history;
+  } catch (error) {
+    dialog.error = liveError(error);
+  } finally {
+    dialog.busy = false;
+  }
+}
+
+async function rollbackLiveHistory() {
+  const dialog = liveHistory.value;
+  const inst = dialog?.inst;
+  if (!inst?.livePack || !dialog.selected || dialog.busy || liveTransfers.has(inst.id)) return;
+  if (inst.livePack.dirty || isRunning(inst.id) || busyCount.value) {
+    dialog.error = t(inst.livePack.dirty ? 'liveRollbackDirty' : 'liveBusy');
+    return;
+  }
+  dialog.busy = true;
+  dialog.error = '';
+  try {
+    const pack = await liveRequest('live_rollback', {
+      id: inst.livePack.id, revision: dialog.selected, expectedRevision: dialog.head,
+    });
+    recordLiveView(pack);
+    dialog.entries = pack.history;
+    dialog.head = pack.revision;
+    dialog.selected = null;
+    await syncLivePack(inst, false, true);
+  } catch (error) {
+    dialog.error = liveError(error);
+  } finally {
+    dialog.busy = false;
+  }
+}
+
 async function applyLiveRevision(inst, remote) {
   liveApplyCount.value++;
   try {
-    await invoke('apply_live_pack', { transfer: liveTransferArgs(inst, remote.revision) });
+    const snapshot = await invoke('apply_live_pack', { transfer: liveTransferArgs(inst, remote.revision) });
+    if (snapshot) inst.livePack.localSnapshot = snapshot;
     inst.livePack.revision = remote.revision;
     inst.livePack.dirty = 0;
     inst.version = remote.version;
@@ -1219,9 +1415,8 @@ async function syncExistingInstance(inst, data, fromName = '') {
     const file = inst.installedFiles?.[slug];
     if (!file) continue;
     const folder = folderFor(inst.installedTypes?.[slug] || 'mod', inst) || `instances/${inst.id}/mods`;
-    try { await invoke('remove_content', { folder, fileName: file }); } catch {
-      try { await invoke('remove_content', { folder, fileName: file + '.disabled' }); } catch {}
-    }
+    try { await invoke('remove_content', { folder, fileName: file }); }
+    catch (e) { notify(t('errDelete', { e }), 'error'); return; }
     const copy = { ...(inst.installedFiles || {}) };
     delete copy[slug];
     inst.installedFiles = copy;
@@ -1328,10 +1523,14 @@ async function importShareCode(codeArg, fromOwner = '') {
   shareBusy.value = false;
   if (cancelled) {
     finishTask(shareTaskId, false, t('shareCancelled'));
+    if (tauri) {
+      if (!await persistToDisk(true)) return;
+      try { await invoke('delete_instance_dir', { instanceId: id }); }
+      catch (e) { notify(t('errDelete', { e }), 'error'); return; }
+    }
     instances.value = instances.value.filter(x => x.id !== id);
     if (selectedId.value === id) selectedId.value = instances.value[0]?.id || null;
     if (targetId.value === id) targetId.value = selectedId.value;
-    if (tauri) invoke('delete_instance_dir', { instanceId: id }).catch(() => {});
     if (route.value.name === 'instance' && route.value.id === id) go('library');
     notify(t('shareCancelled'), 'info', 'share-import');
     return;
@@ -1396,9 +1595,23 @@ let pendingPcAuthPayload = null;
 const friendsSend = (o) => { if (fws?.readyState === 1) fws.send(JSON.stringify(o)); };
 function sendPresence() {
   const name = runningIds.value.length ? instById(runningIds.value[0])?.name : null;
-  friendsSend({ t: 'presence', playing: name || null });
+  const sharePlaying = settings.value.sharePlaying;
+  friendsSend({ t: 'presence', sharePlaying, playing: sharePlaying ? name || null : null });
+}
+let authDeadline;
+let reconnectAttempt = 0;
+function failAuth() {
+  clearTimeout(authDeadline);
+  pendingPcAuthPayload = null;
+  if (!pcAuthForm.value.loading) return;
+  pcAuthForm.value.loading = false;
+  pcAuthForm.value.error = t('authTimeoutMsg');
+  pcAuthForm.value.password = '';
+  if (fws) { fws.onclose = null; fws.close(); fws = null; }
+  friendsStatus.value = 'error';
 }
 function submitPcAuth() {
+  if (pcAuthForm.value.loading) return;
   const login = (pcAuthForm.value.login || '').trim().replace(/^@+/, '');
   const password = pcAuthForm.value.password || '';
   if (!/^[a-zA-Z0-9_.\-]{3,24}$/.test(login)) {
@@ -1411,7 +1624,10 @@ function submitPcAuth() {
   }
   pcAuthForm.value.error = '';
   pcAuthForm.value.loading = true;
+  clearTimeout(fDebounce);
+  authDeadline = setTimeout(failAuth, 15000);
   pendingPcAuthPayload = {
+    sharePlaying: settings.value.sharePlaying,
     t: pcAuthForm.value.mode === 'register' ? 'register' : 'login',
     login,
     password,
@@ -1420,14 +1636,12 @@ function submitPcAuth() {
     accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
     bio: settings.value.friendBio || '',
   };
-  if (fws?.readyState === 1) {
-    fws.send(JSON.stringify(pendingPcAuthPayload));
-    pendingPcAuthPayload = null;
-  } else {
-    friendsConnect();
-  }
+  friendsConnect();
 }
 function logoutPcAccount() {
+  clearTimeout(authDeadline);
+  pendingPcAuthPayload = null;
+  pcAuthForm.value.loading = false;
   settings.value.pcLogin = '';
   settings.value.pcToken = '';
   pcAuthForm.value.password = '';
@@ -1438,7 +1652,7 @@ function logoutPcAccount() {
 function friendsConnect() {
   clearTimeout(fTimer);
   if (fws) { fws.onclose = null; fws.close(); fws = null; }
-  if (!settings.value.onboarded) return;
+  if (!diskReady || !settings.value.onboarded) return;
   if (!pendingPcAuthPayload && (!settings.value.pcLogin || !settings.value.pcToken)) {
     friendsStatus.value = 'auth_required';
     friendsState.value = { friends: [], requests: [], inbox: [] };
@@ -1458,7 +1672,7 @@ function friendsConnect() {
   const sendHello = (nameStr) => {
     if (settings.value.pcLogin && settings.value.pcToken) {
       ws.send(JSON.stringify({
-        t: 'auth_token',
+        t: 'auth_token', sharePlaying: settings.value.sharePlaying,
         login: settings.value.pcLogin,
         token: settings.value.pcToken,
         nick: activeUsername.value,
@@ -1479,6 +1693,7 @@ function friendsConnect() {
     }));
   };
   ws.onopen = () => {
+    if (fws !== ws) return;
     fFirstState = true;
     fRestoredSent = false;
     fHelloAcked = false;
@@ -1490,6 +1705,7 @@ function friendsConnect() {
     }
   };
   ws.onmessage = (e) => {
+    if (fws !== ws) return;
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'stats') {
@@ -1497,6 +1713,8 @@ function friendsConnect() {
       return;
     }
     if (m.t === 'auth_ok') {
+      clearTimeout(authDeadline);
+      reconnectAttempt = 0;
       pcAuthForm.value.loading = false;
       pcAuthForm.value.error = '';
       pcAuthForm.value.password = '';
@@ -1507,6 +1725,7 @@ function friendsConnect() {
       return;
     }
     if (m.t === 'auth_expired') {
+      clearTimeout(authDeadline);
       pcAuthForm.value.loading = false;
       if (settings.value.pcLogin && !pcAuthForm.value.login) {
         pcAuthForm.value.login = settings.value.pcLogin;
@@ -1585,6 +1804,7 @@ function friendsConnect() {
       }
     } else if (m.t === 'error') {
       if (pcAuthForm.value.loading) {
+        clearTimeout(authDeadline);
         pcAuthForm.value.loading = false;
         pcAuthForm.value.error = m.msg || '';
       }
@@ -1594,7 +1814,8 @@ function friendsConnect() {
   ws.onclose = () => {
     if (fws !== ws) return;
     friendsStatus.value = 'error';
-    fTimer = setTimeout(friendsConnect, 5000);
+    if (pcAuthForm.value.loading) { failAuth(); return; }
+    fTimer = setTimeout(friendsConnect, Math.min(30000, 2000 * 2 ** reconnectAttempt++) + Math.random() * 500);
   };
 }
 let fDebounce = null;
@@ -1612,8 +1833,8 @@ watch(() => [settings.value.accountType, settings.value.elyby?.username, setting
     });
   }
 });
-watch(runningIds, sendPresence, { deep: true });
-watch([runningIds, busyCount], () => {
+watch([runningIds, () => settings.value.sharePlaying], sendPresence, { deep: true });
+watch([activeIds, busyCount], () => {
   if (busyCount.value) return;
   for (const inst of instances.value) {
     if (inst.livePack && (inst.livePack.dirty || liveViews.value[inst.livePack.id]?.revision > inst.livePack.revision)) {
@@ -1777,11 +1998,15 @@ async function runImportInstance() {
   } catch (e) { notify(e, 'error'); }
 }
 async function deleteInstance(inst) {
-  try { await invoke('delete_instance_dir', { instanceId: inst.id }); } catch (e) { notify(e, 'error'); }
+  if (isBusy.value || !await persistToDisk(true)) return;
+  try { await invoke('delete_instance_dir', { instanceId: inst.id }); }
+  catch (e) { notify(e, 'error'); return; }
+  notify(t('recoverDone'), 'success');
   instances.value = instances.value.filter(i => i.id !== inst.id);
   if (selectedId.value === inst.id) selectedId.value = instances.value[0]?.id || null;
   if (targetId.value === inst.id) targetId.value = selectedId.value;
   confirmDelete.value = null;
+  await persistToDisk(true);
   go('library');
 }
 
@@ -1813,28 +2038,42 @@ async function installPreLaunchDepsAndPlay() {
     preLaunchInstalling.value = false;
   }
 }
-async function play(inst, serverOverride = '', skipDepCheck = false) {
-  if (isRunning(inst.id) || modOperation.value || liveApplyCount.value) return;
-  if (!skipDepCheck && tauri && inst.loader !== 'vanilla') {
-    try {
-      const deps = await invoke('check_missing_deps', { instanceId: inst.id, spec: specOf(inst) });
-      if (Array.isArray(deps) && deps.length > 0) {
+async function play(inst, serverOverride = '', skipDepCheck = false, confirmVersion = null) {
+  if (!inst || inst.installing || savingVersion.value || backingUpWorld.value || !diskReady || isRunning(inst.id) || modOperation.value || liveApplyCount.value) return;
+  const id = inst.id;
+  const operation = newId();
+  launches[id] = { operation, phase: 'checking', sent: false, stopped: false, spawned: false };
+  const launch = launches[id];
+  let retryVersion = null;
+  try {
+    if (!skipDepCheck && tauri && inst.loader !== 'vanilla') {
+      let deps;
+      try {
+        // The metadata request is read-only. Stop waiting immediately and ignore late results.
+        deps = await Promise.race([
+          invoke('check_missing_deps', { instanceId: id, spec: specOf(inst) }),
+          new Promise(resolve => { launch.stopChecking = resolve; }),
+        ]);
+      } catch (e) {
+        if (launch.stopped || !await confirmAction(t('checkSkipped') + ' ' + safeLog(e), t('play'))) return;
+      }
+      if (launch.stopped || !instById(id)) return;
+      if (Array.isArray(deps) && deps.length) {
         preLaunchDepsModal.value = { inst, serverOverride, deps };
         return;
       }
-    } catch { /* ignore */ }
-  }
-  selectedId.value = inst.id;
-  logsByInstance.value = { ...logsByInstance.value, [inst.id]: '' };
-  crashDismissed.value = { ...crashDismissed.value, [inst.id]: false };
-  inst.lastPlayed = Date.now();
-  customStatus.value = t('launching', { name: inst.name });
-  try {
-    await invoke('launch_instance', {
+    }
+    selectedId.value = id;
+    logsByInstance.value = { ...logsByInstance.value, [id]: '' };
+    crashDismissed.value = { ...crashDismissed.value, [id]: false };
+    launch.phase = 'preparing';
+    launch.sent = true;
+    const outcome = await invoke('launch_instance', {
+      operation, confirmVersion, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
       spec: specOf(inst),
       username: activeUsername.value.trim() || 'Steve',
       instanceId: inst.id,
-      memoryMb: Number(inst.memoryMb || settings.value.memoryMb),
+      memoryMb: memory(Number(inst.memoryMb || settings.value.memoryMb)),
       javaPath: inst.javaPath || settings.value.javaPath || '',
       sharedData: settings.value.sharedData !== false,
       launchOpts: {
@@ -1851,14 +2090,54 @@ async function play(inst, serverOverride = '', skipDepCheck = false) {
       discordLabel: inst.name || '',
       discordClientId: (settings.value.discordClientId || '').trim() || null,
     });
+    if (outcome.started != null) {
+      sessionTime(inst, outcome);
+      persistToDisk(true);
+    }
+    if (outcome.error) throw new Error(outcome.error);
+    if (outcome.phase === 'cancelled') notify(t('phase_cancelled'));
   } catch (e) {
-    appendInstanceLog(inst.id, `ERROR: ${e}`);
-    notify(t('errLaunch', { name: inst.name, e }), 'error');
-    go('instance', { id: inst.id, tab: 'logs' });
+    if (launch.stopped && !launch.sent) return;
+    const raw = safeLog(e?.message || e);
+    if (raw.startsWith('WORLD_CONFIRM:')) {
+      retryVersion = raw.slice('WORLD_CONFIRM:'.length);
+    } else {
+      const reason = raw.startsWith('WORLD_BUSY') ? t('worldBusy')
+        : raw.startsWith('WORLD_VERSION:') ? t('worldVersion', { version: raw.split(':')[1] })
+        : raw.startsWith('BUSY:') ? t('busyHint')
+        : raw.startsWith('JAVA_EXIT:') ? t('javaExit') + ' ' + raw.slice(10)
+        : phaseLabel(id) + ' · ' + raw;
+      appendInstanceLog(id, 'ERROR: ' + reason);
+      notify(t('errLaunch', { name: inst.name, e: reason }), 'error');
+      go('instance', { id, tab: 'logs' });
+    }
+  } finally {
+    if (launches[id]?.operation === operation) delete launches[id];
+    if (progress.value.operation === operation) progress.value = { stage: 'done' };
+    runningIds.value = runningIds.value.filter(x => x !== id);
+    if (launch.spawned && !runningIds.value.length && settings.value.focusOnExit && appWin) {
+      appWin.unminimize().then(() => appWin.setFocus()).catch(() => {});
+    }
+  }
+  if (retryVersion && await confirmAction(t('worldConfirm', { version: retryVersion }), t('play'))) {
+    if (instById(id)) return play(inst, serverOverride, true, retryVersion);
   }
 }
-async function stop(inst) {
-  try { await invoke('stop_instance', { instanceId: inst.id }); } catch (e) { notify(e, 'error'); }
+async function requestStop(id, launch) {
+  try {
+    await invoke('stop_instance', { instanceId: id, operation: launch.operation });
+  } catch (e) {
+    launch.stopped = false;
+    notify(e, 'error');
+  }
+}
+function stop(inst) {
+  const launch = launches[inst?.id];
+  if (!launch || launch.stopped) return;
+  launch.stopped = true;
+  launch.phase = 'stopping';
+  if (launch.sent) requestStop(inst.id, launch);
+  else launch.stopChecking?.();
 }
 const openFolder = (folder = '') => invoke('open_folder', { folder }).catch(e => notify(e, 'error'));
 const openUrl = (url) => invoke('open_url', { url }).catch(e => notify(e, 'error'));
@@ -1900,7 +2179,20 @@ const headerLabel = (h) => {
 const HIDDEN_TAGS = new Set(['babric', 'risugami', 'bta-babric', 'java-agent', 'ornithe', 'legacy-fabric', 'nilloader', 'modloader', 'rift', 'liteloader']);
 const LOADER_IDS = ['fabric', 'forge', 'neoforge', 'quilt', 'iris', 'optifine', 'canvas', 'vanilla'];
 
-const safeSvg = (s) => (typeof s === 'string' && s.trim().startsWith('<svg') && !/<script|on\w+=|javascript:/i.test(s)) ? s : '';
+const iconTags = new Set(['svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polygon', 'polyline', 'title']);
+const iconAttrs = new Set('xmlns viewBox width height d x y x1 y1 x2 y2 r rx ry cx cy points transform fill fill-rule stroke stroke-width stroke-linecap stroke-linejoin clip-rule opacity'.split(' '));
+function safeSvg(source) {
+  if (typeof source !== 'string' || source.length > 65536 || !source.trim().startsWith('<svg')) return '';
+  const root = new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
+  if (root.localName !== 'svg') return '';
+  for (const node of [root, ...root.querySelectorAll('*')]) {
+    if (!iconTags.has(node.tagName)) return '';
+    for (const attr of [...node.attributes]) {
+      if (!iconAttrs.has(attr.name) || /url\s*\(/i.test(attr.value)) node.removeAttribute(attr.name);
+    }
+  }
+  return root.outerHTML;
+}
 const tagIcons = ref({});
 const allHitTags = (hit) => (hit.display_categories?.length ? hit.display_categories : hit.categories || [])
   .filter(c => !HIDDEN_TAGS.has(c));
@@ -1921,7 +2213,9 @@ const gameVersions = ref([]);
 const categoryTags = ref([]);
 const loaderTags = ref([]);
 const mcList = ref([]);
-const mcCache = {};
+const mcCache = Object.create(null);
+const mcRequest = generation();
+const loadingVersions = ref(false);
 const releaseVersions = computed(() => {
   const list = mcList.value.filter(v => showSnapshots.value || v.kind === 'release').map(v => v.id);
   if (list.length) return list;
@@ -1929,21 +2223,30 @@ const releaseVersions = computed(() => {
   return fb.length ? fb : ['1.21.4', '1.21.1', '1.20.1'];
 });
 async function loadMcVersions(loader) {
+  const current = mcRequest();
+  loadingVersions.value = true;
   try {
     if (!mcCache[loader]) mcCache[loader] = await invoke('get_mc_versions', { loader });
+    if (!current()) return false;
     mcList.value = mcCache[loader];
+    return true;
   } catch (e) {
-    notify(t('errLoadVersions', { e }), 'error');
-  }
-  return releaseVersions.value;
+    if (current()) {
+      mcList.value = [];
+      notify(t('errLoadVersions', { e }), 'error');
+    }
+    return false;
+  } finally { if (current()) loadingVersions.value = false; }
 }
 async function onLoaderChange(target) {
-  await loadMcVersions(target.loader);
-  if (!releaseVersions.value.includes(target.version)) target.version = releaseVersions.value[0];
+  if (!await loadMcVersions(target.loader)) return;
+  if (releaseVersions.value.length && !releaseVersions.value.includes(target.version)) target.version = releaseVersions.value[0];
 }
 watch(showSnapshots, () => {
-  const target = showCreate.value ? newInst.value : routeInstance.value;
-  if (target && !releaseVersions.value.includes(target.version)) target.version = releaseVersions.value[0];
+  // A filter must never change the version of an existing instance.
+  if (!showCreate.value) return;
+  const target = newInst.value;
+  if (target && releaseVersions.value.length && !releaseVersions.value.includes(target.version)) target.version = releaseVersions.value[0];
 });
 async function loadTags() {
   const get = (kind) => invoke('get_tags', { kind }).catch(() => []);
@@ -2260,7 +2563,7 @@ function launchPinnedServer(srv) {
   activeServerModal.value = null;
   play(inst, srv.address);
 }
-async function copyText(text) {
+async function copyText(text, feedback) {
   const s = String(text ?? '');
   if (!s) return;
   try {
@@ -2273,10 +2576,12 @@ async function copyText(text) {
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    } catch {}
+      try {
+        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+      } finally { ta.remove(); }
+    } catch (error) { notify(error, 'error'); return; }
   }
+  if (feedback) notify(feedback, 'success');
 }
 async function copyServerIp(hOrAddr) {
   const addr = typeof hOrAddr === 'string' ? hOrAddr : await resolveServerAddress(hOrAddr);
@@ -2700,7 +3005,7 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
   go('instance', { id, tab: 'content' });
   try {
     const res = await withBusy(() => invoke('install_modpack', {
-      slug, instanceId: id, versionId: versionId || null,
+      slug, instanceId: id, versionId: versionId || null, taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
     }));
     const inst = instById(id);
     if (inst && !isExisting) {
@@ -2724,13 +3029,11 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
       }
     }
   } catch (e) {
-    finishTask(taskId, false, e);
+    packIssue(taskId, e);
     if (!isExisting) {
       instances.value = instances.value.filter(i => i.id !== id);
-      try { await invoke('delete_instance_dir', { instanceId: id }); } catch { /* ignore */ }
       if (route.value.name === 'instance' && route.value.id === id) go('home');
     }
-    notify(t('errInstall', { e }), 'error');
   } finally {
     installing.value = installing.value.filter(s => s !== key);
     customStatus.value = '';
@@ -2822,24 +3125,21 @@ function onInstallClick(slug, type, title, iconUrl = '') {
 function askUninstall(slug, type, title) {
   const inst = targetInstance.value;
   if (!inst) return;
-  confirmUninstall.value = { slug, type, title, instName: inst.name, file: inst.installedFiles?.[slug] || '' };
+  confirmUninstall.value = { slug, type, title, instanceId: inst.id, instName: inst.name, file: inst.installedFiles?.[slug] || '' };
   if (settings.value.skipMinorConfirm) doUninstall();
 }
 async function doUninstall() {
   const c = confirmUninstall.value;
-  const inst = targetInstance.value;
+  const inst = instById(c?.instanceId);
   confirmUninstall.value = null;
   if (!c || !inst) return;
   const folder = folderFor(c.type, inst);
   if (!folder || !c.file) { notify(t('errCantFindFile'), 'error'); return; }
   try {
-    try {
-      await invoke('remove_content', { folder, fileName: c.file });
-    } catch {
-      await invoke('remove_content', { folder, fileName: c.file + '.disabled' });
-    }
+    await invoke('remove_content', { folder, fileName: c.file });
   } catch (e) {
-    if (!/os error 2|не удается найти|No such file|cannot find/i.test(String(e))) notify(t('errDelete', { e }), 'error');
+    notify(t('errDelete', { e }), 'error');
+    return;
   }
   inst.installedFiles = Object.fromEntries(Object.entries(inst.installedFiles || {}).filter(([k]) => k !== c.slug));
   pushBuildSync(inst);
@@ -2891,7 +3191,11 @@ const projectTab = ref('desc');
 const projectLoading = ref(false);
 const onlyCompatible = ref(true);
 const showAllGv = ref(false);
+const newProjectRequest = generation();
 async function loadProject(slug) {
+  const current = newProjectRequest();
+  const valid = () => current() && route.value.name === 'project' && route.value.slug === slug;
+  projectDeps.value = [];
   projectTab.value = 'desc';
   project.value = null;
   projectVersions.value = [];
@@ -2902,6 +3206,7 @@ async function loadProject(slug) {
       invoke('get_project_detail', { slug }),
       invoke('get_project_versions', { slug }),
     ]));
+    if (!valid()) return;
     project.value = detail;
     projectVersions.value = vers;
     projectDeps.value = [];
@@ -2913,12 +3218,12 @@ async function loadProject(slug) {
           const p = await invoke('get_project_detail', { slug: d.project_id });
           return { ...p, depType: d.dependency_type };
         } catch { return null; }
-      })).then(items => { projectDeps.value = items.filter(Boolean); });
+      })).then(items => { if (valid()) projectDeps.value = items.filter(Boolean); });
     }
   } catch (e) {
-    notify(t('errLoadProject', { e }), 'error');
+    if (valid()) notify(t('errLoadProject', { e }), 'error');
   } finally {
-    projectLoading.value = false;
+    if (current()) projectLoading.value = false;
   }
 }
 const isVersionInstalled = (v) => {
@@ -2939,10 +3244,16 @@ const shownGameVersions = computed(() => {
 });
 
 /* markdown with sanitizing (descriptions are untrusted input) */
+const markdownParser = ref(null);
 const ALLOWED_TAGS = new Set(['P', 'BR', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'STRONG', 'EM', 'B', 'I', 'U', 'S', 'DEL', 'CODE', 'PRE', 'BLOCKQUOTE', 'A', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'CENTER', 'DIV', 'SPAN', 'DETAILS', 'SUMMARY', 'KBD', 'SUP', 'SUB', 'INPUT']);
 const ALLOWED_ATTRS = new Set(['href', 'src', 'alt', 'title', 'width', 'height', 'align', 'colspan', 'rowspan', 'type', 'checked', 'disabled']);
 function renderMarkdown(md) {
-  const html = marked.parse(md || '', { gfm: true });
+  if (!markdownParser.value) {
+    const fallback = document.createElement('p');
+    fallback.textContent = md || '';
+    return fallback.outerHTML;
+  }
+  const html = markdownParser.value(md || '', { gfm: true });
   const doc = new DOMParser().parseFromString(`<div id="r">${html}</div>`, 'text/html');
   const root = doc.getElementById('r');
   const walk = (node) => {
@@ -2955,6 +3266,7 @@ function renderMarkdown(md) {
         if (n === 'src' && !/^https:/i.test(a.value.trim())) el.removeAttribute(a.name);
       });
       if (el.tagName === 'A') { el.removeAttribute('target'); }
+      if (el.tagName === 'INPUT') { el.type = 'checkbox'; el.disabled = true; }
       if (el.tagName === 'IMG') el.setAttribute('loading', 'lazy');
       walk(el);
     });
@@ -2990,6 +3302,46 @@ const incompatibleList = ref([]);
 const checkingUpdates = ref(false);
 const updatingFiles = ref([]);
 const versionDirty = ref(false);
+const versionDraft = ref({ version: '', loader: 'vanilla', backup: true });
+const savingVersion = ref(false);
+const versionChanged = computed(() => routeInstance.value && (
+  versionDraft.value.version !== routeInstance.value.version ||
+  versionDraft.value.loader !== (routeInstance.value.loader || 'vanilla')
+));
+const backupScope = computed(() => t(settings.value.sharedData ? 'backupScopeShared' : 'backupScopeLocal'));
+function resetVersionDraft() {
+  const inst = routeInstance.value;
+  versionDraft.value = { version: inst?.version || '', loader: inst?.loader || 'vanilla', backup: true };
+  if (inst && instTab.value === 'options' && !showCreate.value) loadMcVersions(versionDraft.value.loader);
+}
+watch([() => routeInstance.value?.id, () => routeInstance.value?.version, () => routeInstance.value?.loader], resetVersionDraft, { immediate: true });
+watch(showCreate, open => {
+  if (!open && instTab.value === 'options' && routeInstance.value) loadMcVersions(versionDraft.value.loader);
+});
+async function saveVersionDraft() {
+  const inst = routeInstance.value;
+  const draft = versionDraft.value;
+  if (!inst || !versionChanged.value || inst.livePack || isBusy.value || savingVersion.value || loadingVersions.value) return;
+  savingVersion.value = true;
+  try {
+    if (!await persistToDisk(true)) return;
+    if (draft.backup && !await backupBeforeChange(inst)) return;
+    if (versionDraft.value !== draft || routeInstance.value !== inst || inst.livePack || isBusy.value) return;
+    const previous = { version: inst.version, loader: inst.loader };
+    Object.assign(inst, { version: draft.version, loader: draft.loader });
+    if (!await persistToDisk(true)) {
+      Object.assign(inst, previous);
+      return;
+    }
+    invalidateUpdatesCache(inst.id);
+    if (routeInstance.value !== inst) return;
+    updatesList.value = [];
+    incompatibleList.value = [];
+    missingDeps.value = [];
+    versionDirty.value = true;
+  } finally { savingVersion.value = false; }
+}
+
 const changelogModal = ref(null);
 
 const tabUpdates = computed(() => {
@@ -3108,17 +3460,22 @@ async function importContentFiles(inst, files) {
     const low = file.name.toLowerCase();
     try {
       if (low.endsWith('.mrpack')) {
+        if (file.size > 256 * 1024 ** 2) throw new Error(t('packLarge'));
         if (inst.livePack) {
           notify(t('liveImportPackSeparately'), 'error');
           continue;
         }
         const buf = await file.arrayBuffer();
-        const res = await withBusy(() => invoke('install_modpack_bytes', {
-          bytes: Array.from(new Uint8Array(buf)),
-          instanceId: inst.id,
-        }));
-        if (res.version) inst.version = res.version;
-        if (res.loader) inst.loader = res.loader;
+        const taskId = startTask(file.name, t('downloadingContent'));
+        try {
+          const res = await withBusy(() => invoke('install_modpack_bytes', {
+            taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
+            bytes: Array.from(new Uint8Array(buf)), instanceId: inst.id,
+          }));
+          if (res.version) inst.version = res.version;
+          if (res.loader) inst.loader = res.loader;
+          finishTask(taskId);
+        } catch (e) { packIssue(taskId, e); continue; }
         added++;
       } else if (low.endsWith('.jar')) {
         const buf = await file.arrayBuffer();
@@ -3176,6 +3533,10 @@ function formatUpdateDiff(u, targetMcVer = '') {
 const updatesCache = new Map();
 let updatesReqSeq = 0;
 function invalidateUpdatesCache(instId) {
+  if (routeInstance.value?.id === instId) {
+    updatesReqSeq++;
+    checkingUpdates.value = false;
+  }
   for (const k of updatesCache.keys()) {
     if (k.startsWith(`${instId}:`)) updatesCache.delete(k);
   }
@@ -3184,9 +3545,11 @@ async function checkUpdates(inst = routeInstance.value, showToast = false) {
   if (!inst || !tauri) return;
   const reqId = ++updatesReqSeq;
   const targetId = inst.id;
-  const cacheKey = `${targetId}:${specOf(inst)}`;
+  const spec = specOf(inst);
+  const cacheKey = targetId + ':' + spec;
   const cached = updatesCache.get(cacheKey);
   if (!showToast && cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    checkingUpdates.value = false;
     if (routeInstance.value?.id === targetId) {
       updatesList.value = cached.list;
       incompatibleList.value = cached.incompat;
@@ -3198,8 +3561,8 @@ async function checkUpdates(inst = routeInstance.value, showToast = false) {
     const res = await invoke('check_content_updates', { instanceId: targetId, spec: specOf(inst) });
     const list = Array.isArray(res) ? res : (res.updates || []);
     const incompat = Array.isArray(res) ? [] : (res.incompatible || []);
+    if (reqId !== updatesReqSeq || routeInstance.value?.id !== targetId || specOf(inst) !== spec) return;
     updatesCache.set(cacheKey, { ts: Date.now(), list, incompat });
-    if (reqId !== updatesReqSeq || routeInstance.value?.id !== targetId) return;
     updatesList.value = list;
     incompatibleList.value = incompat;
     if (showToast && !list.length && !incompat.length) notify(t('noUpdatesFound'), 'info');
@@ -3237,7 +3600,9 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
     const newFile = await withBusy(() => invoke('apply_content_update', { instanceId: inst.id, update: u }));
     const cleanNew = newFile.replace(/\.disabled$/, '');
     inst.installedFiles = { ...(inst.installedFiles || {}), [u.slug]: cleanNew };
-    updatesList.value = updatesList.value.filter(x => !(x.folder === u.folder && x.old_file === u.old_file));
+    if (routeInstance.value?.id === inst.id) {
+      updatesList.value = updatesList.value.filter(x => !(x.folder === u.folder && x.old_file === u.old_file));
+    }
     invalidateUpdatesCache(inst.id);
     if (!skipSync) pushBuildSync(inst);
     finishTask(taskId, true);
@@ -3248,8 +3613,11 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
     }
     return true;
   } catch (e) {
-    finishTask(taskId, false, e);
-    if (!silent) notify(t('errInstall', { e }), 'error');
+    const reason = String(e).includes('UPDATE_CHANGED') ? t('updateChanged')
+      : String(e).includes('UPDATE_CONFLICT') ? t('updateConflict') : e;
+    invalidateUpdatesCache(inst.id);
+    finishTask(taskId, false, reason);
+    if (!silent) notify(t('errInstall', { e: reason }), 'error');
     return false;
   } finally {
     updatingFiles.value = updatingFiles.value.filter(f => f !== u.old_file);
@@ -3334,15 +3702,18 @@ function openUpdatePreview(inst = routeInstance.value) {
   if (!inst || modOperation.value || !tabUpdates.value.length) return;
   updatePreviewModal.value = {
     inst,
+    backup: false,
     items: tabUpdates.value.map(u => ({ ...u, selected: true })),
   };
 }
 async function confirmUpdateSelected() {
   const modal = updatePreviewModal.value;
-  if (!modal || modOperation.value) return;
+  if (!modal || modOperation.value || backingUpWorld.value) return;
   const todo = modal.items.filter(x => x.selected);
-  updatePreviewModal.value = null;
   if (!todo.length) return;
+  if (modal.backup && !await backupBeforeChange(modal.inst)) return;
+  if (modal !== updatePreviewModal.value || modal.inst !== routeInstance.value) return;
+  updatePreviewModal.value = null;
   if (todo.every(u => u.folder === 'mods')) {
     if (isRunning(modal.inst.id)) {
       notify(t('closeGameForMods'), 'error');
@@ -3374,18 +3745,25 @@ const filteredContent = computed(() => {
   const q = contentSearch.value.trim().toLowerCase();
   return contentList.value.filter(c => !q || c.file_name.toLowerCase().includes(q));
 });
+const newContentRequest = generation();
 async function refreshContent() {
   const inst = routeInstance.value;
+  const kind = contentKind.value;
   if (!inst) return;
+  const current = newContentRequest();
+  const valid = () => current() && routeInstance.value?.id === inst.id && kind === contentKind.value;
   if (!contentList.value.length) contentLoading.value = true;
   try {
-    contentList.value = await invoke('list_content', { folder: `instances/${inst.id}/${contentKind.value}` });
+    const list = await invoke('list_content', { folder: 'instances/' + inst.id + '/' + kind });
+    if (!valid()) return;
+    contentList.value = list;
     scanInstalled(inst);
   } catch (e) {
+    if (!valid()) return;
     contentList.value = [];
     notify(e, 'error');
   } finally {
-    contentLoading.value = false;
+    if (current()) contentLoading.value = false;
   }
 }
 async function toggleContent(c) {
@@ -3407,6 +3785,11 @@ async function toggleContent(c) {
 }
 async function removeContent(c) {
   const inst = routeInstance.value;
+  if (!inst || isRunning(inst.id)) return;
+  const kind = contentKind.value;
+  if (!settings.value.skipMinorConfirm &&
+      !await confirmAction(t('uninstallModalTitle', { title: c.file_name }) + ' ' + t('recoverContent'), t('recoverMove'))) return;
+  if (routeInstance.value?.id !== inst.id || contentKind.value !== kind) return;
   try {
     await invoke('remove_content', { folder: `instances/${inst.id}/${contentKind.value}`, fileName: c.file_name });
     const base = c.file_name.replace(/\.disabled$/, '');
@@ -3423,7 +3806,7 @@ function setInstTab(tabName) {
   instTab.value = tabName;
   if (tabName === 'content') { refreshContent(); scanInstalled(routeInstance.value); checkUpdates(routeInstance.value); checkMissingDeps(routeInstance.value); }
   if (tabName === 'worlds' && routeInstance.value) loadWorldsAndShots(routeInstance.value);
-  if (tabName === 'options' && routeInstance.value) loadMcVersions(routeInstance.value.loader);
+  if (tabName === 'options' && routeInstance.value) loadMcVersions(versionDraft.value.loader);
 }
 
 /* Missing dependencies check */
@@ -3432,17 +3815,23 @@ const checkingDeps = ref(false);
 const installingDeps = ref(false);
 let depsReqSeq = 0;
 async function checkMissingDeps(inst = routeInstance.value) {
-  if (!inst || !tauri || inst.loader === 'vanilla') return;
+  if (!inst || !tauri) return;
   const reqId = ++depsReqSeq;
   const targetId = inst.id;
+  if (inst.loader === 'vanilla') {
+    checkingDeps.value = false;
+    if (routeInstance.value?.id === targetId) missingDeps.value = [];
+    return;
+  }
+  const spec = specOf(inst);
   checkingDeps.value = true;
   try {
     const deps = await invoke('check_missing_deps', { instanceId: targetId, spec: specOf(inst) });
-    if (reqId === depsReqSeq && routeInstance.value?.id === targetId) {
+    if (reqId === depsReqSeq && routeInstance.value?.id === targetId && specOf(inst) === spec) {
       missingDeps.value = deps;
     }
   } catch {
-    if (reqId === depsReqSeq && routeInstance.value?.id === targetId) {
+    if (reqId === depsReqSeq && routeInstance.value?.id === targetId && specOf(inst) === spec) {
       missingDeps.value = [];
     }
   } finally {
@@ -3472,20 +3861,44 @@ const backingUpWorld = ref('');
 const screenshotsList = ref([]);
 const screenshotsLoading = ref(false);
 const lightboxShot = ref(null);
+const newWorldRequest = generation();
 async function loadWorldsAndShots(inst = routeInstance.value) {
   if (!inst || !tauri) return;
   const sharedData = settings.value.sharedData !== false;
-  worldsLoading.value = true;
-  screenshotsLoading.value = true;
+  const current = newWorldRequest();
+  const loadList = async (command, list, loading) => {
+    loading.value = true;
+    list.value = [];
+    try {
+      const result = await invoke(command, { instanceId: inst.id, sharedData });
+      if (current() && routeInstance.value?.id === inst.id && settings.value.sharedData === sharedData) list.value = result;
+    } catch (e) {
+      if (current() && routeInstance.value?.id === inst.id) notify(e, 'error');
+    } finally { if (current()) loading.value = false; }
+  };
+  await Promise.all([loadList('list_worlds', worldsList, worldsLoading), loadList('list_screenshots', screenshotsList, screenshotsLoading)]);
+}
+watch(() => settings.value.sharedData, () => {
+  if (routeInstance.value && instTab.value === 'worlds') loadWorldsAndShots();
+});
+async function backupBeforeChange(inst) {
+  if (isBusy.value || backingUpWorld.value) { notify(t('busyHint')); return false; }
+  const sharedData = settings.value.sharedData !== false;
+  backingUpWorld.value = '*';
   try {
-    worldsList.value = await invoke('list_worlds', { instanceId: inst.id, sharedData });
-  } catch { worldsList.value = []; } finally { worldsLoading.value = false; }
-  try {
-    screenshotsList.value = await invoke('list_screenshots', { instanceId: inst.id, sharedData });
-  } catch { screenshotsList.value = []; } finally { screenshotsLoading.value = false; }
+    const n = await invoke('backup_instance_worlds', { instanceId: inst.id, sharedData });
+    if (n > 0) {
+      inst.lastWorldBackup = Date.now();
+      notify(t('backupsCompleted', { n }), 'success');
+    } else notify(t('noWorlds'));
+    return sharedData === settings.value.sharedData;
+  } catch (e) {
+    notify(String(e).includes('WORLD_BUSY') ? t('worldBusy') : t('backupStopped', { error: safeLog(e) }), 'error');
+    return false;
+  } finally { backingUpWorld.value = ''; }
 }
 async function doBackupWorld(inst, folder) {
-  if (!inst || backingUpWorld.value) return;
+  if (!inst || isBusy.value || backingUpWorld.value) return;
   backingUpWorld.value = folder;
   try {
     const file = await invoke('backup_world', {
@@ -3493,9 +3906,10 @@ async function doBackupWorld(inst, folder) {
       worldFolder: folder,
       sharedData: settings.value.sharedData !== false,
     });
+    inst.lastWorldBackup = Date.now();
     notify(t('backupCreated', { file }), 'success');
   } catch (e) {
-    notify(String(e), 'error');
+    notify(String(e).includes('WORLD_BUSY') ? t('worldBusy') : String(e), 'error');
   } finally {
     backingUpWorld.value = '';
   }
@@ -3533,6 +3947,12 @@ async function checkAppUpdate(manual = false) {
   }
 }
 const appChangelogModal = ref(null);
+let parserImport;
+watch([project, changelogModal, appChangelogModal], ([detail, log, release]) => {
+  if ((!detail && !log && !release) || parserImport) return;
+  parserImport = import('marked').then(({ marked }) => { markdownParser.value = marked.parse; })
+    .catch(() => { parserImport = null; });
+});
 function fmtReleaseDate(iso) {
   if (!iso) return '';
   try {
@@ -3609,7 +4029,7 @@ function checkPostUpdateChangelog(ver) {
 }
 
 async function installAppUpdate() {
-  if (!tauri || installingAppUpdate.value) return;
+  if (!tauri || installingAppUpdate.value || preventClose.value || !await persistToDisk(true)) return;
   installingAppUpdate.value = true;
   try {
     if (appUpdate.value) {
@@ -3629,12 +4049,14 @@ async function installAppUpdate() {
 /* Clear cache & storage cleanup */
 const clearingCache = ref(false);
 async function doCleanTargets(targets, key = 'all') {
-  if (!tauri || clearingCache.value || !targets.length) return;
+  if (!tauri || isBusy.value || clearingCache.value || !targets.length) return;
+  const labels = cleanupOptions.value.filter(o => targets.includes(o.key)).map(o => o.label).join(', ');
+  if (!await confirmAction(t('cleanupConfirm', { labels }), t('delete'))) return;
   clearingCache.value = true;
   cleaningKey.value = key;
   try {
-    const freed = await invoke('cleanup_storage', { targets });
-    notify(t('cacheCleared', { size: fmtSize(freed) }), 'success');
+    const result = await invoke('cleanup_storage', { targets });
+    reportRemoval(result, t('cacheCleared', { size: fmtSize(result.freed) }));
     await loadStorageStats();
   } catch (e) {
     notify(String(e), 'error');
@@ -3647,9 +4069,10 @@ async function changeAppDir() {
   if (!tauri) return;
   try {
     const picked = await invoke('pick_app_dir');
-    if (!picked) return;
+    if (!picked || !await confirmAction(t('dirConfirm', { path: picked }), t('changeDirBtn'))) return;
+    if (!await persistToDisk(true)) return;
     const saved = await invoke('set_app_dir', { path: picked });
-    storageStats.value.base_dir = saved;
+    pendingDirectory.value = saved;
     notify(t('dirChangedMsg', { path: saved }), 'success');
   } catch (e) {
     notify(String(e), 'error');
@@ -3657,10 +4080,12 @@ async function changeAppDir() {
 }
 async function deleteDownloadedVersion(verId) {
   if (!tauri || deletingVersionId.value) return;
+  if (isBusy.value || !await confirmAction(t('versionConfirm', { id: verId }), t('delete'))) return;
+  if (!await persistToDisk(true)) return;
   deletingVersionId.value = verId;
   try {
-    const freed = await invoke('delete_downloaded_version', { versionId: verId });
-    notify(t('versionDeletedMsg', { id: verId, size: fmtSize(freed) }), 'success');
+    const result = await invoke('delete_downloaded_version', { versionId: verId });
+    reportRemoval(result, t('versionDeletedMsg', { id: verId, size: fmtSize(result.freed) }));
     await loadStorageStats();
   } catch (e) {
     notify(String(e), 'error');
@@ -3680,13 +4105,43 @@ function addContent() {
 
 /* java check */
 const javaInfo = ref('');
-async function testJava(path) {
-  javaInfo.value = t('checking');
-  try { javaInfo.value = (await invoke('check_java', { path: path || '' })) || 'OK'; }
-  catch (e) { javaInfo.value = String(e); }
+const javaValid = ref(false);
+const javaRequest = generation();
+watch([() => routeInstance.value?.id, () => routeInstance.value?.javaPath, () => settings.value.javaPath, showSettingsModal], () => {
+  javaRequest();
+  javaInfo.value = '';
+  javaValid.value = false;
+});
+async function pickJava(target) {
+  const current = javaRequest();
+  javaInfo.value = '';
+  javaValid.value = false;
+  try {
+    const path = await invoke('pick_java');
+    if (path && current()) target.javaPath = path;
+  } catch (e) { if (current()) notify(e, 'error'); }
 }
-const RAM_TICKS = Array.from({ length: 16 }, (_, i) => (i + 1) * 1024);
-const ramPct = (mb) => Math.max(0, Math.min(100, ((Math.min(16384, Math.max(1024, Number(mb) || 4096)) - 1024) / (16384 - 1024)) * 100));
+async function testJava(path) {
+  const current = javaRequest();
+  javaInfo.value = t('checking');
+  javaValid.value = false;
+  try {
+    const version = await invoke('check_java', { path: path?.trim() || '' });
+    if (!current()) return;
+    javaInfo.value = version;
+    javaValid.value = true;
+  } catch (e) {
+    if (current()) javaInfo.value = t('javaCheckFailed', { error: safeLog(e) });
+  }
+}
+const physicalMb = ref(null);
+const recommended = computed(() => recommendedMemory(physicalMb.value));
+const excessive = value => physicalMb.value && value > Math.max(512, physicalMb.value - Math.max(2048, physicalMb.value * 0.2));
+const ramMax = computed(() => Math.min(65536, Math.max(
+  Math.floor((physicalMb.value || 16384) / 1024) * 1024, 8192, memory(settings.value.memoryMb),
+  memory(routeInstance.value?.memoryMb)
+)));
+const ramMarks = computed(() => ramMax.value <= 24576 ? [2048, 4096, 8192] : [8192, 16384, 24576]);
 const memLabel = (mb) => `${(mb / 1024).toFixed(1).replace('.0', '')} ${lang.value === 'ru' ? 'ГБ' : 'GB'}`;
 
 /* ------------------------------------------------------------------ */
@@ -3696,19 +4151,19 @@ const popular = ref([]);
 const newMods = ref([]);
 const popularModpacks = ref([]);
 const popularShaders = ref([]);
-async function loadPopular() {
-  try {
-    const [modsRes, newRes, packsRes, shadersRes] = await Promise.all([
-      invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:mod']]), index: 'downloads', limit: 12, offset: 0 }),
-      invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:mod']]), index: 'newest', limit: 12, offset: 0 }),
-      invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:modpack']]), index: 'downloads', limit: 12, offset: 0 }),
-      invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:shader']]), index: 'downloads', limit: 12, offset: 0 }),
-    ]);
-    popular.value = modsRes.hits;
-    newMods.value = newRes.hits;
-    popularModpacks.value = packsRes.hits;
-    popularShaders.value = shadersRes.hits;
-  } catch { /* offline: ignore */ }
+const shelfLoading = reactive({});
+async function loadPopular(only = '') {
+  const shelves = [['mod', 'downloads', popular], ['mod', 'newest', newMods],
+    ['modpack', 'downloads', popularModpacks], ['shader', 'downloads', popularShaders]];
+  await Promise.allSettled(shelves.map(async ([type, index, list]) => {
+    const key = type + index;
+    if ((only && key !== only) || shelfLoading[key]) return;
+    shelfLoading[key] = true;
+    try {
+      const result = await invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:' + type]]), index, limit: 12, offset: 0 });
+      list.value = result.hits || [];
+    } finally { shelfLoading[key] = false; }
+  }));
 }
 
 /* ------------------------------------------------------------------ */
@@ -3736,11 +4191,18 @@ const sidebarMode = computed(() => {
   const n = route.value.name;
   return n === 'browse' ? 'filters' : n === 'project' ? 'project' : 'general';
 });
+const hidden = ref(document.hidden);
+const effectsPaused = computed(() => hidden.value || runningIds.value.length > 0);
+const glassEnabled = computed(() => settings.value.theme === 'liquid-glass' && !settings.value.glassReduceTransparency && !effectsPaused.value);
+watch([effectsPaused, glassEnabled], () => {
+  document.documentElement.dataset.paused = String(effectsPaused.value);
+  document.documentElement.dataset.glass = glassEnabled.value ? 'full' : 'low';
+}, { immediate: true });
 const shellLaunching = ref(true);
 const shellExpanding = ref(false);
 onMounted(() => {
   requestAnimationFrame(() => {
-    setTimeout(() => { shellLaunching.value = false; }, 560);
+    setTimeout(() => { shellLaunching.value = false; }, 220);
   });
 });
 function onTitlebarDblClick(e) {
@@ -3748,43 +4210,83 @@ function onTitlebarDblClick(e) {
   toggleMax();
 }
 async function toggleMax() {
-  shellExpanding.value = true;
-  setTimeout(() => { shellExpanding.value = false; }, 300);
+  shellExpanding.value = document.documentElement.dataset.motion === 'full';
+  setTimeout(() => { shellExpanding.value = false; }, 200);
   await appWin?.toggleMaximize();
 }
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
-onMounted(() => {
-  window.addEventListener('planetcraft-error', (e) => {
+const preventClose = computed(() => bootPending.value || savingVersion.value || isBusy.value || activeTasks.value.length > 0 || shareBusy.value || !!backingUpWorld.value || clearingCache.value || !!deletingVersionId.value || !!deletingOrphanId.value);
+let closing = false;
+async function closeWindow() {
+  if (preventClose.value) {
+    notify(t('busyHint'));
+    return appWin?.minimize();
+  }
+  if (!hydrationError.value && !await persistToDisk(true) && !await confirmAction(t('unsavedExit'), t('closeLauncher'))) return;
+  closing = true;
+  try { await appWin?.close(); } catch (e) { closing = false; notify(e, 'error'); }
+}
+onBeforeUnmount(() => {
+  events.abort();
+  subscriptions.forEach(off => off());
+  clearTimeout(saveDiskTimer);
+  clearTimeout(updateCheckTimer);
+  clearTimeout(authDeadline);
+  clearTimeout(fTimer);
+  clearTimeout(fDebounce);
+  toastTimers.forEach(timer => clearTimeout(timer));
+  for (const timer of [createSearchTimer, searchTimer, browsePillTimer, ...liveTimers.values(), ...legacySyncTimers.values()]) clearTimeout(timer);
+  for (const req of liveRequests.values()) clearTimeout(req.timeout);
+  liveRequests.clear();
+  if (fws) { fws.onclose = null; fws.close(); fws = null; }
+});
+onMounted(async () => {
+  const on = (target, type, fn) => target.addEventListener(type, fn, { signal: events.signal });
+  on(window, 'planetcraft-error', (e) => {
     if (e?.detail) notify(String(e.detail), 'error');
   });
-  window.addEventListener('blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
+  on(window, 'blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
   const triggerRepaint = () => {
+    hidden.value = document.hidden;
     if (document.hidden) return;
     requestAnimationFrame(() => {
       document.documentElement.style.opacity = '0.999';
       requestAnimationFrame(() => { document.documentElement.style.opacity = ''; });
     });
   };
-  document.addEventListener('visibilitychange', triggerRepaint);
-  window.addEventListener('focus', triggerRepaint);
-  window.addEventListener('resize', () => { if (route.value.name === 'browse') updateBrowsePill(false); });
+  on(document, 'visibilitychange', triggerRepaint);
+  on(window, 'focus', triggerRepaint);
+  on(window, 'resize', () => { fitWindow(); if (route.value.name === 'browse') updateBrowsePill(false); });
   if (route.value.name === 'browse') nextTick(() => updateBrowsePill(false));
-  hydrateFromDisk();
-  window.addEventListener('beforeunload', () => persistToDisk(true));
+  const hydration = hydrateFromDisk();
+  on(window, 'beforeunload', () => persistToDisk(true));
   tagsPromise = loadTags();
-  window.addEventListener('mouseup', (e) => {
+  on(window, 'mouseup', (e) => {
     if (e.button === 3) { e.preventDefault(); back(); }
     else if (e.button === 4) { e.preventDefault(); forward(); }
   });
-  window.addEventListener('mousedown', (e) => {
+  on(window, 'mousedown', (e) => {
     if (e.button === 3 || e.button === 4) e.preventDefault();
     if (openDropdown.value && !e.target?.closest?.('.cselect')) openDropdown.value = null;
   });
-  window.addEventListener('keydown', (e) => {
+  on(window, 'keydown', async (e) => {
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+      e.preventDefault();
+      if (e.repeat || (e.key !== 'F5' && !import.meta.env.DEV)) return;
+      if (preventClose.value || installingAppUpdate.value) {
+        notify(t('busyHint'));
+        return;
+      }
+      const saved = hydrationError.value || await persistToDisk(true);
+      if (saved && !preventClose.value && !installingAppUpdate.value) window.location.reload();
+      return;
+    }
+    if (e.key === 'Escape' && safety.value) { decide(false); return; }
     if (e.key !== 'Escape' || modOperation.value || liveApplyCount.value) return;
+    if (liveHistory.value) { liveHistory.value = null; return; }
     if (discardLiveChanges.value) { discardLiveChanges.value = null; return; }
     if (rollbackTarget.value) { rollbackTarget.value = null; return; }
     if (lightboxShot.value) { lightboxShot.value = null; return; }
@@ -3812,14 +4314,23 @@ onMounted(() => {
   loadPopular();
   listen('mc-log', (e) => {
     const p = e.payload;
-    if (p && typeof p === 'object' && p.id) appendInstanceLog(p.id, p.line || '');
+    if (p?.id && launches[p.id]?.operation === p.operation) appendInstanceLog(p.id, p.line || '');
     else if (typeof p === 'string') appendInstanceLog(selectedId.value, p);
   });
   listen('mc-status', (e) => { customStatus.value = e.payload || ''; });
   listen('mc-progress', (e) => {
-    progress.value = e.payload;
-    const active = activeTasks.value.find(x => !x.key) || activeTasks.value[0];
+    const p = e.payload;
+    if (p.operation && launches[p.id]?.operation !== p.operation) return;
+    if (p.task_id && !activeTasks.value.some(task => task.id === p.task_id)) return;
+    if (p.stage !== 'done' || (p.operation && progress.value.operation === p.operation)
+        || (p.task_id && progress.value.task_id === p.task_id)) progress.value = p;
+    const active = p.task_id && activeTasks.value.find(x => x.id === p.task_id);
     if (active) {
+      active.transfer = p.stage === 'modpack';
+      if (p.stage === 'publishing') {
+        active.subtitle = t('packPublish');
+        active.speedBps = 0;
+      }
       if (e.payload.total > 0) {
         active.done = e.payload.done;
         active.total = e.payload.total;
@@ -3846,32 +4357,38 @@ onMounted(() => {
       updateTaskSpeed(tk, tk.bytesDone);
     }
   });
-  listen('mc-state', (e) => {
-    const { id, running } = e.payload;
-    if (running) {
+  listen('mc-state', ({ payload: { id, operation, phase } }) => {
+    const launch = launches[id];
+    if (!launch || launch.operation !== operation) return;
+    if (launch.stopped && ['preparing', 'starting', 'running'].includes(phase)) {
+      requestStop(id, launch);
+      return;
+    }
+    launch.phase = phase;
+    if (phase === 'running' && !launch.spawned) {
+      launch.spawned = true;
+      const inst = instById(id);
+      if (inst) inst.lastPlayed = Date.now();
       if (!runningIds.value.includes(id)) runningIds.value.push(id);
-      if (settings.value.minimizeOnLaunch && appWin) {
-        appWin.minimize().catch(() => {});
-      }
-    } else {
-      runningIds.value = runningIds.value.filter(x => x !== id);
-      if (runningIds.value.length === 0 && settings.value.focusOnExit !== false && appWin) {
-        appWin.unminimize().then(() => appWin.setFocus()).catch(() => {});
-      }
+      if (settings.value.minimizeOnLaunch && appWin) appWin.minimize().catch(() => {});
     }
   });
-  if (!selectedId.value && instances.value[0]) selectedId.value = instances.value[0].id;
-  if (!targetId.value) targetId.value = selectedId.value;
-  setTimeout(() => {
-    const sp = document.getElementById('splash');
-    if (sp) {
-      sp.classList.add('hide');
-      setTimeout(() => sp.remove(), 320);
-    }
-  }, 350);
+  if (appWin?.onCloseRequested) {
+    appWin.onCloseRequested(e => {
+      if (!closing) { e.preventDefault(); closeWindow(); }
+    }).then(off => events.signal.aborted ? off() : subscriptions.push(off)).catch(e => notify(e, 'error'));
+  }
+  if (tauri) invoke('physical_memory_mb').then(total => { physicalMb.value = total; }).catch(() => {});
+  await hydration;
+  await nextTick();
+  const sp = document.getElementById('splash');
+  if (sp) {
+    sp.classList.add('hide');
+    setTimeout(() => sp.remove(), 220);
+  }
 });
 watch(currentLogText, async () => {
-  if (instTab.value !== 'logs') return;
+  if (!followLogs.value || instTab.value !== 'logs') return;
   await nextTick();
   const el = document.querySelector('.logs-box');
   if (el) el.scrollTop = el.scrollHeight;
@@ -3886,9 +4403,9 @@ watch(currentLogText, async () => {
       <div class="custom-bg-img" :style="customBgStyle"></div>
       <div class="custom-bg-scrim" :style="customBgScrimStyle"></div>
     </div>
-    <GlassLens v-if="settings.theme === 'liquid-glass'" shared />
+    <GlassLens v-if="glassEnabled" shared />
     <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-wallpaper"
-                   :animated="!showSettingsModal" />
+                   :animated="!showSettingsModal && !effectsPaused" />
 
     <!-- ============ Title bar ============ -->
     <header class="titlebar" data-tauri-drag-region @dblclick="onTitlebarDblClick">
@@ -3909,7 +4426,7 @@ watch(currentLogText, async () => {
       <div class="tb-right" style="position:relative">
         <Snowflake v-if="settings.theme === 'seasonal'" class="seasonal-title-icon"
                    :size="16" aria-hidden="true" />
-        <button v-if="appUpdate" class="tb-update-btn" :disabled="installingAppUpdate"
+        <button v-if="appUpdate" class="tb-update-btn" :disabled="installingAppUpdate || preventClose"
                 :title="`v${appUpdate.version}${appUpdate.body ? ' — ' + appUpdate.body : ''}`" @click="installAppUpdate">
           <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
           <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
@@ -3967,26 +4484,30 @@ watch(currentLogText, async () => {
                     <div v-else class="task-ico ph"><Box :size="16" /></div>
                     <div class="grow" style="min-width:0">
                       <div class="contrast bold small truncate">{{ tk.title }}</div>
-                      <div class="secondary xs">{{ tasksPaused ? (lang === 'ru' ? 'На паузе' : 'Paused') : tk.subtitle }}</div>
+                      <div class="secondary xs">{{ tk.cancelled ? t('phase_stopping') : tk.paused ? t('packPaused') : tk.subtitle }}</div>
                     </div>
                     <div class="row gap-1" style="flex-shrink:0">
-                      <button v-if="!tk.cancellable" class="btn quiet icon sm task-mini-btn" :title="tasksPaused ? (lang === 'ru' ? 'Продолжить' : 'Resume') : (lang === 'ru' ? 'Пауза' : 'Pause')" @click.stop="toggleTasksPause">
-                        <Play v-if="tasksPaused" :size="12" />
-                        <Pause v-else :size="12" />
-                      </button>
-                      <button class="btn quiet icon sm task-mini-btn" :title="t('cancel')" @click.stop="cancelTaskItem(tk)">
+                      <template v-if="tk.transfer">
+                        <button class="btn quiet icon sm task-mini-btn" :disabled="tk.pending || tk.cancelled"
+                                :title="tk.paused ? t('packResume') : t('packPause')" @click.stop="controlPack(tk, tk.paused ? 'running' : 'paused')">
+                          <Play v-if="tk.paused" :size="13" /><Pause v-else :size="13" />
+                        </button>
+                        <button class="btn quiet icon sm task-mini-btn" :disabled="tk.pending || tk.cancelled"
+                                :title="t('cancel')" @click.stop="controlPack(tk, 'cancelled')"><X :size="13" /></button>
+                      </template>
+                      <button v-if="tk.onCancel" class="btn quiet icon sm task-mini-btn" :title="t('cancel')" @click.stop="tk.onCancel()">
                         <X :size="13" />
                       </button>
                     </div>
                   </div>
-                  <div class="bar" style="margin:0.5rem 0 0.25rem"><div class="bar-fill" :style="{ width: (tk.bytesTotal > 0 ? Math.min(100, Math.round((tk.bytesDone / tk.bytesTotal) * 100)) : tk.total > 0 ? Math.round((tk.done / tk.total) * 100) : 15) + '%' }"></div></div>
+                  <div v-if="tk.bytesTotal > 0 || tk.total > 0" class="bar" style="margin:0.5rem 0 0.25rem"><div class="bar-fill" :style="{ width: (tk.bytesTotal > 0 ? Math.min(100, Math.floor((tk.bytesDone / tk.bytesTotal) * 100)) : tk.total > 0 ? Math.floor((tk.done / tk.total) * 100) : 0) + '%' }"></div></div>
                   <div class="row space-between secondary xs" v-if="tk.bytesTotal > 0">
                     <span>{{ fmtBytes(tk.bytesDone) }} / {{ fmtBytes(tk.bytesTotal) }}</span>
-                    <span>{{ Math.min(100, Math.round((tk.bytesDone / tk.bytesTotal) * 100)) }}%</span>
+                    <span>{{ Math.min(100, Math.floor((tk.bytesDone / tk.bytesTotal) * 100)) }}%</span>
                   </div>
                   <div class="row space-between secondary xs" v-else-if="tk.total > 0">
                     <span>{{ tk.done }} / {{ tk.total }}</span>
-                    <span>{{ Math.round((tk.done / tk.total) * 100) }}%</span>
+                    <span>{{ Math.floor((tk.done / tk.total) * 100) }}%</span>
                   </div>
                 </div>
               </div>
@@ -4027,17 +4548,17 @@ watch(currentLogText, async () => {
         </div>
 
         <!-- Separate Running Instance pill -->
-        <button class="status-pill" :class="{ running: runningIds.length > 0 }" :title="statusText"
-                @click="runningIds.length ? go('instance', { id: runningIds[0], tab: 'logs' }) : go('library')">
-          <span class="dot" :class="{ on: runningIds.length > 0 }"></span>
-          <span class="truncate">{{ runningIds.length ? statusText : t('noActiveInstances') }}</span>
+        <button class="status-pill" :class="{ running: activeIds.length > 0 }" :title="statusText"
+                @click="activeIds.length ? go('instance', { id: activeIds.at(-1), tab: 'logs' }) : go('library')">
+          <span class="dot" :class="{ on: activeIds.length > 0 }"></span>
+          <span class="truncate">{{ statusText }}</span>
         </button>
 
         <button class="tb-arrow" :title="t('hideSidebarTitle')" @click="settings.hideSidebar = !settings.hideSidebar"><PanelRight :size="15" /></button>
         <div class="win-controls">
-          <button class="win-btn" @click="appWin?.minimize()"><Minus :size="16" /></button>
-          <button class="win-btn" @click="toggleMax"><Square :size="13" /></button>
-          <button class="win-btn close" @click="persistToDisk(true); appWin?.close()"><X :size="17" /></button>
+          <button class="win-btn" :aria-label="t('minimizeWindow')" @click="appWin?.minimize()"><Minus :size="16" /></button>
+          <button class="win-btn" :aria-label="t('maximizeWindow')" @click="toggleMax"><Square :size="13" /></button>
+          <button class="win-btn close" :aria-label="t('closeLauncher')" @click="closeWindow()"><X :size="17" /></button>
         </div>
       </div>
     </header>
@@ -4050,7 +4571,7 @@ watch(currentLogText, async () => {
       <div v-if="instances.length" class="nav-divider"></div>
       <div class="nav-instances">
         <button
-          v-for="inst in instances.slice(0, 6)" :key="inst.id" class="nav-inst"
+          v-for="inst in instances.filter(item => !item.hidden).slice(0, 6)" :key="inst.id" class="nav-inst"
           :class="{ selected: route.name === 'instance' && route.id === inst.id, running: isRunning(inst.id) }"
           :style="{ background: inst.iconUrl ? 'transparent' : colorFor(inst.id) }" :title="inst.name"
           @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })"
@@ -4084,12 +4605,12 @@ watch(currentLogText, async () => {
 
     <!-- ============ Content ============ -->
     <div class="contents" :class="{ 'hide-sb': settings.hideSidebar }">
-      <main ref="viewportRef" class="viewport">
+      <main ref="viewportRef" class="viewport" :class="{ 'viewport-home': route.name === 'home' }">
         <Transition name="page" mode="out-in">
           <!-- ---------- HOME ---------- -->
           <section v-if="route.name === 'home'" key="home" class="page">
             <div class="home-hero">
-              <GlassLens v-if="settings.theme === 'liquid-glass'" :bezel="32" :strength="66" />
+              <GlassLens v-if="glassEnabled" :bezel="32" :strength="66" />
               <div class="home-hero-text">
                 <h1 class="home-hero-title">{{ t('welcomeBack', { name: activeUsername }) }}</h1>
                 <p class="secondary small" style="margin:0.25rem 0 0">{{ instances.length ? `${t('navLibrary')}: ${instances.length}` : t('noInstancesYet') }}</p>
@@ -4104,25 +4625,28 @@ watch(currentLogText, async () => {
               <h2>{{ t('continuePlaying') }}</h2>
               <button v-if="instances.length" class="btn quiet sm" @click="go('library')">{{ t('navLibrary') }} <ChevronRight :size="14" /></button>
             </div>
-            <div v-if="!instances.length" class="empty home-empty">
+            <div v-if="!recentInstances.length" class="empty home-empty">
               <Box :size="40" class="secondary" />
               <p>{{ t('noInstancesYet') }}</p>
               <button class="btn brand" @click="openCreate"><Plus :size="16" /> {{ t('createInstanceBtn') }}</button>
             </div>
             <div v-else class="inst-grid" :class="{ 'compact-list': settings.compactLibrary }">
-              <div v-for="inst in recentInstances" :key="inst.id" class="inst-card" @click="go('instance', { id: inst.id, tab: 'content' })">
+              <div v-for="(inst, index) in recentInstances" :key="inst.id" class="inst-card" tabindex="0" @keydown.enter.self="go('instance', { id: inst.id, tab: 'content' })" :class="{ featured: index === 0 }" @click="go('instance', { id: inst.id, tab: 'content' })">
                 <div class="inst-icon" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), overflow: 'hidden' }"><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></div>
                 <div class="grow">
                   <div class="contrast xbold truncate">{{ inst.name }}</div>
                   <div class="secondary small truncate">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
-                  <div class="secondary xs truncate">{{ inst.lastPlayed ? t('playedRel', { rel: fmtRel(inst.lastPlayed) }) : t('neverPlayed') }}<template v-if="settings.showPlaytime && inst.playtimeMs"> · {{ fmtPlaytime(inst.playtimeMs) }}</template></div>
+                  <div class="secondary xs inst-time">
+                    <span>{{ phaseLabel(inst.id) || (inst.lastPlayed ? fmtRel(inst.lastPlayed) : t('neverPlayed')) }}</span>
+                    <span v-if="settings.showPlaytime && inst.playtimeMs"><Clock aria-hidden="true" :size="12" /> {{ fmtPlaytime(inst.playtimeMs) }}</span>
+                  </div>
                 </div>
-                <button v-if="!isRunning(inst.id)" class="play-fab" :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
-                <button v-else class="play-fab stop" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
+                <button v-if="!isRunning(inst.id)" class="play-fab" :disabled="inst.installing" :aria-label="t('play') + ' · ' + inst.name"  :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
+                <button v-else class="play-fab stop" :disabled="launches[inst.id]?.stopped" :aria-label="t('stop') + ' · ' + inst.name" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
               </div>
             </div>
 
-            <div v-for="sec in [
+            <div v-for="(sec, index) in [
               { title: t('popularMods'), items: popular, type: 'mod', sort: 'downloads' },
               { title: t('newMods'), items: newMods, type: 'mod', sort: 'newest' },
               { title: t('popularModpacks'), items: popularModpacks, type: 'modpack', sort: 'downloads' },
@@ -4132,13 +4656,19 @@ watch(currentLogText, async () => {
                 <h2>{{ sec.title }}</h2>
                 <button class="btn quiet sm" @click="openBrowse(null, sec.type, sec.sort)">{{ t('seeAll') }} <ChevronRight :size="14" /></button>
               </div>
-              <div v-if="!sec.items.length" class="popular-grid-4">
+              <div v-if="!sec.items.length && !shelfLoading[sec.type + sec.sort]" class="row gap-3 secondary small">
+                {{ t('shelfUnavailable') }}
+                <button class="btn quiet sm" @click="loadPopular(sec.type + sec.sort)"><RefreshCw :size="14" /> {{ t('shelfRetry') }}</button>
+              </div>
+              <div v-else-if="!sec.items.length" class="popular-grid-4">
                 <div v-for="n in 4" :key="n" class="pop-card skeleton" style="height:11.5rem"></div>
               </div>
-              <div v-else class="pop-shelf" tabindex="0" :aria-label="sec.title">
+              <div v-else class="pop-shelf" :class="{ 'pop-shelf-right': index % 2 === 1 }" tabindex="0" :aria-label="sec.title">
                 <div class="pop-track">
-                  <button v-for="(h, index) in [...sec.items, ...sec.items]" :key="index"
-                          :aria-hidden="index >= sec.items.length || undefined" :tabindex="index >= sec.items.length ? -1 : undefined" type="button" class="pop-card" @click="openProject(h.slug)">
+                  <button v-for="(h, cardIndex) in [...sec.items, ...sec.items]" :key="cardIndex" type="button"
+                          class="pop-card" :class="{ 'pop-copy': cardIndex >= sec.items.length }"
+                          :aria-hidden="cardIndex >= sec.items.length || undefined"
+                          :tabindex="cardIndex >= sec.items.length ? -1 : undefined" @click="openProject(h.slug)">
                     <img v-if="h.icon_url" :src="h.icon_url" alt="" loading="lazy" class="pop-icon" />
                     <div v-else class="pop-icon ph"><Box :size="26" /></div>
                     <div class="contrast xbold truncate pop-title">{{ h.title }}</div>
@@ -4170,16 +4700,19 @@ watch(currentLogText, async () => {
               <Box :size="40" class="secondary" />
               <p>{{ t('noInstancesFound') }}</p>
             </div>
-            <div v-else class="inst-grid">
-              <div v-for="inst in libraryList" :key="inst.id" class="inst-card" @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })">
+            <div v-else class="inst-grid" :class="{ 'compact-list': settings.compactLibrary }">
+              <div v-for="inst in libraryList" :key="inst.id" class="inst-card" tabindex="0" @keydown.enter.self="go('instance', { id: inst.id, tab: 'content' })" @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })">
                 <div class="inst-icon" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), overflow: 'hidden' }"><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></div>
                 <div class="grow">
                   <div class="contrast xbold truncate">{{ inst.name }}</div>
                   <div class="secondary small truncate">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
-                  <div class="secondary xs truncate">{{ inst.lastPlayed ? t('playedRel', { rel: fmtRel(inst.lastPlayed) }) : t('neverPlayed') }}</div>
+                  <div class="secondary xs inst-time">
+                    <span>{{ phaseLabel(inst.id) || (inst.lastPlayed ? fmtRel(inst.lastPlayed) : t('neverPlayed')) }}</span>
+                    <span v-if="settings.showPlaytime && inst.playtimeMs"><Clock aria-hidden="true" :size="12" /> {{ fmtPlaytime(inst.playtimeMs) }}</span>
+                  </div>
                 </div>
-                <button v-if="!isRunning(inst.id)" class="play-fab" :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
-                <button v-else class="play-fab stop" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
+                <button v-if="!isRunning(inst.id)" class="play-fab" :disabled="inst.installing" :aria-label="t('play') + ' · ' + inst.name"  :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
+                <button v-else class="play-fab stop" :disabled="launches[inst.id]?.stopped" :aria-label="t('stop') + ' · ' + inst.name" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
               </div>
             </div>
           </section>
@@ -4212,12 +4745,12 @@ watch(currentLogText, async () => {
                   <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }"></span>
                   {{ loaderName(routeInstance.loader) }} {{ routeInstance.version }}
                   <span>·</span>
-                  <span>{{ routeInstance.lastPlayed ? t('playedRel', { rel: fmtRel(routeInstance.lastPlayed) }) : t('neverPlayed') }}</span>
+                  <span>{{ phaseLabel(routeInstance.id) || (routeInstance.lastPlayed ? t('playedRel', { rel: fmtRel(routeInstance.lastPlayed) }) : t('neverPlayed')) }}<template v-if="settings.showPlaytime && routeInstance.playtimeMs"> · {{ fmtPlaytime(routeInstance.playtimeMs) }}</template></span>
                 </div>
               </div>
               <button v-if="routeInstance.installing" class="btn brand lg" disabled><RefreshCw :size="18" class="spin" /> {{ t('installingBtn') }}</button>
               <button v-else-if="!isRunning(routeInstance.id)" class="btn brand lg" @click="play(routeInstance)"><Play :size="18" /> {{ t('play') }}</button>
-              <button v-else class="btn red lg" @click="stop(routeInstance)"><Square :size="14" fill="currentColor" /> {{ t('stop') }}</button>
+              <button v-else class="btn red lg" :disabled="launches[routeInstance.id]?.stopped" @click="stop(routeInstance)"><Square :size="14" fill="currentColor" /> {{ t('stop') }}</button>
               <button class="btn icon lg" :title="t('shareCodeBtn')" @click="copyShareCode(routeInstance)"><LinkIcon :size="18" /></button>
               <button class="btn icon lg" :title="t('openFolder')" @click="openFolder(`instances/${routeInstance.id}`)"><FolderOpen :size="18" /></button>
             </div>
@@ -4327,7 +4860,7 @@ watch(currentLogText, async () => {
                         {{ updatingFiles.includes(c.file_name) && modPct(c.file_name) ? `${modPct(c.file_name)}%` : `${t('updateBtn')} ${formatUpdateDiff(updateForFile(c.file_name), routeInstance.version)}` }}
                       </button>
                     </template>
-                    <button class="toggle" :class="{ on: c.enabled }" :title="c.enabled ? t('disable') : t('enable')" @click="toggleContent(c)"></button>
+                    <button class="toggle" role="switch" :aria-checked="c.enabled" :aria-label="c.file_name" :class="{ on: c.enabled }" :title="c.enabled ? t('disable') : t('enable')" @click="toggleContent(c)"></button>
                     <button class="btn quiet icon sm" :title="t('delete')" @click="removeContent(c)"><Trash2 :size="16" /></button>
                   </div>
                 </div>
@@ -4342,6 +4875,10 @@ watch(currentLogText, async () => {
                       <button class="btn quiet icon sm" @click="loadWorldsAndShots(routeInstance)"><RefreshCw :size="15" :class="{ spin: worldsLoading }" /></button>
                     </div>
                   </div>
+                  <div class="secondary xs" style="margin-bottom:.6rem">
+                    {{ t(settings.sharedData ? 'worldsShared' : 'worldsLocal') }}
+                    <span v-if="routeInstance.lastWorldBackup"> · {{ t('lastWorldBackup', { date: fmtRel(routeInstance.lastWorldBackup) }) }}</span>
+                  </div>
                   <div v-if="worldsLoading" class="empty" style="padding:1.5rem"><RefreshCw :size="24" class="spin secondary" /></div>
                   <div v-else-if="!worldsList.length" class="secondary small">{{ t('noWorlds') }}</div>
                   <div v-else class="worlds-grid">
@@ -4352,7 +4889,7 @@ watch(currentLogText, async () => {
                         <div class="contrast bold truncate selectable">{{ w.folder }}</div>
                         <div class="secondary xs">{{ fmtSize(w.size_bytes) }}<template v-if="w.modified_ms"> · {{ fmtRel(w.modified_ms) }}</template></div>
                       </div>
-                      <button class="btn sm" :disabled="!!backingUpWorld" @click="doBackupWorld(routeInstance, w.folder)">
+                      <button class="btn sm" :disabled="isBusy || !!backingUpWorld" @click="doBackupWorld(routeInstance, w.folder)">
                         <RefreshCw v-if="backingUpWorld === w.folder" :size="14" class="spin" />
                         <Archive v-else :size="14" />
                         {{ backingUpWorld === w.folder ? t('backingUp') : t('backupWorldBtn') }}
@@ -4411,6 +4948,7 @@ watch(currentLogText, async () => {
               <div v-else-if="instTab === 'logs'" key="tab-logs">
                 <div class="logs-toolbar">
                   <div class="row gap-2">
+                    <label class="row gap-2 small"><input type="checkbox" v-model="followLogs" /> {{ t('followLogs') }}</label>
                     <button class="btn sm" :disabled="!currentLogText" @click="copyCurrentLog"><Copy :size="14" /> {{ t('copyLog') }}</button>
                     <button class="btn sm" :disabled="!currentLogText" @click="saveCurrentLog"><Download :size="14" /> {{ t('saveLog') }}</button>
                     <button class="btn quiet sm" :disabled="!currentLogText" @click="clearCurrentLog"><Trash2 :size="14" /> {{ t('clearLog') }}</button>
@@ -4447,11 +4985,11 @@ watch(currentLogText, async () => {
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('versionAndLoader') }}</div>
                   <div class="row gap-3">
-                    <select v-model="routeInstance.version" :disabled="Boolean(routeInstance.livePack)" class="input" @change="versionDirty = true">
-                      <option v-if="!releaseVersions.includes(routeInstance.version)" :value="routeInstance.version">{{ routeInstance.version }}</option>
+                    <select v-model="versionDraft.version" :aria-label="t('versionField')" :disabled="Boolean(routeInstance.livePack) || isBusy || savingVersion || loadingVersions" class="input">
+                      <option v-if="!releaseVersions.includes(versionDraft.version)" :value="versionDraft.version">{{ versionDraft.version }}</option>
                       <option v-for="v in releaseVersions" :key="v" :value="v">{{ v }}</option>
                     </select>
-                    <select v-model="routeInstance.loader" :disabled="Boolean(routeInstance.livePack)" class="input" @change="onLoaderChange(routeInstance); versionDirty = true">
+                    <select v-model="versionDraft.loader" :aria-label="t('loaderField')" :disabled="Boolean(routeInstance.livePack) || isBusy || savingVersion" class="input" @change="onLoaderChange(versionDraft)">
                       <option value="vanilla">Vanilla</option>
                       <option value="fabric">Fabric</option>
                       <option value="forge">Forge</option>
@@ -4461,10 +4999,17 @@ watch(currentLogText, async () => {
                       <option value="quilt">Quilt</option>
                     </select>
                   </div>
-                  <label class="row gap-2 small secondary" style="margin-top:0.75rem; cursor:pointer" @click="showSnapshots = !showSnapshots">
-                    <span class="checkbox" :class="{ checked: showSnapshots }"><Check :size="14" /></span> {{ t('showSnapshots') }}
+                  <label class="row gap-2 small secondary" style="margin-top:0.75rem">
+                    <input type="checkbox" v-model="showSnapshots" :disabled="savingVersion" /> {{ t('showSnapshots') }}
                   </label>
-                  <div v-if="versionDirty" class="target-banner update-banner" style="margin-top:0.75rem; margin-bottom:0">
+                  <div v-if="versionChanged && !routeInstance.livePack" class="col gap-2" style="margin-top:.75rem">
+                    <label class="row gap-2 small"><input type="checkbox" v-model="versionDraft.backup" :disabled="savingVersion" /> {{ backupScope }}</label>
+                    <div class="row gap-2">
+                      <button class="btn brand sm" :disabled="isBusy || savingVersion || loadingVersions" @click="saveVersionDraft">{{ backingUpWorld ? t('backingUp') : t('applyVersion') }}</button>
+                      <button class="btn quiet sm" :disabled="savingVersion" @click="resetVersionDraft">{{ t('cancel') }}</button>
+                    </div>
+                  </div>
+                  <div v-if="versionDirty && !versionChanged" class="target-banner update-banner" style="margin-top:0.75rem; margin-bottom:0">
                     <ArrowUpCircle :size="16" class="brand-text" />
                     <span class="grow small">{{ t('versionChangedHint', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}` }) }}</span>
                     <button class="btn brand sm" @click="runUpdateForNewVersion(routeInstance)">{{ t('updateForNewVer', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}` }) }}</button>
@@ -4472,32 +5017,34 @@ watch(currentLogText, async () => {
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('memoryLabel') }}</div>
+                  <span v-if="!routeInstance.memoryMb" class="secondary xs">{{ t('inherited') }}</span>
+                  <span v-if="excessive(routeInstance.memoryMb || settings.memoryMb)" class="xs">{{ t('ramWarning', { amount: memLabel(physicalMb) }) }}</span>
                   <div class="row gap-3" style="align-items:flex-start">
                     <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">512 MB</span>
                     <div class="ram-slider-wrap grow">
                       <div class="ram-track-box">
                         <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (16384 - 512)) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (16384 - 512)) * 100)) + '%' }"></div>
+                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
                         </div>
-                        <input type="range" min="512" max="16384" step="256" class="ram-native-input"
-                               :value="Math.min(16384, Math.max(512, routeInstance.memoryMb || settings.memoryMb))"
+                        <input type="range" min="512" :max="ramMax" step="256" :aria-label="t('memoryLabel')" class="ram-native-input"
+                               :value="Math.min(ramMax, Math.max(512, routeInstance.memoryMb || settings.memoryMb))"
                                @input="routeInstance.memoryMb = Number($event.target.value)" />
                       </div>
                       <div class="ram-marks">
-                        <button v-for="mb in [2048, 4096, 8128]" :key="mb" type="button" class="ram-mark"
+                        <button v-for="mb in ramMarks" :key="mb" type="button" class="ram-mark"
                                 :class="{ active: (routeInstance.memoryMb || settings.memoryMb) === mb }"
-                                :style="{ left: ((mb - 512) / (16384 - 512) * 100) + '%' }"
+                                :style="{ left: ((mb - 512) / (ramMax - 512) * 100) + '%' }"
                                 @click="routeInstance.memoryMb = mb">
                           <span class="ram-mark-dot"></span>
                           <span class="ram-mark-lbl">{{ mb }}</span>
                         </button>
                       </div>
                     </div>
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">16 GB</span>
-                    <input type="number" min="512" max="32768" step="256" class="input" style="width:5.2rem;text-align:center"
+                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">{{ memLabel(ramMax) }}</span>
+                    <input type="number" min="512" max="65536" step="256" :aria-label="t('memoryLabel')" class="input" style="width:5.2rem;text-align:center"
                            :value="routeInstance.memoryMb || settings.memoryMb"
-                           @input="routeInstance.memoryMb = Math.max(512, Number($event.target.value) || settings.memoryMb)" />
+                           @change="routeInstance.memoryMb = memory($event.target.valueAsNumber)" />
                   </div>
                   <div class="row space-between" style="margin-top:0.5rem">
                     <span class="secondary xs">{{ t('memoryDefaultHint', { mem: memLabel(settings.memoryMb) }) }}</span>
@@ -4507,10 +5054,12 @@ watch(currentLogText, async () => {
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('javaPathLabel') }}</div>
                   <div class="row gap-3">
-                    <input v-model="routeInstance.javaPath" class="input" :placeholder="t('javaAutoPlaceholder')" />
-                    <button class="btn" @click="testJava(routeInstance.javaPath || settings.javaPath)">{{ t('checkBtn') }}</button>
+                    <input v-model="routeInstance.javaPath" class="input" :aria-label="t('javaPathLabel')" :placeholder="t('inherited') + ' · ' + (settings.javaPath || t('javaAutoPlaceholder'))" />
+                    <button v-if="tauri" class="btn icon" :title="t('pickJava')" :aria-label="t('pickJava')" @click="pickJava(routeInstance)"><FolderOpen :size="16" /></button>
+                    <button v-if="routeInstance.javaPath" class="btn sm" @click="routeInstance.javaPath = ''; javaInfo = ''">{{ t('memoryResetDefault') }}</button>
+                    <button class="btn" @click="testJava(routeInstance.javaPath || settings.javaPath)">{{ t((routeInstance.javaPath || settings.javaPath).trim() ? 'checkBtn' : 'checkSystemJava') }}</button>
                   </div>
-                  <div v-if="javaInfo" class="secondary small selectable" style="margin-top:0.5rem">{{ javaInfo }}</div>
+                  <div v-if="javaInfo" role="status" class="secondary small selectable" style="margin-top:0.5rem">{{ javaInfo }}</div>
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('launchOptsTitle') }}</div>
@@ -4540,7 +5089,17 @@ watch(currentLogText, async () => {
                       {{ t(member.role === 'editor' ? 'liveRevoke' : 'liveGrant') }}
                     </button>
                   </div>
-                  <button class="btn sm" @click="syncLivePack(routeInstance)">{{ t('liveSync') }}</button>
+                  <div v-if="liveSyncErrors[routeInstance.id]" class="target-banner warn" role="alert">
+                    <div class="grow">
+                      <strong>{{ t(liveSyncErrors[routeInstance.id].phase) }}</strong>
+                      <p class="selectable" style="overflow-wrap:anywhere">{{ liveSyncErrors[routeInstance.id].details }}</p>
+                    </div>
+                    <button class="btn sm" @click="syncLivePack(routeInstance, liveSyncErrors[routeInstance.id].discard, true)">{{ t('liveRetry') }}</button>
+                  </div>
+                  <button class="btn sm" :disabled="liveTransfers.has(routeInstance.id)" @click="syncLivePack(routeInstance, false, true)">{{ t('liveSync') }}</button>
+                  <button class="btn sm" @click="openLiveHistory(routeInstance)">{{ t('liveHistory') }}</button>
+                  <button v-if="routeInstance.livePack.localSnapshot" class="btn sm"
+                          @click="openFolder('instances/' + routeInstance.id + '/' + routeInstance.livePack.localSnapshot)">{{ t('liveLocalSnapshot') }}</button>
                   <button v-if="['owner', 'editor'].includes(routeInstance.livePack.role)"
                     class="btn sm" @click="pushBuildSync(routeInstance)">{{ t('livePublish') }}</button>
                   <button v-if="routeInstance.livePack.dirty && liveViews[routeInstance.livePack.id]?.revision > routeInstance.livePack.revision"
@@ -4558,7 +5117,7 @@ watch(currentLogText, async () => {
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('deleteSectionTitle') }}</div>
                   <div class="secondary small" style="margin-bottom:0.75rem">{{ t('deleteInstanceHint') }}</div>
-                  <button class="btn red-soft" @click="confirmDelete = routeInstance"><Trash2 :size="16" /> {{ t('deleteInstanceBtn') }}</button>
+                  <button class="btn red-soft" :disabled="isBusy" @click="confirmDelete = routeInstance"><Trash2 :size="16" /> {{ t('deleteInstanceBtn') }}</button>
                 </div>
               </div>
             </Transition>
@@ -4890,7 +5449,7 @@ watch(currentLogText, async () => {
         </Transition>
       </main>
 
-      <GlassLens v-if="settings.theme === 'liquid-glass' && !settings.hideSidebar"
+      <GlassLens v-if="glassEnabled && !settings.hideSidebar"
                  class="sidebar-lens" :radius="20" :bezel="34" :strength="64" />
 
       <!-- ============ Right sidebar ============ -->
@@ -5068,12 +5627,12 @@ watch(currentLogText, async () => {
           </template>
 
           <div class="panel-title" style="margin-top:1.25rem">{{ t('runningInstances') }}</div>
-          <div v-if="!runningIds.length && !showProgress" class="secondary small">{{ t('noActiveInstances') }}</div>
-          <div v-for="id in runningIds" :key="id" class="card side-card row gap-3">
+          <div v-if="!activeIds.length && !showProgress" class="secondary small">{{ t('noActiveInstances') }}</div>
+          <div v-for="id in activeIds" :key="id" class="card side-card row gap-3">
             <div class="inst-icon sm" :style="{ background: instById(id)?.iconUrl ? 'var(--surface-3)' : colorFor(id), overflow: 'hidden' }"><img v-if="instById(id)?.iconUrl" :src="instById(id).iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ (instById(id)?.name || '?').charAt(0).toUpperCase() }}</template></div>
             <div class="grow">
               <div class="contrast bold truncate">{{ instById(id)?.name }}</div>
-              <div class="brand-text xs">{{ t('runningStatus') }}</div>
+              <div class="brand-text xs">{{ phaseLabel(id) }}</div>
             </div>
             <button class="btn red-soft sm icon" :title="t('stop')" @click="stop(instById(id))"><Square :size="12" fill="currentColor" /></button>
           </div>
@@ -5096,15 +5655,21 @@ watch(currentLogText, async () => {
     <!-- ============ Modrinth-style Settings Modal ============ -->
     <Transition name="modal">
       <div v-if="showSettingsModal" class="modal-back" @click.self="showSettingsModal = false">
-        <div class="modal settings-modal">
-          <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-settings-scene" />
+        <div class="modal settings-modal" role="dialog" :aria-label="t('settingsTitle')">
+          <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-settings-scene" :animated="!effectsPaused" />
           <div class="settings-modal-head">
             <div class="modal-title">{{ t('settingsTitle') }}</div>
-            <button class="btn icon quiet sm round" @click="showSettingsModal = false"><X :size="18" /></button>
+            <button class="btn icon quiet sm round" :aria-label="t('cancel')" @click="showSettingsModal = false" ><X :size="18" /></button>
           </div>
           <div class="settings-modal-body">
             <aside class="settings-nav">
               <div class="settings-nav-scroll">
+                <input v-model="settingsQuery" type="search" class="input" :aria-label="t('searchPreferences')" :placeholder="t('searchPreferences')" @keydown.enter.prevent.stop="revealSetting(settingsResults[0])" @keydown.esc="clearSettingsSearch" />
+                <template v-if="settingsQuery.trim()">
+                  <div v-if="!settingsResults.length" class="secondary small">{{ t('nothingFoundSettings') }}</div>
+                  <button v-for="match in settingsResults" :key="match.key" class="settings-nav-item" @click="revealSetting(match)">{{ t(match.key) }}</button>
+                </template>
+                <template v-else>
                 <div class="settings-nav-group">{{ t('settingsGroupDisplay') }}</div>
                 <button class="settings-nav-item" :class="{ active: settingsTab === 'appearance' }" @click="settingsTab = 'appearance'">
                   <Palette :size="16" /> {{ t('appearanceTitle') }}
@@ -5120,10 +5685,6 @@ watch(currentLogText, async () => {
                 <button class="settings-nav-item" :class="{ active: settingsTab === 'profile' }" @click="settingsTab = 'profile'">
                   <User :size="16" /> {{ t('settingsTabProfile') }}
                 </button>
-                <button class="settings-nav-item disabled" disabled tabindex="-1">
-                  <MessageCircle :size="16" /> {{ t('settingsTabSocial') }}
-                </button>
-
                 <div class="settings-nav-group">{{ t('settingsGroupGame') }}</div>
                 <button class="settings-nav-item" :class="{ active: settingsTab === 'java' }" @click="settingsTab = 'java'">
                   <Coffee :size="16" /> {{ t('settingsTabJava') }}
@@ -5133,6 +5694,7 @@ watch(currentLogText, async () => {
                 <button class="settings-nav-item" :class="{ active: settingsTab === 'resources' }" @click="settingsTab = 'resources'">
                   <Gauge :size="16" /> {{ t('settingsTabResources') }}
                 </button>
+                </template>
               </div>
               <button class="settings-nav-foot settings-nav-foot-btn" :title="t('appChangelogBtn')" @click="openAppChangelog(appVersion)">
                 <img :src="tintedLogoUrl || '/logo.png'" alt="" class="settings-foot-logo" />
@@ -5146,6 +5708,25 @@ watch(currentLogText, async () => {
             <div class="settings-pane">
               <!-- APPEARANCE -->
               <template v-if="settingsTab === 'appearance'">
+                <div class="settings-toggle-row">
+                  <div class="grow">
+                    <label class="bold contrast small" for="motion">{{ t('motionTitle') }}</label>
+                    <div class="secondary xs">{{ t('motionHelp') }}</div>
+                  </div>
+                  <select id="motion" class="input" style="width:auto" v-model="settings.motion">
+                    <option v-for="mode in motions" :key="mode" :value="mode">{{ t('motion_' + mode) }}</option>
+                  </select>
+                </div>
+                <div class="settings-toggle-row" style="margin-top:.8rem">
+                  <div class="grow">
+                    <label class="bold contrast small" for="ui-scale">{{ t('uiScaleTitle') }}</label>
+                    <div class="secondary xs">{{ t('uiScaleDesc', { amount: appliedScale }) }}</div>
+                  </div>
+                  <select id="ui-scale" class="input" style="width:auto" v-model.number="settings.uiScale">
+                    <option v-for="scale in scales" :key="scale" :value="scale">{{ scale }}%</option>
+                  </select>
+                </div>
+                <div class="settings-sep"></div>
                 <div class="settings-block">
                   <div class="settings-sec-title">{{ t('themeTitle') }}</div>
                   <div class="secondary xs" style="margin-bottom:0.85rem">{{ t('themeDesc') }}</div>
@@ -5160,7 +5741,7 @@ watch(currentLogText, async () => {
                     ]" :key="th.id" class="theme-card" :class="{ active: (settings.theme || 'dark') === th.id }"
                        :aria-pressed="(settings.theme || 'dark') === th.id" @click="settings.theme = th.id">
                       <div class="theme-preview" :class="th.cls">
-                        <SeasonalScene v-if="th.id === 'seasonal'" />
+                        <SeasonalScene v-if="th.id === 'seasonal'" :animated="false" />
                         <div class="tp-box">
                           <GlassLens v-if="th.id === 'liquid-glass'" :radius="8" :bezel="12" :strength="24" />
                           <div class="tp-sq"></div>
@@ -5187,11 +5768,14 @@ watch(currentLogText, async () => {
                 <div class="settings-block">
                   <div class="settings-sec-title">{{ t('accentColorLabel') }}</div>
                   <div class="accent-dots" style="margin-top:0.5rem">
-                    <button v-for="col in ACCENT_PRESETS" :key="col" class="accent-dot"
+                    <button v-for="col in ACCENT_PRESETS" :key="col" class="accent-dot" :aria-label="col" :aria-pressed="settings.accentColor === col"
                             :class="{ active: (settings.accentColor || '#1bd96a') === col }"
                             :style="{ background: col }" @click="settings.accentColor = col">
                       <Check v-if="(settings.accentColor || '#1bd96a') === col" :size="14" />
                     </button>
+                    <input type="color" :aria-label="t('accentColorLabel')" v-model="settings.accentColor" />
+                    <input class="input" style="width:7rem" aria-label="HEX" maxlength="7" :value="settings.accentColor" @change="setAccent" @keydown.enter.prevent="setAccent" />
+                    <button class="btn quiet icon sm" :title="t('accentReset')" @click="settings.accentColor = defaults.accentColor"><RotateCcw :size="15" /></button>
                   </div>
                 </div>
 
@@ -5260,8 +5844,21 @@ watch(currentLogText, async () => {
                     <div class="bold contrast small">{{ t('compactModeTitle') }}</div>
                     <div class="secondary xs">{{ t('compactModeDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
+                  <button role="switch" :aria-label="t('compactModeTitle')" :aria-checked="!!settings.compactMode" class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
                 </div>
+                <div class="settings-sep"></div>
+                <details class="settings-block appearance-tools">
+                  <summary class="settings-sec-title">{{ t('appearanceTransfer') }}</summary>
+                  <p class="secondary small">{{ t('appearanceHelp') }}</p>
+                  <div class="row gap-2" style="flex-wrap:wrap">
+                    <button class="btn sm" @click="copyText(JSON.stringify(visualPreferences(settings)), t('appearanceCopied'))"><Copy :size="14" /> {{ t('copyBtn') }}</button>
+                    <button class="btn sm" @click="applyAppearance(true)">{{ t('appearanceReset') }}</button>
+                  </div>
+                  <div class="row gap-2">
+                    <input v-model="appearanceInput" class="input grow" maxlength="1024" :placeholder="t('pasteAppearance')" :aria-label="t('pasteAppearance')" />
+                    <button class="btn sm" :disabled="!appearanceInput.trim()" @click="applyAppearance()">{{ t('importBtn') }}</button>
+                  </div>
+                </details>
               </template>
 
               <!-- BEHAVIOR -->
@@ -5272,28 +5869,28 @@ watch(currentLogText, async () => {
                     <div class="bold contrast small">{{ t('launchOnBootTitle') }}</div>
                     <div class="secondary xs">{{ t('launchOnBootDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.launchOnBoot }" @click="toggleLaunchOnBoot"></button>
+                  <button role="switch" :disabled="!tauri || bootPending" :aria-label="t('launchOnBootTitle')" :aria-checked="!!settings.launchOnBoot" class="toggle" :class="{ on: !!settings.launchOnBoot }" @click="toggleLaunchOnBoot"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('minimizeOnLaunchTitle') }}</div>
                     <div class="secondary xs">{{ t('minimizeOnLaunchDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: settings.minimizeOnLaunch !== false }" @click="settings.minimizeOnLaunch = settings.minimizeOnLaunch === false"></button>
+                  <button role="switch" :aria-label="t('minimizeOnLaunchTitle')" :aria-checked="settings.minimizeOnLaunch !== false" class="toggle" :class="{ on: settings.minimizeOnLaunch !== false }" @click="settings.minimizeOnLaunch = settings.minimizeOnLaunch === false"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('focusOnExitTitle') }}</div>
                     <div class="secondary xs">{{ t('focusOnExitDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: settings.focusOnExit !== false }" @click="settings.focusOnExit = settings.focusOnExit === false"></button>
+                  <button role="switch" :aria-label="t('focusOnExitTitle')" :aria-checked="settings.focusOnExit !== false" class="toggle" :class="{ on: settings.focusOnExit !== false }" @click="settings.focusOnExit = settings.focusOnExit === false"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('hideSidebarTitle') }}</div>
                     <div class="secondary xs">{{ t('hideSidebarDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"></button>
+                  <button role="switch" :aria-label="t('hideSidebarTitle')" :aria-checked="!!settings.hideSidebar" class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"></button>
                 </div>
 
                 <div class="settings-sep"></div>
@@ -5304,32 +5901,33 @@ watch(currentLogText, async () => {
                     <div class="bold contrast small">{{ t('compactLibraryTitle') }}</div>
                     <div class="secondary xs">{{ t('compactLibraryDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.compactLibrary }" @click="settings.compactLibrary = !settings.compactLibrary"></button>
+                  <button role="switch" :aria-label="t('compactLibraryTitle')" :aria-checked="!!settings.compactLibrary" class="toggle" :class="{ on: !!settings.compactLibrary }" @click="settings.compactLibrary = !settings.compactLibrary"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('showPlaytimeTitle') }}</div>
                     <div class="secondary xs">{{ t('showPlaytimeDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.showPlaytime }" @click="settings.showPlaytime = !settings.showPlaytime"></button>
+                  <button role="switch" :aria-label="t('showPlaytimeTitle')" :aria-checked="!!settings.showPlaytime" class="toggle" :class="{ on: !!settings.showPlaytime }" @click="settings.showPlaytime = !settings.showPlaytime"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('sharedDataTitle') }}</div>
                     <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
+                  <button role="switch" :aria-label="t('sharedDataTitle')" :aria-checked="settings.sharedData !== false" class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('discordRpcTitle') }}</div>
                     <div class="secondary xs">{{ t('discordRpcDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"></button>
+                  <button role="switch" :aria-label="t('discordRpcTitle')" :aria-checked="settings.discordRpc !== false" class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"></button>
                 </div>
-                <div v-if="settings.discordRpc !== false" style="margin-top:0.55rem">
-                  <input v-model="settings.discordClientId" class="input" :placeholder="t('discordClientIdPh')" />
-                </div>
+                <details v-if="settings.discordRpc" class="appearance-tools small" style="margin-top:.55rem">
+                  <summary>{{ t('discordClientIdPh') }}</summary>
+                  <input v-model.trim="settings.discordClientId" class="input" :aria-label="t('discordClientIdPh')" :placeholder="t('discordClientIdPh')" />
+                </details>
 
                 <div class="settings-sep"></div>
 
@@ -5339,14 +5937,14 @@ watch(currentLogText, async () => {
                     <div class="bold contrast small">{{ t('warnThirdPartyTitle') }}</div>
                     <div class="secondary xs">{{ t('warnThirdPartyDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: settings.warnThirdParty !== false }" @click="settings.warnThirdParty = settings.warnThirdParty === false"></button>
+                  <button role="switch" :aria-label="t('warnThirdPartyTitle')" :aria-checked="settings.warnThirdParty !== false" class="toggle" :class="{ on: settings.warnThirdParty !== false }" @click="settings.warnThirdParty = settings.warnThirdParty === false"></button>
                 </div>
                 <div class="settings-toggle-row" style="margin-top:0.9rem">
                   <div class="grow">
                     <div class="bold contrast small">{{ t('skipMinorConfirmTitle') }}</div>
                     <div class="secondary xs">{{ t('skipMinorConfirmDesc') }}</div>
                   </div>
-                  <button class="toggle" :class="{ on: !!settings.skipMinorConfirm }" @click="settings.skipMinorConfirm = !settings.skipMinorConfirm"></button>
+                  <button role="switch" :aria-label="t('skipMinorConfirmTitle')" :aria-checked="!!settings.skipMinorConfirm" class="toggle" :class="{ on: !!settings.skipMinorConfirm }" @click="settings.skipMinorConfirm = !settings.skipMinorConfirm"></button>
                 </div>
 
                 <div class="settings-sep"></div>
@@ -5365,16 +5963,12 @@ watch(currentLogText, async () => {
               <!-- LANGUAGE -->
               <template v-else-if="settingsTab === 'language'">
                 <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('languageTitle') }}</div>
-                <div class="input-icon" style="margin:0 0 1rem">
-                  <Search :size="15" />
-                  <input v-model="langSearch" class="input" :placeholder="t('langSearchPh')" />
-                </div>
                 <div class="xs bold contrast" style="margin-bottom:0.5rem">{{ t('langStdTitle') }}</div>
                 <div class="lang-list">
                   <button v-for="l in [
                     { id: 'ru', native: 'Русский (Россия)', sub: 'Русский', pct: '100%' },
                     { id: 'en', native: 'English (United States)', sub: lang === 'ru' ? 'Английский (США)' : 'English (US)', pct: '100%' },
-                  ].filter(x => !langSearch.trim() || (x.native + ' ' + x.sub).toLowerCase().includes(langSearch.trim().toLowerCase()))"
+                  ]"
                     :key="l.id" class="lang-row" :class="{ active: settings.lang === l.id }" @click="settings.lang = l.id">
                     <svg v-if="l.id === 'ru'" class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="4" fill="#fff"/><rect y="4" width="18" height="4" fill="#0039a6"/><rect y="8" width="18" height="4" fill="#d52b1e"/></svg>
                     <svg v-else class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="12" fill="#b22234"/><path d="M0 2h18M0 4.5h18M0 7h18M0 9.5h18" stroke="#fff" stroke-width="1.1"/><rect width="8" height="6.5" fill="#3c3b6e"/></svg>
@@ -5414,7 +6008,7 @@ watch(currentLogText, async () => {
                           v-if="isPcSignedIn"
                           class="profile-tag-pill"
                           :title="`${t('copyBtn')}: @${settings.pcLogin}`"
-                          @click="copyText('@' + settings.pcLogin); notify(`${t('friendTagCopied')}: @${settings.pcLogin}`, 'success')"
+                          @click="copyText('@' + settings.pcLogin, t('friendTagCopied'))"
                         >
                           <span>@{{ settings.pcLogin }}</span>
                           <Copy :size="11" />
@@ -5435,6 +6029,14 @@ watch(currentLogText, async () => {
                 <div class="settings-block">
                   <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('pcAccountTitle') }}</div>
                   <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('pcAccountDesc') }}</div>
+                  <div class="settings-toggle-row" style="margin-bottom:1rem">
+                    <div class="grow">
+                      <div class="bold contrast small">{{ t('sharePlayingTitle') }}</div>
+                      <div class="secondary xs">{{ t('sharePlayingDesc') }}</div>
+                    </div>
+                    <button class="toggle" role="switch" :aria-label="t('sharePlayingTitle')" :aria-checked="settings.sharePlaying"
+                            :class="{ on: settings.sharePlaying }" @click="settings.sharePlaying = !settings.sharePlaying"></button>
+                  </div>
                   <div v-if="isPcSignedIn" class="card row space-between gap-2" style="padding:0.7rem 0.85rem;box-shadow:none">
                     <div class="row gap-2" style="align-items:center;min-width:0">
                       <span class="contrast bold truncate">@{{ settings.pcLogin }}</span>
@@ -5476,16 +6078,17 @@ watch(currentLogText, async () => {
                   <div class="settings-sec-title" style="margin-bottom:0.55rem">{{ t('javaLocationTitle') }}</div>
                   <div class="card" style="padding:0.9rem;box-shadow:none">
                     <div class="row gap-2" style="margin-bottom:0.55rem">
-                      <input v-model="settings.javaPath" class="input" :placeholder="t('javaAutoPlaceholder')" />
-                      <button v-if="settings.javaPath" class="btn icon" @click="copyText(settings.javaPath)"><Copy :size="15" /></button>
+                      <input v-model="settings.javaPath" class="input" :aria-label="t('javaPathLabel')" :placeholder="t('javaAutoPlaceholder')" />
+                      <button v-if="tauri" class="btn icon" :title="t('pickJava')" :aria-label="t('pickJava')" @click="pickJava(settings)"><FolderOpen :size="16" /></button>
+                      <button v-if="settings.javaPath" class="btn icon" :title="t('copyJava')" :aria-label="t('copyJava')" @click="copyText(settings.javaPath)"><Copy :size="15" /></button>
                     </div>
                     <div class="row space-between" style="flex-wrap:wrap;gap:0.5rem">
-                      <div class="xs bold" :style="{ color: javaInfo && !javaInfo.toLowerCase().includes('ошиб') && !javaInfo.toLowerCase().includes('err') ? 'var(--color-brand)' : 'var(--color-secondary)' }">
+                      <div class="xs bold" role="status" :style="{ color: javaValid ? 'var(--color-brand)' : 'var(--color-secondary)' }">
                         {{ javaInfo || t('javaAutoNote') }}
                       </div>
                       <div class="row gap-2">
                         <button v-if="settings.javaPath" class="btn sm" @click="settings.javaPath = ''; javaInfo = ''">{{ t('javaResetAuto') }}</button>
-                        <button class="btn sm" @click="testJava(settings.javaPath)"><Search :size="14" /> {{ t('detectBtn') }}</button>
+                        <button class="btn sm" @click="testJava(settings.javaPath)"><Search :size="14" /> {{ t(settings.javaPath.trim() ? 'checkBtn' : 'checkSystemJava') }}</button>
                       </div>
                     </div>
                   </div>
@@ -5495,30 +6098,34 @@ watch(currentLogText, async () => {
 
                 <div class="settings-block">
                   <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('allocatedMemoryTitle') }}</div>
+                  <div class="row gap-2" style="margin-bottom:.65rem">
+                    <button v-if="recommended" class="btn sm" @click="settings.memoryMb = recommended">{{ t('useRecommended', { amount: memLabel(recommended) }) }}</button>
+                    <span v-if="excessive(settings.memoryMb)" class="xs">{{ t('ramWarning', { amount: memLabel(physicalMb) }) }}</span>
+                  </div>
                   <div class="row gap-3" style="align-items:flex-start">
                     <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">512 MB</span>
                     <div class="ram-slider-wrap grow">
                       <div class="ram-track-box">
                         <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (16384 - 512)) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (16384 - 512)) * 100)) + '%' }"></div>
+                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
+                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
                         </div>
-                        <input v-model.number="settings.memoryMb" type="range" min="512" max="16384" step="256" class="ram-native-input" />
+                        <input v-model.number="settings.memoryMb" type="range" min="512" :max="ramMax" step="256" :aria-label="t('memoryLabel')" class="ram-native-input" />
                       </div>
                       <div class="ram-marks">
-                        <button v-for="mb in [2048, 4096, 8128]" :key="mb" type="button" class="ram-mark"
+                        <button v-for="mb in ramMarks" :key="mb" type="button" class="ram-mark"
                                 :class="{ active: settings.memoryMb === mb }"
-                                :style="{ left: ((mb - 512) / (16384 - 512) * 100) + '%' }"
+                                :style="{ left: ((mb - 512) / (ramMax - 512) * 100) + '%' }"
                                 @click="settings.memoryMb = mb">
                           <span class="ram-mark-dot"></span>
                           <span class="ram-mark-lbl">{{ mb }}</span>
                         </button>
                       </div>
                     </div>
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">16 GB</span>
-                    <input v-model.number="settings.memoryMb" type="number" min="512" max="32768" step="256" class="input" style="width:5.2rem;text-align:center" />
+                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">{{ memLabel(ramMax) }}</span>
+                    <input :value="settings.memoryMb" @change="settings.memoryMb = memory($event.target.valueAsNumber)" type="number" min="512" max="65536" step="256" :aria-label="t('memoryLabel')" class="input" style="width:5.2rem;text-align:center" />
                   </div>
-                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('allocatedMemoryDesc') }}</div>
+                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('allocatedMemoryDesc') }} {{ t('memoryExpert') }}</div>
                 </div>
 
                 <div class="settings-sep"></div>
@@ -5540,6 +6147,9 @@ watch(currentLogText, async () => {
 
               <!-- RESOURCES -->
               <template v-else-if="settingsTab === 'resources'">
+                <p v-if="storageError" class="small" role="alert">{{ storageError }}</p>
+                <p v-else-if="storageStats.loading" class="secondary small" role="status">{{ t('storageScan') }}</p>
+                <p v-if="isBusy" class="secondary small">{{ t('busyHint') }}</p>
                 <div class="settings-block">
                   <div class="row space-between" style="margin-bottom:0.25rem">
                     <div class="settings-sec-title" style="margin:0">{{ t('storageTitle') }}</div>
@@ -5579,7 +6189,7 @@ watch(currentLogText, async () => {
                       <div class="settings-sec-title" style="margin:0">{{ t('cleanupTitle') }}</div>
                       <div class="secondary xs" style="margin-top:0.2rem">{{ t('cleanupDesc') }}</div>
                     </div>
-                    <button v-if="safeCleanupBytes > 0" class="btn red-soft sm" :disabled="clearingCache" @click="doCleanTargets(['cache', 'logs'], 'safe')">
+                    <button v-if="safeCleanupBytes > 0" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || clearingCache" @click="doCleanTargets(['cache', 'logs'], 'safe')">
                       <RefreshCw v-if="clearingCache && cleaningKey === 'safe'" :size="14" class="spin" />
                       <Trash2 v-else :size="14" />
                       {{ t('cleanSafeBtn', { size: fmtSize(safeCleanupBytes) }) }}
@@ -5593,7 +6203,7 @@ watch(currentLogText, async () => {
                           {{ fmtSize(opt.bytes) }}<template v-if="opt.hint"> · {{ opt.hint }}</template>
                         </div>
                       </div>
-                      <button class="btn red-soft sm" :disabled="clearingCache || opt.bytes === 0" @click="doCleanTargets([opt.key], opt.key)">
+                      <button class="btn red-soft sm" :disabled="isBusy || storageStats.loading || clearingCache || opt.bytes === 0" @click="doCleanTargets([opt.key], opt.key)">
                         <RefreshCw v-if="clearingCache && cleaningKey === opt.key" :size="14" class="spin" />
                         <Trash2 v-else :size="14" />
                         {{ t('cleanBtn') }}
@@ -5619,7 +6229,7 @@ watch(currentLogText, async () => {
                         <div class="small bold contrast truncate">{{ v.id }}</div>
                         <div class="xs secondary">{{ fmtSize(v.size_bytes) }}</div>
                       </div>
-                      <button class="btn red-soft sm" :disabled="deletingVersionId === v.id" @click="deleteDownloadedVersion(v.id)">
+                      <button class="btn red-soft sm" :disabled="isBusy || storageStats.loading || deletingVersionId === v.id" @click="deleteDownloadedVersion(v.id)">
                         <RefreshCw v-if="deletingVersionId === v.id" :size="14" class="spin" />
                         <Trash2 v-else :size="14" />
                         {{ t('delete') }}
@@ -5636,7 +6246,7 @@ watch(currentLogText, async () => {
                       <div class="settings-sec-title" style="margin:0">{{ t('instanceFoldersTitle') }}</div>
                       <div class="secondary xs" style="margin-top:0.2rem">{{ t('instanceFoldersDesc') }}</div>
                     </div>
-                    <button v-if="orphanedFolders.length" class="btn red-soft sm" :disabled="!!deletingOrphanId" @click="deleteOrphanedFolders(orphanedFolders.map(f => f.id))">
+                    <button v-if="orphanedFolders.length" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || !!deletingOrphanId" @click="deleteOrphanedFolders(orphanedFolders.map(f => f.id))">
                       <RefreshCw v-if="deletingOrphanId === 'all'" :size="14" class="spin" />
                       <Trash2 v-else :size="14" />
                       {{ t('cleanOrphanedBtn', { size: fmtSize(orphanedBytes) }) }}
@@ -5651,7 +6261,7 @@ watch(currentLogText, async () => {
                         </div>
                         <div class="xs secondary truncate">{{ f.id }} · {{ fmtSize(f.size_bytes) }}</div>
                       </div>
-                      <button v-if="f.orphaned" class="btn red-soft sm" :disabled="!!deletingOrphanId" @click="deleteOrphanedFolders([f.id])">
+                      <button v-if="f.orphaned" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || !!deletingOrphanId" @click="deleteOrphanedFolders([f.id])">
                         <RefreshCw v-if="deletingOrphanId === f.id" :size="14" class="spin" />
                         <Trash2 v-else :size="14" />
                         {{ t('delete') }}
@@ -5663,23 +6273,13 @@ watch(currentLogText, async () => {
                 <div v-if="(storageStats.instance_folders || []).length" class="settings-sep"></div>
 
                 <div class="settings-block">
-                  <div class="row space-between" style="gap:1rem">
-                    <div>
-                      <div class="settings-sec-title" style="margin-bottom:0.2rem">{{ t('cacheLimitTitle') }}</div>
-                      <div class="secondary xs">{{ t('cacheLimitDesc') }}</div>
-                    </div>
-                    <div class="input-unit-box">
-                      <input v-model.number="settings.cacheLimitGb" type="number" min="0" max="100" step="1" class="input" style="width:6rem" />
-                      <span class="input-unit-lbl">{{ t('gibUnit') }}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
                   <div class="settings-sec-title" style="margin-bottom:0.25rem">{{ t('appDirTitle') }}</div>
                   <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('appDirDesc') }}</div>
+                  <p v-if="pendingDirectory" class="small brand-text">{{ t('dirChangedMsg', { path: pendingDirectory }) }}</p>
+                  <div class="row gap-2" style="margin-bottom:.75rem">
+                    <button class="btn sm" @click="openFolder('recovery')"><Archive :size="14" /> {{ t('recoveryFolder') }}</button>
+                    <span class="secondary xs">{{ t('recoveryHelp') }}</span>
+                  </div>
                   <div class="card" style="padding:0.85rem;box-shadow:none">
                     <div class="row gap-2" style="margin-bottom:0.65rem">
                       <input :value="storageStats.base_dir || '...'" readonly class="input" />
@@ -5687,7 +6287,7 @@ watch(currentLogText, async () => {
                     </div>
                     <div class="row gap-2" style="flex-wrap:wrap">
                       <button class="btn" @click="openFolder('')"><FolderOpen :size="16" /> {{ t('openExplorerBtn') }}</button>
-                      <button class="btn" @click="changeAppDir"><FolderInput :size="16" /> {{ t('changeDirBtn') }}</button>
+                      <button class="btn" :disabled="isBusy" @click="changeAppDir"><FolderInput :size="16" /> {{ t('changeDirBtn') }}</button>
                       <button class="btn" @click="openAppChangelog(appVersion)">
                         <FileText :size="16" />
                         {{ t('appChangelogBtn') }}
@@ -5713,35 +6313,15 @@ watch(currentLogText, async () => {
                           <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
                           <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
                         </div>
-                        <input v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
+                        <input :aria-label="t('maxDlTitle')" v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
                       </div>
                     </div>
                     <span class="xs secondary">10</span>
-                    <input v-model.number="settings.maxConcurrentDownloads" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
+                    <input :aria-label="t('maxDlTitle')" :value="settings.maxConcurrentDownloads" @change="settings.maxConcurrentDownloads = downloadLimit($event.target.valueAsNumber)" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
                   </div>
                   <div class="secondary xs" style="margin-top:0.45rem">{{ t('maxDlDesc') }}</div>
                 </div>
 
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('maxWrTitle') }}</div>
-                  <div class="row gap-3" style="align-items:center">
-                    <span class="xs secondary">1</span>
-                    <div class="ram-slider-wrap grow">
-                      <div class="ram-track-box">
-                        <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentWrites - 1) / 49) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentWrites - 1) / 49) * 100)) + '%' }"></div>
-                        </div>
-                        <input v-model.number="settings.maxConcurrentWrites" type="range" min="1" max="50" step="1" class="ram-native-input" />
-                      </div>
-                    </div>
-                    <span class="xs secondary">50</span>
-                    <input v-model.number="settings.maxConcurrentWrites" type="number" min="1" max="50" step="1" class="input" style="width:4.5rem;text-align:center" />
-                  </div>
-                  <div class="secondary xs" style="margin-top:0.45rem">{{ t('maxWrDesc') }}</div>
-                </div>
               </template>
             </div>
           </div>
@@ -6190,7 +6770,7 @@ watch(currentLogText, async () => {
           <p class="secondary">{{ t('deleteInstModalBody') }}</p>
           <div class="row gap-2" style="justify-content:flex-end; margin-top:1.25rem">
             <button class="btn" @click="confirmDelete = null">{{ t('cancel') }}</button>
-            <button class="btn red" @click="deleteInstance(confirmDelete)"><Trash2 :size="16" /> {{ t('delete') }}</button>
+            <button class="btn red" :disabled="isBusy" @click="deleteInstance(confirmDelete)"><Trash2 :size="16" /> {{ t('delete') }}</button>
           </div>
         </div>
       </div>
@@ -6200,7 +6780,7 @@ watch(currentLogText, async () => {
       <div v-if="confirmUninstall" class="modal-back" @click.self="confirmUninstall = null">
         <div class="modal" style="width:clamp(23rem, 28vw, 30rem);max-width:calc(100vw - 2rem)">
           <h2 class="modal-title" style="margin-bottom:0.5rem">{{ t('uninstallModalTitle', { title: confirmUninstall.title }) }}</h2>
-          <p class="secondary">{{ t('uninstallModalBody', { inst: confirmUninstall.instName }) }}</p>
+          <p class="secondary">{{ t('uninstallModalBody', { inst: confirmUninstall.instName }) }} {{ t('recoverContent') }}</p>
           <div class="row gap-2" style="justify-content:flex-end; margin-top:1.25rem">
             <button class="btn" @click="confirmUninstall = null">{{ t('cancel') }}</button>
             <button class="btn red" @click="doUninstall"><Trash2 :size="16" /> {{ t('delete') }}</button>
@@ -6532,12 +7112,47 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
     <Transition name="modal">
+      <div v-if="liveHistory" class="modal-back" @click.self="liveHistory = null">
+        <div class="modal" style="width:min(36rem, 95vw)">
+          <div class="row space-between">
+            <h2 class="modal-title">{{ t('liveHistory') }}</h2>
+            <button class="btn quiet icon" :title="t('cancel')" @click="liveHistory = null"><X :size="18" /></button>
+          </div>
+          <p v-if="liveHistory.busy" role="status">{{ t('liveApplying') }}</p>
+          <p v-if="liveHistory.error" class="target-banner warn" role="alert">{{ liveHistory.error }}</p>
+          <button v-if="liveHistory.error && !liveHistory.busy" class="btn sm" @click="openLiveHistory(liveHistory.inst)">{{ t('liveRetry') }}</button>
+          <div class="col gap-2" style="margin-top:.75rem;overflow:auto">
+            <p v-if="!liveHistory.busy && !liveHistory.error && !liveHistory.entries.length" class="secondary">{{ t('liveHistoryEmpty') }}</p>
+            <div v-for="entry in liveHistory.entries" :key="entry.revision" class="content-row">
+              <div class="grow">
+                <strong>#{{ entry.revision }}</strong>
+                <span v-if="entry.revision === liveHistory.head" class="tag">{{ t('liveLatest') }}</span>
+                <div class="secondary small">
+                  {{ [entry.author, entry.timestamp && new Date(entry.timestamp).toLocaleString(), entry.bytes && fmtSize(entry.bytes)].filter(Boolean).join(' · ') }}
+                </div>
+                <div v-if="entry.rolledBackFrom" class="secondary small">{{ t('liveFromRevision', { revision: entry.rolledBackFrom }) }}</div>
+              </div>
+              <button v-if="entry.revision !== liveHistory.head && liveHistory.inst.livePack.role === 'owner'" class="btn sm"
+                      :disabled="liveHistory.busy" @click="liveHistory.selected = entry.revision">{{ t('liveRestore') }}</button>
+            </div>
+          </div>
+          <div v-if="liveHistory.selected" class="col gap-2" style="margin-top:.75rem">
+            <p>{{ t('liveRollbackConfirm', { revision: liveHistory.selected }) }}</p>
+            <div class="row gap-2">
+              <button class="btn" :disabled="liveHistory.busy" @click="liveHistory.selected = null">{{ t('cancel') }}</button>
+              <button class="btn brand" :disabled="liveHistory.busy" @click="rollbackLiveHistory">{{ t('liveRestore') }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Transition>
+    <Transition name="modal">
       <div v-if="discardLiveChanges" class="modal-back" @click.self="discardLiveChanges = null">
         <div class="modal">
           <h2 class="modal-title">{{ t('liveDiscard') }}</h2>
           <p>{{ t('liveDiscardConfirm') }}</p>
           <button class="btn" @click="discardLiveChanges = null">{{ t('cancel') }}</button>
-          <button class="btn brand" @click="syncLivePack(discardLiveChanges, true); discardLiveChanges = null">{{ t('liveSync') }}</button>
+          <button class="btn brand" @click="syncLivePack(discardLiveChanges, true, true); discardLiveChanges = null">{{ t('liveSync') }}</button>
         </div>
       </div>
     </Transition>
@@ -6573,13 +7188,16 @@ watch(currentLogText, async () => {
               </div>
             </label>
           </div>
+          <label class="row gap-2 small" style="margin-top:.75rem">
+            <input type="checkbox" v-model="updatePreviewModal.backup" :disabled="!!backingUpWorld" /> {{ backupScope }}
+          </label>
           <div class="row space-between gap-2" style="margin-top:1.1rem;flex-wrap:wrap">
             <button class="btn sm quiet compact-action-btn" @click="(() => { const all = updatePreviewModal.items.every(x => x.selected); updatePreviewModal.items.forEach(x => x.selected = !all); })()">
               {{ updatePreviewModal.items.every(x => x.selected) ? t('deselectAll') : t('selectAll') }}
             </button>
             <div class="row gap-2" style="flex-wrap:wrap">
               <button class="btn sm compact-action-btn" @click="updatePreviewModal = null">{{ t('cancel') }}</button>
-              <button class="btn brand sm compact-action-btn" :disabled="!updatePreviewModal.items.some(x => x.selected)" @click="confirmUpdateSelected">
+              <button class="btn brand sm compact-action-btn" :disabled="!!backingUpWorld || !updatePreviewModal.items.some(x => x.selected)" @click="confirmUpdateSelected">
                 <ArrowUpCircle :size="14" /> {{ t('updateSelected', { n: updatePreviewModal.items.filter(x => x.selected).length }) }}
               </button>
             </div>
@@ -6601,10 +7219,28 @@ watch(currentLogText, async () => {
       </div>
     </Transition>
 
+    <div v-if="backingUpWorld === '*'" class="modal-back safety-layer">
+      <div class="modal" role="status"><RefreshCw :size="16" class="spin" /> {{ t('backingUp') }}</div>
+    </div>
     <!-- ============ Toasts ============ -->
+    <div v-if="safety || hydrationError" class="modal-back safety-layer" @click.self="safety && decide(false)">
+      <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="safety-message">
+        <p id="safety-message">{{ hydrationError === 'ROOT_UNAVAILABLE' ? t('rootUnavailable') : hydrationError ? t('hydrateFailed', { error: hydrationError }) : safety.message }}</p>
+        <div class="row gap-2" style="justify-content:flex-end">
+          <template v-if="hydrationError">
+            <button class="btn" @click="openFolder('')">{{ t('openExplorerBtn') }}</button>
+            <button class="btn" @click="closeWindow">{{ t('closeLauncher') }}</button>
+          </template>
+          <template v-else>
+            <button class="btn" @click="decide(false)">{{ t('cancel') }}</button>
+            <button class="btn red" @click="decide(true)">{{ safety.action }}</button>
+          </template>
+        </div>
+      </div>
+    </div>
     <div class="toasts">
       <TransitionGroup name="toast">
-        <div v-for="item in toasts" :key="item.id" class="toast" :class="item.type">{{ item.text }}</div>
+        <div v-for="item in toasts" :key="item.id" class="toast" :class="item.type" role="status">{{ item.text }}<button v-if="item.type === 'error'" class="btn quiet icon sm" :aria-label="t('dismiss')" @click="toasts = toasts.filter(x => x.id !== item.id)"><X :size="14" /></button></div>
       </TransitionGroup>
     </div>
   </div>
@@ -6690,6 +7326,9 @@ watch(currentLogText, async () => {
 }
 .viewport { overflow-y: auto; overflow-x: hidden; min-width: 0; scrollbar-gutter: stable; }
 .page { padding: 1.5rem; width: 100%; }
+.viewport.viewport-home > .page { padding-inline-end: 0.625rem; }
+.viewport-home::-webkit-scrollbar { width: 8px; }
+.viewport-home::-webkit-scrollbar-thumb { border-inline-width: 1px; }
 .page-title { font-size: 1.75rem; font-weight: 800; color: var(--color-contrast); margin-bottom: 1rem; line-height: 1.2; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
 .section-head h2 { font-size: 1.25rem; font-weight: 800; color: var(--color-contrast); }
@@ -6790,7 +7429,7 @@ watch(currentLogText, async () => {
 }
 
 /* instances */
-.inst-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.75rem; }
+.inst-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 0.75rem; }
 .inst-grid.compact-list { grid-template-columns: 1fr; gap: 0.45rem; }
 .inst-grid.compact-list .inst-card { padding: 0.55rem 0.85rem; }
 .inst-card {
@@ -6798,6 +7437,8 @@ watch(currentLogText, async () => {
   background: var(--surface-3); border-radius: var(--radius-xl); cursor: pointer; box-shadow: var(--shadow-card);
   transition: background-color 0.16s ease, transform 0.14s var(--ease-out-expo);
 }
+.inst-time { display: flex; flex-wrap: wrap; column-gap: .45rem; line-height: 1.4; }
+.inst-time span:last-child:not(:only-child) { display: inline-flex; align-items: center; gap: .2rem; white-space: nowrap; }
 .inst-card:hover { background: var(--surface-3-5); }
 .inst-card:active { transform: scale(0.985); }
 .inst-icon { width: 3.5rem; height: 3.5rem; border-radius: var(--radius-lg); display: grid; place-items: center; color: #0b0d10; font-weight: 800; font-size: 1.5rem; flex-shrink: 0; }
@@ -6808,9 +7449,14 @@ watch(currentLogText, async () => {
   display: grid; place-items: center; flex-shrink: 0; opacity: 0; transform: scale(0.8);
   transition: opacity 0.18s var(--ease-out-expo), transform 0.18s var(--ease-spring), background-color 0.15s ease;
 }
-.play-fab:hover { background: #26ea77; }
+.play-fab:hover { filter: brightness(1.08); }
 .play-fab.stop { background: var(--color-red); opacity: 1; transform: none; }
-.inst-card:hover .play-fab { opacity: 1; transform: none; }
+.inst-card:is(:hover, :focus-within, .featured) .play-fab { opacity: 1; transform: none; }
+.inst-card.featured { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-brand) 48%, transparent); }
+@media (hover: none) {
+  .inst-card .play-fab { opacity: 1; transform: none; }
+  .inst-card .grow { padding-right: 2.9rem; }
+}
 .inst-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
 
 .home-hero {
@@ -6823,29 +7469,26 @@ watch(currentLogText, async () => {
 .home-empty { background: var(--surface-2-5); border-radius: var(--radius-xl); border: 1px dashed var(--surface-5); }
 .popular-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.85rem; }
 .glass-matte-range { width: 100%; accent-color: var(--color-brand); margin: .55rem 0 .25rem; }
-.pop-shelf { overflow: hidden; padding: .35rem .15rem .65rem; }
-.pop-track {
-  display: flex; gap: .85rem; width: max-content; padding-right: .85rem;
+.pop-shelf { container-type: inline-size; overflow-x: auto; padding: .35rem .15rem .65rem; scroll-snap-type: x proximity; }
+.pop-track { display: flex; gap: .85rem; width: max-content; --columns: 2; }
+.pop-track .pop-copy { display: none; }
+html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) { overflow-x: clip; }
+html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) .pop-track {
+  padding-right: .85rem;
   animation: pop-loop 65s linear infinite;
 }
-.pop-shelf:hover .pop-track { animation-play-state: paused; }
-.pop-shelf:focus-within .pop-track { animation: none; }
-.pop-shelf:focus-within { overflow-x: auto; }
+html[data-motion="full"][data-paused="false"] .pop-shelf-right:not(:focus-visible):not(:has(:focus-visible)) .pop-track {
+  animation-direction: reverse;
+}
+html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) .pop-copy { display: flex; }
+.pop-shelf:hover .pop-track { animation-play-state: paused !important; }
 @keyframes pop-loop { to { transform: translateX(-50%); } }
-@media (prefers-reduced-motion: reduce) {
-  .pop-shelf { overflow-x: auto; }
-  .pop-track { animation: none; }
-}
-.pop-shelf .pop-card { flex: 0 0 13.75rem; width: 13.75rem; }
-.pop-card { flex: 0 0 13.75rem; width: 13.75rem; }
-@keyframes marqueeLeft {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
-}
-@keyframes marqueeRight {
-  0% { transform: translateX(-50%); }
-  100% { transform: translateX(0); }
-}
+@container (min-width: 34rem) { .pop-track { --columns: 3; } }
+@container (min-width: 48rem) { .pop-track { --columns: 4; } }
+@container (min-width: 65rem) { .pop-track { --columns: 5; } }
+@container (min-width: 78rem) { .pop-track { --columns: 6; } }
+.pop-track .pop-card { scroll-snap-align: start; }
+.pop-shelf .pop-card { flex: 0 0 auto; width: calc((100cqw + .85rem) / var(--columns) - .85rem); min-width: 0; }
 .pop-card {
   display: flex; flex-direction: column; align-items: center; gap: 0.3rem; text-align: center;
   padding: 1.05rem 0.85rem; background: var(--surface-2-5); border: 1px solid rgba(255, 255, 255, 0.05);
@@ -6946,7 +7589,7 @@ watch(currentLogText, async () => {
 }
 .hit-action-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-brand) 16%, transparent); color: var(--color-brand); }
 .hit-action-btn.installed { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-accent-contrast); }
-.hit-action-btn.installed:hover:not(:disabled) { background: #26ea77; border-color: #26ea77; color: var(--color-accent-contrast); }
+.hit-action-btn.installed:hover:not(:disabled) { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-accent-contrast); }
 .hit-stats { display: flex; flex-direction: column; align-items: flex-end; gap: 0.25rem; }
 .hit-stats-top { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; }
 .server-actions { display: inline-flex; align-items: center; gap: 0.5rem; flex-shrink: 0; }
@@ -7031,6 +7674,9 @@ watch(currentLogText, async () => {
 /* toasts */
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 200; display: flex; flex-direction: column; gap: 0.5rem; max-width: 26rem; }
 .toast { padding: 0.75rem 1rem; border-radius: var(--radius-lg); background: var(--surface-4); color: var(--color-contrast); box-shadow: var(--shadow-floating); font-size: 0.9rem; border-left: 4px solid var(--color-blue); user-select: text; word-break: break-word; }
+.safety-layer { z-index: 500; }
+.safety-layer .modal { width: min(30rem, calc(100vw - 2rem)); overflow-wrap: anywhere; }
+.toast.error { display: flex; align-items: center; gap: .75rem; }
 .toast.success { border-left-color: var(--color-brand); }
 .toast.error { border-left-color: var(--color-red); }
 
@@ -7060,6 +7706,7 @@ watch(currentLogText, async () => {
 .settings-nav-scroll {
   padding: 0.75rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.2rem;
 }
+.settings-nav-scroll > * { flex-shrink: 0; }
 .settings-nav-group {
   font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; color: var(--color-secondary);
   padding: 0.65rem 0.65rem 0.25rem; text-transform: uppercase;
@@ -7284,8 +7931,19 @@ watch(currentLogText, async () => {
 }
 .settings-foot-logo { width: 1.75rem; height: 1.75rem; border-radius: 6px; object-fit: contain; }
 .settings-pane {
-  flex: 1; padding: 1.5rem 2rem; overflow-y: auto; scrollbar-gutter: stable;
+  min-width: 0; flex: 1; padding: 1.5rem 2rem; overflow-y: auto; scrollbar-gutter: stable;
 }
+@media (max-width: 1100px) {
+  .settings-modal { width: calc(100vw - 3rem); max-width: calc(100vw - 3rem); }
+  .settings-pane { padding: 1.1rem; }
+  .settings-nav { width: 12.5rem; }
+  .inst-header { flex-wrap: wrap; }
+  .theme-grid.theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.appearance-tools > summary { cursor: pointer; }
+.appearance-tools > :not(summary) { margin-top: .75rem; }
+.accent-dots { flex-wrap: wrap; }
+.accent-dots input[type=color] { width: 2rem; height: 2rem; border: 0; border-radius: .4rem; overflow: hidden; background: var(--surface-4); cursor: pointer; }
 .settings-sec-title { font-size: 1.08rem; font-weight: 800; color: var(--color-contrast); }
 .settings-sep { height: 1px; background: var(--surface-3-5); margin: 1.35rem 0; }
 .settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 1.25rem; }

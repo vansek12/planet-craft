@@ -475,6 +475,7 @@ pub async fn install_mod(
             .context("У этой версии нет доступных файлов")?;
 
         tokio::fs::create_dir_all(target_dir).await?;
+        if !crate::storage::valid_name(&file.filename) { bail!("Invalid filename"); }
         let dest = target_dir.join(&file.filename);
         if is_root || !dest.exists() {
             let emit_key = task_key.unwrap_or(slug).to_string();
@@ -545,7 +546,7 @@ pub async fn install_mod_file(
     target_dir: &Path,
     task_key: Option<&str>,
 ) -> Result<String> {
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+    if !crate::storage::valid_name(filename) || filename.contains('/') || filename.contains('\\') || filename.contains("..") {
         bail!("Недопустимое имя файла");
     }
     tokio::fs::create_dir_all(target_dir).await?;
@@ -610,6 +611,7 @@ fn sha1_bytes(data: &[u8]) -> String {
 }
 
 fn sha1_file(path: &Path) -> Result<String> {
+    if crate::is_reparse_or_symlink(path) { bail!("Linked content file"); }
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha1::new();
     let mut buf = [0u8; 65536];
@@ -722,6 +724,7 @@ pub async fn scan_installed_content(
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ContentUpdate {
+    pub old_hash: String,
     pub folder: String,
     pub old_file: String,
     pub old_version_number: String,
@@ -1022,6 +1025,7 @@ pub async fn check_content_updates(
                 .map(|m| m.version_number.clone())
                 .unwrap_or_default();
             ContentUpdate {
+                old_hash: p.old_hash,
                 folder: p.folder,
                 old_file: p.old_file,
                 old_version_number,
@@ -1061,6 +1065,31 @@ pub async fn check_content_updates(
     Ok(UpdateCheckResult { updates, incompatible })
 }
 
+// Revalidate the source at commit time, after the download. Scans may be cached.
+fn commit_update(dir: &Path, old: &str, new: &str, previous_hash: &str, staged: &Path) -> Result<()> {
+    use std::fs;
+    let previous = dir.join(old);
+    let next = dir.join(new);
+    for path in [&previous, &next] {
+        crate::storage::local(dir, path).map_err(anyhow::Error::msg)?;
+    }
+    if !previous.is_file() || !sha1_file(&previous)?.eq_ignore_ascii_case(previous_hash) {
+        bail!("UPDATE_CHANGED");
+    }
+    if old != new && next.try_exists()? {
+        bail!("UPDATE_CONFLICT");
+    }
+    fs::rename(staged, &next)?;
+    if old != new {
+        if let Err(error) = fs::remove_file(&previous) {
+            // Keep the original and withdraw the new file if the old one is locked.
+            fs::rename(&next, staged)?;
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
 /// Скачивает новую версию файла и удаляет старую.
 pub async fn apply_content_update(
     app: &tauri::AppHandle,
@@ -1072,12 +1101,13 @@ pub async fn apply_content_update(
         bail!("Недопустимая папка контента");
     }
     for name in [&update.old_file, &update.new_file] {
-        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        if !crate::storage::valid_name(name) || name.contains('/') || name.contains('\\') || name.contains("..") {
             bail!("Недопустимое имя файла");
         }
     }
 
     let dir = instance_dir.join(&update.folder);
+    crate::storage::local(instance_dir, &dir).map_err(anyhow::Error::msg)?;
     tokio::fs::create_dir_all(&dir).await?;
 
     let target_name = if update.enabled {
@@ -1085,7 +1115,8 @@ pub async fn apply_content_update(
     } else {
         format!("{}.disabled", update.new_file)
     };
-    let dest = dir.join(&target_name);
+    let temp = tempfile::Builder::new().prefix(".content-update-").tempdir_in(&dir)?;
+    let dest = temp.path().join("download");
     let emit_key = update.old_file.clone();
     let emit_name = target_name.clone();
     download_with_sha1_progress(client, &update.url, &dest, &update.sha1, |done, total| {
@@ -1096,12 +1127,13 @@ pub async fn apply_content_update(
     })
     .await?;
 
-    if update.old_file != target_name {
-        let old_path = dir.join(&update.old_file);
-        if old_path.exists() {
-            let _ = tokio::fs::remove_file(&old_path).await;
-        }
-    }
+    let old_name = update.old_file.clone();
+    let hash = update.old_hash.clone();
+    let name = target_name.clone();
+    tokio::task::spawn_blocking(move || {
+        let _keep_alive = temp;
+        commit_update(&dir, &old_name, &name, &hash, &dest)
+    }).await??;
 
     Ok(target_name)
 }
@@ -1142,6 +1174,13 @@ pub struct ModpackInstallResult {
 
 fn safe_rel_path(raw: &str) -> Result<std::path::PathBuf> {
     let norm = raw.replace('\\', "/");
+    if norm.len() > 512 || norm.split('/').count() > 32 || !norm.split('/').all(crate::storage::valid_name) {
+        bail!("Invalid pack path: {raw}");
+    }
+    let top = norm.split('/').next().unwrap().to_ascii_lowercase();
+    if top.starts_with('.') || matches!(top.as_str(), "saves" | "screenshots" | "backups") {
+        bail!("Protected directory: {top}");
+    }
     let p = Path::new(&norm);
     if p.is_absolute() {
         bail!("Недопустимый абсолютный путь в модпаке: {raw}");
@@ -1160,12 +1199,69 @@ fn safe_rel_path(raw: &str) -> Result<std::path::PathBuf> {
     Ok(clean)
 }
 
+// Only merge disjoint files. A conflict is recoverable by importing as a new instance.
+fn merge_existing(source: &Path, target: &Path) -> Result<()> {
+    use std::fs;
+    if crate::is_reparse_or_symlink(source) || crate::is_reparse_or_symlink(target) {
+        bail!("Linked pack path: {}", source.display());
+    }
+    if !source.try_exists()? { return Ok(()); }
+    if source.is_dir() {
+        if !target.try_exists()? {
+            crate::mod_rollback::copy_mods(source, target)?;
+        } else {
+            for e in fs::read_dir(source)? {
+                let e = e?;
+                merge_existing(&e.path(), &target.join(e.file_name()))?;
+            }
+        }
+    } else if target.try_exists()? {
+        bail!("PACK_CONFLICT: {}", source.display());
+    } else {
+        fs::copy(source, target)?;
+    }
+    Ok(())
+}
+
+fn publish_pack(instance: &Path, temp: tempfile::TempDir) -> Result<()> {
+    use std::fs;
+    let staged = temp.path().join("new");
+    if crate::is_reparse_or_symlink(instance) { bail!("Linked instance"); }
+    if !instance.try_exists()? {
+        fs::rename(staged, instance)?;
+        return Ok(());
+    }
+    let backup = temp.path().join("previous");
+    fs::create_dir(&backup)?;
+    let mut names = Vec::new();
+    for e in fs::read_dir(&staged)? {
+        let e = e?;
+        let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid name"))?;
+        merge_existing(&instance.join(&name), &e.path())?;
+        names.push(name);
+    }
+    let entries: Vec<_> = names.iter().map(String::as_str).collect();
+    if let Err(e) = crate::live_packs::replace(instance, &staged, &backup, &entries) {
+        if !fs::read_dir(&backup).is_ok_and(|mut items| items.next().is_none()) {
+            let path = temp.keep();
+            bail!("{e}. Recovery: {}", path.display());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+const PACK_MAX: usize = 256 * 1024 * 1024;
+const EXPANDED_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
 pub async fn install_modpack(
     app: &tauri::AppHandle,
     client: &reqwest::Client,
     slug: &str,
     instance_dir: &Path,
     version_id: Option<&str>,
+    concurrency: usize,
+    task_id: Option<String>,
 ) -> Result<ModpackInstallResult> {
     let _ = app.emit("mc-status", "Загрузка метаданных модпака...");
 
@@ -1206,13 +1302,12 @@ pub async fn install_modpack(
         .context("В версии модпака отсутствует .mrpack файл")?;
 
     let _ = app.emit("mc-status", format!("Скачивание {}...", mrpack_file.filename));
-    let bytes = client
-        .get(&mrpack_file.url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
+    let mut response = client.get(&mrpack_file.url).send().await?.error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > PACK_MAX { bail!("Pack exceeds 256 MiB"); }
+        bytes.extend_from_slice(&chunk);
+    }
 
     if !mrpack_file.hashes.sha1.is_empty() {
         let actual = sha1_bytes(&bytes);
@@ -1221,7 +1316,7 @@ pub async fn install_modpack(
         }
     }
 
-    install_modpack_from_bytes(app, client, bytes.to_vec(), instance_dir).await
+    install_modpack_from_bytes(app, client, bytes, instance_dir, concurrency, task_id).await
 }
 
 pub async fn install_modpack_from_bytes(
@@ -1229,18 +1324,28 @@ pub async fn install_modpack_from_bytes(
     client: &reqwest::Client,
     bytes: Vec<u8>,
     instance_dir: &Path,
+    concurrency: usize,
+    task_id: Option<String>,
 ) -> Result<ModpackInstallResult> {
-    let inst_dir_owned = instance_dir.to_path_buf();
-    let (index, overrides_count) = tokio::task::spawn_blocking(move || -> Result<(MrpackIndex, usize)> {
-        std::fs::create_dir_all(&inst_dir_owned)?;
+    if bytes.len() > PACK_MAX { bail!("Pack exceeds 256 MiB"); }
+    let parent = instance_dir.parent().context("Missing parent")?;
+    std::fs::create_dir_all(parent)?;
+    let temp = tempfile::Builder::new().prefix(".pack-").tempdir_in(parent)?;
+    let stage = temp.path().join("new");
+    let inst_dir_owned = stage.clone();
+    let (index, overrides_count, mut names) = tokio::task::spawn_blocking(move || -> Result<_> {
+        std::fs::create_dir(&inst_dir_owned)?;
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-
+        if archive.len() > 20000 { bail!("Too many entries"); }
+        let mut names = std::collections::HashSet::new();
+        let mut size = 0u64;
         let index: MrpackIndex = {
             let mut idx_file = archive
                 .by_name("modrinth.index.json")
                 .context("В архиве отсутствует modrinth.index.json")?;
             let mut buf = String::new();
-            idx_file.read_to_string(&mut buf)?;
+            (&mut idx_file).take(8_388_609).read_to_string(&mut buf)?;
+            if buf.len() > 8_388_608 { bail!("Oversized pack index"); }
             serde_json::from_str(&buf).context("Не удалось прочитать modrinth.index.json")?
         };
 
@@ -1259,16 +1364,21 @@ pub async fn install_modpack_from_bytes(
                 continue;
             }
             let rel = safe_rel_path(rel_str)?;
+            if !entry.is_file() || !names.insert(rel.to_string_lossy().to_lowercase()) {
+                bail!("Linked or duplicate entry: {rel_str}");
+            }
             let target = inst_dir_owned.join(rel);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let mut out = std::fs::File::create(&target)?;
-            std::io::copy(&mut entry, &mut out)?;
+            let mut out = std::fs::File::create_new(&target)?;
+            let n = std::io::copy(&mut (&mut entry).take(EXPANDED_MAX - size + 1), &mut out)?;
+            size += n;
+            if n != entry.size() || size > EXPANDED_MAX { bail!("Invalid pack entry size"); }
             ov_count += 1;
         }
 
-        Ok((index, ov_count))
+        Ok((index, ov_count, names))
     })
     .await??;
 
@@ -1291,6 +1401,8 @@ pub async fn install_modpack_from_bytes(
     };
 
     let mut to_download: Vec<(std::path::PathBuf, Vec<String>, String, u64)> = Vec::new();
+    if index.files.len() > 10000 { bail!("Too many pack downloads"); }
+    let mut reserved = 0u64;
     for f in &index.files {
         if let Some(env) = &f.env {
             if env.client.as_deref() == Some("unsupported") {
@@ -1298,33 +1410,40 @@ pub async fn install_modpack_from_bytes(
             }
         }
         let rel = safe_rel_path(&f.path)?;
-        let dest = instance_dir.join(rel);
-        if !f.downloads.is_empty() {
-            to_download.push((dest, f.downloads.clone(), f.hashes.sha1.clone(), f.file_size));
+        if !names.insert(rel.to_string_lossy().to_lowercase()) { bail!("Duplicate file: {}", f.path); }
+        if f.downloads.is_empty() || f.downloads.iter().any(|url| !url.starts_with("https://")) {
+            bail!("Missing or invalid download for {}", f.path);
         }
+        let limit = if f.file_size == 0 { 512 * 1024 * 1024 } else { f.file_size };
+        reserved = reserved.checked_add(limit).context("Oversized pack")?;
+        if reserved > 16 * 1024 * 1024 * 1024 { bail!("Oversized pack"); }
+        to_download.push((stage.join(rel), f.downloads.clone(), f.hashes.sha1.clone(), f.file_size));
     }
 
+    let transfer = crate::activity::PackTransfer::register(task_id.clone())?;
     let total = to_download.len();
-    let bytes_total: u64 = to_download.iter().map(|x| x.3).sum();
+    let bytes_total: u64 = if to_download.iter().any(|x| x.3 == 0) { 0 } else { to_download.iter().map(|x| x.3).sum() };
     let bytes_done = Arc::new(AtomicU64::new(0));
     let done_files = Arc::new(AtomicUsize::new(0));
     let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
 
     let _ = app.emit(
         "mc-progress",
-        serde_json::json!({ "stage": "modpack", "done": 0, "total": total, "bytes_done": 0, "bytes_total": bytes_total }),
+        serde_json::json!({ "task_id": task_id, "stage": "modpack", "done": 0, "total": total, "bytes_done": 0, "bytes_total": bytes_total }),
     );
 
-    let sem = Arc::new(Semaphore::new(6));
+    let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 10)));
     let mut set = JoinSet::new();
-    for (dest, urls, sha1, _fsize) in to_download {
+    for (dest, urls, sha1, size) in to_download {
+        let task_id = task_id.clone();
+        let control = transfer.rx.clone();
         let client = client.clone();
         let permit = sem.clone();
         let app_h = app.clone();
         let bytes_done = bytes_done.clone();
         let done_files = done_files.clone();
         let last_emit = last_emit.clone();
-        set.spawn(async move {
+        set.spawn(crate::activity::controlled(control, async move {
             let _guard = permit.acquire_owned().await.map_err(|e| anyhow::anyhow!("{e}"))?;
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
@@ -1332,7 +1451,8 @@ pub async fn install_modpack_from_bytes(
             let mut last_err = anyhow::anyhow!("Нет ссылок для скачивания");
             for url in &urls {
                 let mut prev = 0u64;
-                let res = download_with_sha1_progress(&client, url, &dest, &sha1, |cur, _| {
+                let limit = if size == 0 { 512 * 1024 * 1024 } else { size };
+                let res = crate::versions::stream_file(&client, url, &dest, Some(&sha1), limit, |cur, _| {
                     if cur > prev {
                         let delta = cur - prev;
                         prev = cur;
@@ -1344,7 +1464,7 @@ pub async fn install_modpack_from_bytes(
                                 let _ = app_h.emit(
                                     "mc-progress",
                                     serde_json::json!({
-                                        "stage": "modpack",
+                                        "task_id": task_id, "stage": "modpack",
                                         "done": df,
                                         "total": total,
                                         "bytes_done": bd,
@@ -1357,7 +1477,8 @@ pub async fn install_modpack_from_bytes(
                 })
                 .await;
                 match res {
-                    Ok(_) => return Ok(()),
+                    Ok(n) if size == 0 || size == n => return Ok(()),
+                    Ok(_) => bail!("Pack file size mismatch"),
                     Err(e) => {
                         if prev > 0 {
                             bytes_done.fetch_sub(prev, Ordering::Relaxed);
@@ -1367,25 +1488,32 @@ pub async fn install_modpack_from_bytes(
                 }
             }
             Err(last_err)
-        });
+        }));
     }
 
     let mut done = 0usize;
     while let Some(res) = set.join_next().await {
-        res??;
+        if let Err(error) = res.map_err(anyhow::Error::from).and_then(|r| r) {
+            set.shutdown().await;
+            return Err(error);
+        }
         done += 1;
         done_files.store(done, Ordering::Relaxed);
         let bd = bytes_done.load(Ordering::Relaxed);
         let _ = app.emit(
             "mc-progress",
-            serde_json::json!({ "stage": "modpack", "done": done, "total": total, "bytes_done": bd, "bytes_total": bytes_total }),
+            serde_json::json!({ "task_id": task_id, "stage": "modpack", "done": done, "total": total, "bytes_done": bd, "bytes_total": bytes_total }),
         );
         let _ = app.emit("mc-status", format!("Установка модпака: {done} / {total}"));
     }
 
+    transfer.seal().await?;
+    let _ = app.emit("mc-progress", serde_json::json!({ "task_id": task_id, "stage": "publishing", "done": 0, "total": 0 }));
+    let destination = instance_dir.to_owned();
+    tokio::task::spawn_blocking(move || publish_pack(&destination, temp)).await??;
     let _ = app.emit(
         "mc-progress",
-        serde_json::json!({ "stage": "done", "done": total, "total": total, "bytes_done": bytes_total, "bytes_total": bytes_total }),
+        serde_json::json!({ "task_id": task_id, "stage": "done", "done": total, "total": total, "bytes_done": bytes_total, "bytes_total": bytes_total }),
     );
     let _ = app.emit("mc-status", "");
 
@@ -1418,11 +1546,13 @@ pub async fn export_mrpack(
     let mut content_files: Vec<ScanFile> = Vec::new();
     for sub in ["mods", "resourcepacks", "shaderpacks"] {
         let dir = instance_dir.join(sub);
+        if crate::is_reparse_or_symlink(&dir) { bail!("Linked content directory"); }
         if !dir.is_dir() {
             continue;
         }
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
+            if crate::is_reparse_or_symlink(&entry.path()) { bail!("Linked export entry"); }
             let meta = entry.metadata()?;
             if !meta.is_file() {
                 continue;
@@ -1482,11 +1612,13 @@ pub async fn export_mrpack(
     }
 
     fn collect_dir(base: &Path, prefix: &str, out: &mut Vec<(String, std::path::PathBuf)>) -> Result<()> {
+        if crate::is_reparse_or_symlink(base) { bail!("Linked export directory"); }
         if !base.is_dir() {
             return Ok(());
         }
         for entry in std::fs::read_dir(base)? {
             let entry = entry?;
+            if crate::is_reparse_or_symlink(&entry.path()) { bail!("Linked export entry"); }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             let rel = format!("{prefix}/{name}");
@@ -1501,7 +1633,7 @@ pub async fn export_mrpack(
 
     collect_dir(&instance_dir.join("config"), "overrides/config", &mut override_files)?;
     let opts_txt = instance_dir.join("options.txt");
-    if opts_txt.is_file() {
+    if !crate::is_reparse_or_symlink(&opts_txt) && opts_txt.is_file() {
         override_files.push(("overrides/options.txt".to_string(), opts_txt));
     }
 
@@ -1732,4 +1864,62 @@ pub async fn check_missing_deps(
     }
     result.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     Ok(result)
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn cached_update_rechecks_source_and_preserves_a_conflicting_destination() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let staged = dir.join("download");
+        let previous = dir.join("one.jar");
+        let target = dir.join("two.jar");
+        fs::write(&previous, "old").unwrap();
+        let hash = sha1_file(&previous).unwrap();
+        fs::write(&target, "local").unwrap();
+        fs::write(&staged, "new").unwrap();
+        assert!(commit_update(dir, "one.jar", "two.jar", &hash, &staged).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "local");
+        fs::write(&previous, "edited").unwrap();
+        assert!(commit_update(dir, "one.jar", "one.jar", &hash, &staged).is_err());
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "edited");
+        let updated = sha1_file(&previous).unwrap();
+        commit_update(dir, "one.jar", "one.jar", &updated, &staged).unwrap();
+        assert_eq!(fs::read_to_string(&previous).unwrap(), "new");
+        fs::write(&staged, "next").unwrap();
+        commit_update(dir, "one.jar", "three.jar", &sha1_file(&previous).unwrap(), &staged).unwrap();
+        assert!(!previous.exists());
+        assert_eq!(fs::read_to_string(dir.join("three.jar")).unwrap(), "next");
+    }
+    #[test]
+    fn rejects_aliases_and_protected_paths() {
+        for p in ["a/../x", "C:\\a", "sAvEs/level.dat", "mods/con.jar", "mods/a. ", "a:b", ".mods-rollback/x"] {
+            assert!(safe_rel_path(p).is_err(), "{p}");
+        }
+        assert!(safe_rel_path("mods/test.jar").is_ok());
+    }
+    #[test]
+    fn pack_conflict_is_non_destructive() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("instance");
+        fs::create_dir_all(base.join("config")).unwrap();
+        fs::write(base.join("config/game"), "old").unwrap();
+        let stage = tempfile::tempdir_in(d.path()).unwrap();
+        fs::create_dir_all(stage.path().join("new/config")).unwrap();
+        fs::write(stage.path().join("new/config/game"), "new").unwrap();
+        assert!(publish_pack(&base, stage).is_err());
+        assert_eq!(fs::read_to_string(base.join("config/game")).unwrap(), "old");
+    }
+    #[test]
+    fn interrupted_swap_restores_old_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        for folder in ["old/mods", "new/mods", "backup"] { fs::create_dir_all(root.join(folder)).unwrap(); }
+        fs::write(root.join("old/mods/user.jar"), "old").unwrap();
+        assert!(crate::live_packs::replace(&root.join("old"), &root.join("new"), &root.join("backup"), &["mods", "missing"]).is_err());
+        assert!(root.join("old/mods/user.jar").exists());
+    }
 }

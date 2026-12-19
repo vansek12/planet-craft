@@ -18,6 +18,18 @@ const MAX_ARCHIVE_BYTES: u64 = MAX_BYTES + 1024 * 1024;
 const TOO_LARGE: &str = "LIVE_TOO_LARGE";
 const MAX_FILES: usize = 2000;
 
+fn transfer_error(error: reqwest::Error) -> String {
+    if error.is_timeout() { return "LIVE_TRANSFER_TIMEOUT".into(); }
+    match error.status().map(|status| status.as_u16()) {
+        Some(401 | 403) => "LIVE_FORBIDDEN".into(),
+        Some(404) => "LIVE_SNAPSHOT_MISSING".into(),
+        Some(409) => "LIVE_CONFLICT".into(),
+        Some(413) => "LIVE_SERVER_LIMIT".into(),
+        Some(500..=599) => "LIVE_SERVER_ERROR".into(),
+        _ => error.without_url().to_string(),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transfer {
@@ -81,7 +93,7 @@ fn shared_file(folder: &str, name: &str) -> bool {
 
 fn pack(instance: &Path) -> Result<(File, u64)> {
     let mut zip = ZipWriter::new(tempfile::tempfile_in(instance)?);
-    let mut total = 0;
+    let mut total = 0_u64;
     let mut names = HashSet::new();
     for folder in FOLDERS {
         let path = instance.join(folder);
@@ -103,7 +115,12 @@ fn pack(instance: &Path) -> Result<(File, u64)> {
                 bail!("Duplicate file or file limit exceeded");
             }
             zip.start_file(format!("{folder}/{name}"), SimpleFileOptions::default())?;
-            let copied = io::copy(&mut File::open(item.path())?.take(MAX_BYTES - total + 1), &mut zip)?;
+            let source = File::open(item.path())?;
+            let observed = total.saturating_add(source.metadata()?.len());
+            if observed > MAX_BYTES {
+                bail!("{TOO_LARGE}:{observed}");
+            }
+            let copied = io::copy(&mut source.take(MAX_BYTES - total + 1), &mut zip)?;
             total += copied;
             if total > MAX_BYTES {
                 bail!("{TOO_LARGE}");
@@ -190,10 +207,10 @@ fn preserve_local_content(instance: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace(instance: &Path, staged: &Path, backup: &Path) -> Result<()> {
+pub(crate) fn replace(instance: &Path, staged: &Path, backup: &Path, entries: &[&str]) -> Result<()> {
     let mut swapped = Vec::new();
     let result = (|| -> Result<()> {
-        for folder in FOLDERS {
+        for &folder in entries {
             let target = instance.join(folder);
             if super::is_reparse_or_symlink(&target) {
                 bail!("Links are unsupported in shared content: {folder}");
@@ -219,6 +236,7 @@ fn replace(instance: &Path, staged: &Path, backup: &Path) -> Result<()> {
 
 #[tauri::command]
 pub async fn publish_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<serde_json::Value, String> {
+    let _guard = state.operation(&transfer.instance_id)?;
     let id = super::safe_segment(&transfer.instance_id)?;
     let instance = state.base_dir.join("instances").join(id);
     let (archive, length) = tokio::task::spawn_blocking(move || {
@@ -228,22 +246,17 @@ pub async fn publish_live_pack(state: State<'_, super::AppState>, transfer: Tran
         .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     let response = transfer.request(reqwest::Method::PUT).map_err(|e| e.to_string())?
         .header(reqwest::header::CONTENT_LENGTH, length)
-        .body(tokio::fs::File::from_std(archive)).send().await.map_err(|e| e.to_string())?;
-    if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-        return Err("LIVE_SERVER_LIMIT".into());
-    }
-    if response.status() == reqwest::StatusCode::CONFLICT {
-        return Err("LIVE_CONFLICT".into());
-    }
-    response.error_for_status().map_err(|e| e.to_string())?
-        .json().await.map_err(|e| e.to_string())
+        .body(tokio::fs::File::from_std(archive)).send().await.map_err(transfer_error)?;
+    response.error_for_status().map_err(transfer_error)?
+        .json().await.map_err(transfer_error)
 }
 
 #[tauri::command]
-pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<(), String> {
+pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transfer) -> Result<Option<String>, String> {
+    let _guard = state.operation(&transfer.instance_id)?;
     let id = super::safe_segment(&transfer.instance_id)?;
     let mut response = transfer.request(reqwest::Method::GET).map_err(|e| e.to_string())?
-        .send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+        .send().await.map_err(transfer_error)?.error_for_status().map_err(transfer_error)?;
     if response.content_length().is_some_and(|n| n > MAX_ARCHIVE_BYTES) {
         return Err(TOO_LARGE.into());
     }
@@ -252,7 +265,7 @@ pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transf
     let temporary = tempfile::tempfile_in(&instance).map_err(|e| e.to_string())?;
     let mut archive = tokio::fs::File::from_std(temporary);
     let mut received = 0;
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(transfer_error)? {
         received += chunk.len() as u64;
         if received > MAX_ARCHIVE_BYTES {
             return Err(TOO_LARGE.into());
@@ -273,11 +286,28 @@ pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transf
         fs::create_dir(&backup)?;
         unpack(archive, &staged)?;
         preserve_local_content(&instance, &staged)?;
-        replace(&instance, &staged, &backup)
+        replace(&instance, &staged, &backup, &FOLDERS)
     })();
     let backup_empty = fs::read_dir(&backup).is_ok_and(|mut items| items.next().is_none());
-    if result.is_ok() || backup_empty || !backup.exists() {
-        let _ = fs::remove_dir_all(&stage);
+    if let Err(error) = result {
+        if backup_empty || !backup.exists() {
+            let _ = fs::remove_dir_all(&stage);
+        }
+        return Err(error.to_string());
     }
-    result.map_err(|e| e.to_string())
+    if backup_empty {
+        let _ = fs::remove_dir_all(&stage);
+        return Ok(None);
+    }
+    let latest = instance.join(".live-previous");
+    let older = stage.join("older");
+    if !latest.exists() || fs::rename(&latest, &older).is_ok() {
+        if fs::rename(&backup, &latest).is_ok() {
+            let _ = fs::remove_dir_all(&stage);
+            return Ok(Some(".live-previous".into()));
+        }
+        let _ = fs::rename(&older, &latest);
+    }
+    // Preserve the backup in staging if the stable path is locked.
+    Ok(Some(format!("{}/previous", stage.file_name().unwrap().to_string_lossy())))
 }

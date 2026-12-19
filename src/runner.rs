@@ -51,7 +51,8 @@ pub async fn launch_game(
     auth: &AuthPayload,
     on_log: LogFn,
     kill_rx: oneshot::Receiver<()>,
-) -> Result<()> {
+    on_started: impl FnOnce(),
+) -> Result<bool> {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let classpath = version
         .classpath
@@ -67,7 +68,7 @@ pub async fn launch_game(
     let mut vars = HashMap::new();
     vars.insert("${natives_directory}", version.natives_dir.to_string_lossy().into_owned());
     vars.insert("${launcher_name}", "mc-launcher".to_string());
-    vars.insert("${launcher_version}", "0.1.0".to_string());
+    vars.insert("${launcher_version}", env!("CARGO_PKG_VERSION").to_string());
     vars.insert("${classpath}", classpath);
     vars.insert("${auth_player_name}", username.to_string());
     vars.insert("${version_name}", version.id.clone());
@@ -167,6 +168,17 @@ pub async fn launch_game(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
+    run_process(cmd, java_path, on_log, kill_rx, on_started).await
+}
+
+async fn run_process(
+    mut cmd: Command,
+    java_path: &Path,
+    on_log: LogFn,
+    mut kill_rx: oneshot::Receiver<()>,
+    on_started: impl FnOnce(),
+) -> Result<bool> {
+    if kill_rx.try_recv().is_ok() { return Ok(true); }
     let mut child = cmd.spawn().with_context(|| {
         format!(
             "Не удалось запустить Java ({}). Проверьте путь к Java в настройках",
@@ -174,6 +186,7 @@ pub async fn launch_game(
         )
     })?;
 
+    on_started();
     let stdout = child.stdout.take().context("Нет stdout")?;
     let stderr = child.stderr.take().context("Нет stderr")?;
 
@@ -201,18 +214,24 @@ pub async fn launch_game(
     };
     tokio::pin!(kill_fut);
 
+    let mut cancelled = false;
     let status = tokio::select! {
+        biased;
         s = child.wait() => s?,
         _ = &mut kill_fut => {
             on_log("Остановка игры...".to_string());
-            let _ = child.kill().await;
+            cancelled = true;
+            child.kill().await?;
             child.wait().await?
         }
     };
     let _ = tokio::join!(out_task, err_task);
     on_log(format!("Игра завершилась со статусом: {status}"));
 
-    Ok(())
+    if !cancelled && !status.success() {
+        anyhow::bail!("JAVA_EXIT: {status}");
+    }
+    Ok(cancelled)
 }
 
 fn replace_vars(input: &str, vars: &HashMap<&str, String>) -> String {
@@ -221,4 +240,60 @@ fn replace_vars(input: &str, vars: &HashMap<&str, String>) -> String {
         result = result.replace(k, v);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[tokio::test]
+    async fn stop_after_spawn_reaps_the_child() {
+        use std::time::Duration;
+        const CHILD: &str = "PLANET_CRAFT_TEST_WAIT_FOR_STOP";
+        if std::env::var_os(CHILD).is_some() {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            return;
+        }
+
+        let path = std::env::current_exe().unwrap();
+        let mut cmd = Command::new(&path);
+        cmd.args(["--exact", "runner::tests::stop_after_spawn_reaps_the_child"])
+            .env(CHILD, "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (tx, rx) = oneshot::channel();
+        let mut starts = 0;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_process(cmd, &path, Arc::new(|_| {}), rx, || {
+                starts += 1;
+                tx.send(()).unwrap();
+            }),
+        )
+        .await
+        .expect("stop timed out")
+        .unwrap();
+        assert_eq!(starts, 1);
+        assert!(result);
+    }
+
+    #[tokio::test]
+    async fn process_start_exit_and_stop_are_distinct() {
+        let path = std::env::current_exe().unwrap();
+        for (arg, cancelled, failed) in [("--list", false, false), ("--bad-argument", false, true), ("--list", true, false)] {
+            let mut cmd = Command::new(&path);
+            cmd.arg(arg).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            let (tx, rx) = oneshot::channel();
+            let mut started = false;
+            if cancelled { tx.send(()).unwrap(); }
+            let result = run_process(cmd, &path, Arc::new(|_| {}), rx, || started = true).await;
+            assert_eq!(started, !cancelled);
+            assert_eq!(result.is_err(), failed);
+            if !failed { assert_eq!(result.unwrap(), cancelled); }
+        }
+        let missing = path.with_extension("does-not-exist");
+        let (_tx, rx) = oneshot::channel();
+        assert!(run_process(Command::new(&missing), &missing, Arc::new(|_| {}), rx, || panic!("phantom start")).await.is_err());
+    }
 }

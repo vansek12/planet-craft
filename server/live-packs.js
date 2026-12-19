@@ -5,6 +5,7 @@ const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const MAX_BYTES = 1025 * 1024 * 1024;
+const HISTORY_LIMIT = 5;
 const ID = /^[a-f0-9]{32}$/;
 const INVITE = /^[a-f0-9]{48}$/;
 
@@ -33,6 +34,33 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
     revision: pack.revision, role: role(pack, user), owner: pack.owner,
     ...(pack.owner === user ? { invite: pack.invite, members: pack.members } : {}),
   });
+  const history = pack => pack.history || (pack.revision ? [{ revision: pack.revision }] : []);
+  const snapshot = (pack, revision) => path.join(packPath(pack.id), `snapshot-${revision}.zip`);
+  function commitSnapshot(pack, user, source, rolledBackFrom) {
+    const previous = history(pack);
+    const revision = pack.revision + 1;
+    const target = snapshot(pack, revision);
+    const bytes = fs.statSync(source).size;
+    if (rolledBackFrom) {
+      // A file left by an interrupted commit is newer than the committed head.
+      fs.rmSync(target, { force: true });
+      fs.linkSync(source, target);
+    } else {
+      fs.renameSync(source, target);
+    }
+    const entries = [{ revision, author: user, timestamp: Date.now(), bytes, rolledBackFrom }, ...previous];
+    const next = { ...pack, revision, history: entries.slice(0, HISTORY_LIMIT) };
+    try {
+      write(next);
+    } catch (error) {
+      fs.rmSync(target, { force: true });
+      throw error;
+    }
+    for (const entry of entries.slice(HISTORY_LIMIT)) {
+      fs.rm(snapshot(pack, entry.revision), { force: true }, () => {});
+    }
+    return next;
+  }
   const broadcast = (pack) => {
     for (const user of [pack.owner, ...pack.members.map(member => member.login)]) {
       deliver(user, { t: 'live_changed', pack: view(pack, user) });
@@ -55,7 +83,7 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       return view(pack, user);
     }
     const pack = read(m.id);
-    if (!pack) throw new Error('Shared pack not found');
+    if (!pack) throw new Error('LIVE_PACK_MISSING');
     if (m.t === 'live_join') {
       if (typeof m.invite !== 'string' || !INVITE.test(m.invite) ||
           !crypto.timingSafeEqual(Buffer.from(m.invite), Buffer.from(pack.invite)) || !pack.revision) {
@@ -74,10 +102,23 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       member.role = m.role;
       write(pack);
       broadcast(pack);
+    } else if (m.t === 'live_history' || m.t === 'live_rollback') {
+      if (!role(pack, user)) throw new Error('LIVE_FORBIDDEN');
+      if (m.t === 'live_history') return { ...view(pack, user), history: history(pack) };
+      if (pack.owner !== user) throw new Error('LIVE_FORBIDDEN');
+      if (activeUploads.has(pack.id) || m.expectedRevision !== pack.revision) throw new Error('LIVE_CONFLICT');
+      if (!history(pack).some(entry => entry.revision === m.revision) || m.revision === pack.revision) {
+        throw new Error('LIVE_SNAPSHOT_MISSING');
+      }
+      const file = snapshot(pack, m.revision);
+      if (!fs.existsSync(file)) throw new Error('LIVE_SNAPSHOT_MISSING');
+      const next = commitSnapshot(pack, user, file, m.revision);
+      broadcast(next);
+      return { ...view(next, user), history: next.history };
     } else if (m.t !== 'live_status') {
       throw new Error('Unknown share command');
     }
-    if (!role(pack, user)) throw new Error('Shared pack access denied');
+    if (!role(pack, user)) throw new Error('LIVE_FORBIDDEN');
     return view(pack, user);
   }
 
@@ -90,9 +131,12 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       const revision = Number(req.headers['x-pack-revision']);
       if (!revision || revision !== pack.revision) { fail(409); return; }
       const file = path.join(packPath(id), `snapshot-${revision}.zip`);
+      let size;
+      try { size = fs.statSync(file).size; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; fail(404); return; }
       const stream = fs.createReadStream(file);
       stream.on('error', () => res.destroy());
-      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': fs.statSync(file).size });
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': size });
       stream.pipe(res);
       res.on('close', () => stream.destroy());
       return;
@@ -117,14 +161,10 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       if (!['owner', 'editor'].includes(role(current, user)) ||
           authenticate(req.headers.authorization) !== user) { fail(403); return; }
       if (received !== length) { fail(400); return; }
-      const previous = current.revision;
-      current.revision++;
-      fs.renameSync(temporary, path.join(packPath(id), `snapshot-${current.revision}.zip`));
-      write(current);
+      const published = commitSnapshot(current, user, temporary);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(view(current, user)));
-      broadcast(current);
-      if (previous) fs.rm(path.join(packPath(id), `snapshot-${previous}.zip`), { force: true }, () => {});
+      res.end(JSON.stringify(view(published, user)));
+      broadcast(published);
     } finally {
       activeUploads.delete(id);
       fs.rmSync(temporary, { force: true });

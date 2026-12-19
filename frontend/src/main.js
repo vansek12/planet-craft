@@ -13,19 +13,13 @@ window.addEventListener('unhandledrejection', (e) => {
   console.error('[Planet Craft unhandledrejection]', e.reason)
 })
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
-    e.preventDefault()
-    window.location.reload()
-  }
-})
-
 app.mount('#app')
 
 /* ---- Плавные подсказки вместо нативных title ---- */
 ;(() => {
   const tip = document.createElement('div')
   tip.className = 'tooltip'
+  tip.setAttribute('role', 'tooltip')
   document.body.appendChild(tip)
   let timer = null
   let warmTimer = null
@@ -59,7 +53,6 @@ app.mount('#app')
     clearTimeout(timer)
     clearTimeout(warmTimer)
     clearTimeout(hideTimer)
-    clearTimeout(hideTimer)
     cur = null
     hideTimer = setTimeout(() => {
       isShowing = false
@@ -69,7 +62,7 @@ app.mount('#app')
         warm = false
         tip.classList.remove('glide')
       }, 280)
-    }, 300)
+    }, document.documentElement.dataset.motion === 'off' ? 0 : 90)
   }
 
   const hideImmediate = () => {
@@ -83,17 +76,12 @@ app.mount('#app')
     tip.classList.remove('show', 'glide')
   }
 
-  document.addEventListener('mouseover', (e) => {
+  const show = (e) => {
     const el = e.target.closest?.('[title],[data-tip]')
     if (!el || el === cur) return
-    const native = el.getAttribute('title')
-    if (native) { // прячем нативную подсказку, текст сохраняем
-      el.setAttribute('data-tip', native)
-      if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', native)
-      el.removeAttribute('title')
-    }
-    const text = el.getAttribute('data-tip')
+    const text = el.getAttribute('title') || el.getAttribute('data-tip')
     if (!text) return
+    clearTimeout(hideTimer)
     cur = el
     clearTimeout(timer)
     clearTimeout(warmTimer)
@@ -119,10 +107,79 @@ app.mount('#app')
       tip.classList.add('show')
       isShowing = true
       warm = true
-    }, 320)
+    }, e.type === 'focusin' ? 0 : 280)
+  }
+  // Normalize titles added or changed by Vue, keeping keyboard labels in sync.
+  const normalize = el => {
+    if (!el.hasAttribute('title')) return
+    const text = el.getAttribute('title')
+    if (!el.hasAttribute('aria-label') || el.getAttribute('aria-label') === el.dataset.tip) {
+      el.setAttribute('aria-label', text)
+    }
+    el.dataset.tip = text
+    el.removeAttribute('title')
+    if (el === cur) {
+      if (text) positionTip(el, text)
+      else hideImmediate()
+    }
+  }
+  const appRoot = document.getElementById('app')
+  appRoot.querySelectorAll('[title]').forEach(normalize)
+  const observer = new MutationObserver(records => {
+    if (cur && !cur.isConnected) hideImmediate()
+    for (const record of records) {
+      if (record.type === 'attributes') normalize(record.target)
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue
+        normalize(node)
+        node.querySelectorAll('[title]').forEach(normalize)
+      }
+    }
+    syncDialog()
   })
+  observer.observe(appRoot, { subtree: true, childList: true, attributes: true, attributeFilter: ['title'] })
+  document.addEventListener('mouseover', show)
+  document.addEventListener('focusin', show)
+  document.addEventListener('focusout', hideImmediate)
+  window.addEventListener('blur', hideImmediate)
+  window.addEventListener('resize', hideImmediate)
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') hideImmediate() })
   document.addEventListener('mouseout', (e) => {
     if (cur && !cur.contains(e.relatedTarget)) hideSoft()
+  })
+  let dialog
+  const previous = new WeakMap()
+  const focusables = el => [...el.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]')]
+    .filter(node => node.tabIndex >= 0 && node.getClientRects().length)
+  function syncDialog() {
+    const top = [...appRoot.querySelectorAll('.modal-back:not(.modal-leave-active)')].at(-1)
+    if (dialog === top) return
+    const target = dialog && previous.get(dialog)
+    dialog = top
+    if (target?.isConnected && (!top || top.contains(target))) {
+      target.focus({ preventScroll: true })
+      return
+    }
+    if (!top) return
+    previous.set(top, document.activeElement)
+    const panel = top.querySelector('.modal') || top
+    if (!panel.hasAttribute('role')) panel.setAttribute('role', 'dialog')
+    panel.setAttribute('aria-modal', 'true')
+    if (!panel.hasAttribute('aria-labelledby')) {
+      const title = panel.querySelector('.modal-title')?.textContent
+      if (title) panel.setAttribute('aria-label', title.trim())
+    }
+    if (!top.contains(document.activeElement)) focusables(top)[0]?.focus({ preventScroll: true })
+  }
+  document.addEventListener('keydown', e => {
+    if (!dialog || e.key !== 'Tab') return
+    const controls = focusables(dialog)
+    if (!controls.length) return
+    const edge = e.shiftKey ? controls[0] : controls.at(-1)
+    if (!dialog.contains(document.activeElement) || document.activeElement === edge) {
+      e.preventDefault()
+      ;(e.shiftKey ? controls.at(-1) : controls[0]).focus()
+    }
   })
   document.addEventListener('mousedown', hideImmediate, true)
   document.addEventListener('scroll', hideImmediate, true)
