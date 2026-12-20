@@ -128,3 +128,44 @@ export function accentPalette(hex, light) {
     foreground: luminance(adjusted) > 0.179 ? '#000000' : '#ffffff',
   }
 }
+
+export const rpcDefaults = Object.freeze({
+  rpcLauncher: true, rpcGame: true, rpcSection: false, rpcVersion: true,
+  rpcLoader: true, rpcInstance: false, rpcTimer: true, rpcButtons: true,
+})
+export const rpcLoaders = Object.freeze({
+  vanilla: 'Vanilla', fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge',
+  quilt: 'Quilt', optifine: 'OptiFine', forgeoptifine: 'Forge + OptiFine',
+})
+
+export function rpcName(text, settings) {
+  const name = String(text || '').trim()
+  if (!/^[\p{L}\p{N} ()+_.,!-]{2,56}$/u.test(name) ||
+      /\d+\.\d+\.\d+\.\d+|[a-z0-9-]+\.[a-z]{2,}\b|[\w-]{25,}/i.test(name)) return ''
+  const secrets = [settings.pcLogin, settings.username, settings.elyby?.username,
+    settings.pcToken, settings.friendsToken, settings.elyby?.accessToken]
+  return secrets.some(s => s && name.toLowerCase().includes(String(s).toLowerCase())) ? '' : name
+}
+
+// Only the projected fields below cross the IPC boundary.
+export function rpcActivity(s, context, translate) {
+  if (!s.discordRpc) return null
+  const { games, preparing, installing, creating, page, since } = context
+  const game = games.at(-1)
+  if (game ? !s.rpcGame : !s.rpcLauncher) return null
+  const kind = preparing ? 'rpcPreparing' : installing ? 'rpcInstalling' : creating ? 'rpcCreating'
+    : page === 'library' ? 'rpcLibrary' : ['browse', 'project'].includes(page) ? 'rpcCatalog' : 'rpcOpen'
+  const version = game && s.rpcVersion && /^(?:\d{1,2}\.\d{1,2}(?:\.\d{1,2})?(?:-(?:pre|rc)\d{1,2})?|\d{2}w\d{2}[a-z])$/i.test(game.version)
+    ? game.version : ''
+  const id = String(game?.loader || '').toLowerCase().replace(/[-_+]/g, '')
+  const loader = game && s.rpcLoader && Object.hasOwn(rpcLoaders, id) ? id : ''
+  const label = game && s.rpcInstance ? rpcName(game.name, s) : ''
+  return {
+    details: game ? ['Minecraft', version].filter(Boolean).join(' ') : 'Planet Craft',
+    state: game ? [rpcLoaders[loader], label].filter(Boolean).join(' · ')
+      : translate(s.rpcSection ? kind : 'rpcOpen'),
+    loader: loader === 'forgeoptifine' ? 'optifine' : loader,
+    start: s.rpcTimer ? (game?.start ?? since) : null,
+    buttons: s.rpcButtons, english: s.lang === 'en',
+  }
+}

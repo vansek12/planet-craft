@@ -92,3 +92,31 @@ test('scale fits smaller windows and custom accents retain readable foregrounds'
   assert.equal(accentPalette('#ffffff', false).foreground, '#000000')
   assert.notEqual(accentPalette('#000000', false).color, '#000000')
 })
+
+import { rpcDefaults, rpcActivity } from './preferences.js'
+const options = { ...rpcDefaults, discordRpc: true, rpcSection: true }
+const context = { since: 10, page: 'library', games: [] }
+const activity = (s, c) => rpcActivity({ ...options, ...s }, { ...context, ...c }, key => key)
+test('Discord preserves opt-out and hides private fields', () => {
+  const migrated = normalizeSettings(options, { discordRpc: false })
+  assert.equal(activity(migrated), null)
+  for (const name of ['127.0.0.1', 'user.example', 'C:\\private', 'MyLogin', 'myToken']) {
+    const games = [{ name, version: '1.21', loader: 'fabric', start: 20 }]
+    assert.equal(activity({ rpcInstance: true, pcLogin: 'MyLogin', pcToken: 'myToken' }, { games }).state, 'Fabric')
+  }
+})
+test('Discord prioritizes confirmed games, preserves session timers and falls back', () => {
+  const games = [{ name: 'Private', version: '1.21', loader: 'fabric', start: 20 }]
+  assert.equal(activity({}, { preparing: true }).state, 'rpcPreparing')
+  games.push({ name: 'Sky Islands', version: '1.20', loader: 'forge', start: 30 })
+  assert.equal(activity({}, { games, preparing: true }).start, 30)
+  assert.equal(activity({ rpcGame: false }, { games }), null)
+  assert.equal(activity({ rpcInstance: true }, { games }).state, 'Forge · Sky Islands')
+  games.pop()
+  assert.equal(activity({}, { games }).state, 'Fabric')
+  assert.equal(activity({}, { games }).start, 20)
+  assert.equal(activity({ rpcLoader: false }, { games }).state, '')
+  games.pop()
+  assert.equal(activity({}, { games }).start, 10)
+  assert.equal(activity({}, { games }).state, 'rpcLibrary')
+})

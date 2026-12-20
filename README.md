@@ -109,6 +109,13 @@
 
 ---
 
+### Discord Rich Presence
+
+В **Настройки → Поведение → Discord Rich Presence** укажите публичный Application ID своего приложения Planet Craft из [Discord Developer Portal](https://discord.com/developers/applications). Без ID работает локальный предпросмотр. Для публикации нужен запущенный настольный Discord с включённым показом активности. Токен бота и Client Secret не нужны.
+
+Ключ логотипа — `planet_craft`. Значки загрузчиков — `vanilla`, `fabric`, `forge`, `neoforge`, `quilt`, `optifine`. Название сборки и текущий раздел по умолчанию скрыты. При нескольких запущенных играх отображается последняя, после её закрытия возвращается предыдущая со своим таймером. Отключение Rich Presence не влияет на анонсы релизов.
+
+
 ## Скриншоты
 
 <div align="center">

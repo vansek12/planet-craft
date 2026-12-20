@@ -6,7 +6,7 @@ import {
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
   Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Pipette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
-import { visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime } from './preferences.js';
+import { rpcDefaults, rpcActivity, visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime } from './preferences.js';
 import GlassLens from './GlassLens.vue';
 import SeasonalScene from './SeasonalScene.vue';
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
@@ -55,7 +55,7 @@ const defaults = {
   customBg: '', customBgBlur: 0, customBgDim: 35,
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
-  pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '',
+  pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '1584317941543866410', ...rpcDefaults,
   cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
   uiScale: 100, motion: 'system', sharePlaying: true, glassReduceTransparency: false, glassMatte: 12,
 };
@@ -1037,7 +1037,7 @@ async function onLocalMrpack(e) {
   go('instance', { id, tab: 'content' });
   try {
     const buf = await file.arrayBuffer();
-    const res = await withBusy(() => invoke('install_modpack_bytes', {
+    const res = await installWithPresence(() => invoke('install_modpack_bytes', {
       taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
       bytes: Array.from(new Uint8Array(buf)),
       instanceId: id,
@@ -2071,7 +2071,7 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
   if (!inst || inst.installing || savingVersion.value || backingUpWorld.value || !diskReady || isRunning(inst.id) || modOperation.value || liveApplyCount.value) return;
   const id = inst.id;
   const operation = newId();
-  launches[id] = { operation, phase: 'checking', sent: false, stopped: false, spawned: false };
+  launches[id] = { operation, rpcGame: { name: inst.name, version: inst.version, loader: inst.loader }, phase: 'checking', sent: false, stopped: false, spawned: false };
   const launch = launches[id];
   let retryVersion = null;
   try {
@@ -2116,9 +2116,6 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
       auth: settings.value.accountType === 'elyby' && settings.value.elyby?.accessToken
         ? { kind: 'elyby', uuid: settings.value.elyby.uuid, access_token: settings.value.elyby.accessToken }
         : { kind: 'offline' },
-      discordRpc: settings.value.discordRpc !== false,
-      discordLabel: inst.name || '',
-      discordClientId: (settings.value.discordClientId || '').trim() || null,
     });
     if (outcome.started != null) {
       sessionTime(inst, outcome);
@@ -3034,7 +3031,7 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
   targetId.value = id;
   go('instance', { id, tab: 'content' });
   try {
-    const res = await withBusy(() => invoke('install_modpack', {
+    const res = await installWithPresence(() => invoke('install_modpack', {
       slug, instanceId: id, versionId: versionId || null, taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
     }));
     const inst = instById(id);
@@ -3498,7 +3495,7 @@ async function importContentFiles(inst, files) {
         const buf = await file.arrayBuffer();
         const taskId = startTask(file.name, t('downloadingContent'));
         try {
-          const res = await withBusy(() => invoke('install_modpack_bytes', {
+          const res = await installWithPresence(() => invoke('install_modpack_bytes', {
             taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
             bytes: Array.from(new Uint8Array(buf)), instanceId: inst.id,
           }));
@@ -4228,6 +4225,77 @@ watch([effectsPaused, glassEnabled], () => {
   document.documentElement.dataset.paused = String(effectsPaused.value);
   document.documentElement.dataset.glass = glassEnabled.value ? 'full' : 'low';
 }, { immediate: true });
+// Discord uses confirmed mc-state events, independent of friends visibility.
+const rpcReady = ref(false);
+const rpcStatus = ref('off');
+const rpcMode = ref('live');
+const rpcSince = Math.floor(performance.timeOrigin / 1000);
+const rpcNow = ref(Math.floor(Date.now() / 1000));
+const packInstalls = ref(0);
+async function installWithPresence(fn) {
+  packInstalls.value++;
+  try { return await withBusy(fn); }
+  finally { packInstalls.value--; }
+}
+const rpcContext = computed(() => ({
+  games: runningIds.value.filter(id => launches[id]?.spawned).map(id => ({
+    ...launches[id].rpcGame, start: launches[id].rpcStarted,
+  })),
+  since: rpcSince, preparing: activeIds.value.some(id => !launches[id].stopped && !launches[id].spawned),
+  page: route.value.name, installing: packInstalls.value > 0, creating: showCreate.value,
+}));
+const rpcLive = computed(() => rpcActivity(settings.value, rpcContext.value, t));
+const rpcPreview = computed(() => {
+  if (rpcMode.value === 'live') return rpcLive.value;
+  const sample = { version: '1.21.1', loader: 'fabric', name: 'Sky Islands', start: rpcSince };
+  return rpcActivity(settings.value, {
+    games: rpcMode.value === 'game' ? [sample] : [], since: rpcSince, page: 'library',
+  }, t);
+});
+const rpcClock = computed(() => {
+  const sec = Math.max(0, rpcNow.value - (rpcPreview.value?.start || rpcNow.value));
+  return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(n => String(n).padStart(2, '0')).join(':');
+});
+watch(() => showSettingsModal.value && settingsTab.value === 'behavior' && !!rpcPreview.value?.start,
+  (visible, _, cleanup) => {
+    if (!visible) return;
+    const tick = () => { rpcNow.value = Math.floor(Date.now() / 1000); };
+    tick();
+    const timer = setInterval(tick, 1000);
+    cleanup(() => clearInterval(timer));
+  });
+const rpcId = computed(() => String(settings.value.discordClientId || '').trim());
+const rpcValid = computed(() => /^[1-9]\d{16,19}$/.test(rpcId.value) && BigInt(rpcId.value) <= 18446744073709551615n);
+const rpcIndicator = computed(() => !settings.value.discordRpc ? 'off' : !rpcValid.value ? 'missing'
+  : !rpcLive.value ? 'hidden' : rpcStatus.value);
+let rpcTimer, rpcGeneration = 0;
+function clearRpc() {
+  clearTimeout(rpcTimer);
+  rpcGeneration++;
+  rpcStatus.value = 'off';
+  if (tauri) return invoke('clear_discord_presence').catch(() => {});
+}
+watch(() => rpcReady.value && rpcLive.value && rpcValid.value
+  ? JSON.stringify({ ...rpcLive.value, clientId: rpcId.value }) : '',
+  (json, previous) => {
+    if (!json) { clearRpc(); return; }
+    const presence = JSON.parse(json);
+    if (previous && JSON.parse(previous).clientId !== presence.clientId) clearRpc();
+    clearTimeout(rpcTimer);
+    const generation = ++rpcGeneration;
+    if (!previous || rpcStatus.value === 'off') rpcStatus.value = 'connecting';
+    rpcTimer = setTimeout(() => {
+      if (!tauri || generation !== rpcGeneration || events.signal.aborted) return;
+      invoke('set_discord_presence', { presence }).catch(() => {
+        if (generation === rpcGeneration) rpcStatus.value = 'rejected';
+      });
+    }, 250);
+  }, { flush: 'post' });
+function resetRpc() {
+  Object.assign(settings.value, rpcDefaults);
+  rpcMode.value = 'live';
+}
+
 const shellLaunching = ref(false);
 const shellExpanding = ref(false);
 let expandTimer;
@@ -4258,9 +4326,11 @@ async function closeWindow() {
   }
   if (!hydrationError.value && !await persistToDisk(true) && !await confirmAction(t('unsavedExit'), t('closeLauncher'))) return;
   closing = true;
+  await clearRpc();
   try { await appWin?.close(); } catch (e) { closing = false; notify(e, 'error'); }
 }
 onBeforeUnmount(() => {
+  clearRpc();
   clearTimeout(iconTimer);
   clearTimeout(expandTimer);
   clearTimeout(previewTimer);
@@ -4308,7 +4378,7 @@ onMounted(async () => {
   on(window, 'resize', () => { fitWindow(); if (route.value.name === 'browse') updateBrowsePill(false); });
   if (route.value.name === 'browse') nextTick(() => updateBrowsePill(false));
   const hydration = hydrateFromDisk();
-  on(window, 'beforeunload', () => persistToDisk(true));
+  on(window, 'beforeunload', () => { clearRpc(); persistToDisk(true); });
   tagsPromise = loadTags();
   on(window, 'mouseup', (e) => {
     if (e.button === 3) { e.preventDefault(); back(); }
@@ -4361,6 +4431,7 @@ onMounted(async () => {
   listen('launcher-update', ({ payload }) => {
     if (payload?.version) appUpdate.value = payload;
   });
+  listen('discord-status', ({ payload }) => { if (['off','connecting','connected','rejected','waiting'].includes(payload)) rpcStatus.value = payload; });
   listen('mc-log', (e) => {
     const p = e.payload;
     if (p?.id && launches[p.id]?.operation === p.operation) appendInstanceLog(p.id, p.line || '');
@@ -4415,6 +4486,7 @@ onMounted(async () => {
     }
     launch.phase = phase;
     if (phase === 'running' && !launch.spawned) {
+      launch.rpcStarted = Math.floor(Date.now()/1000);
       launch.spawned = true;
       const inst = instById(id);
       if (inst) inst.lastPlayed = Date.now();
@@ -4429,6 +4501,7 @@ onMounted(async () => {
   }
   if (tauri) invoke('physical_memory_mb').then(total => { physicalMb.value = total; }).catch(() => {});
   await hydration;
+  rpcReady.value = diskReady;
   await nextTick();
   const sp = document.getElementById('splash');
   if (sp) {
@@ -5983,10 +6056,42 @@ watch(currentLogText, async () => {
                   </div>
                   <button role="switch" :aria-label="t('discordRpcTitle')" :aria-checked="settings.discordRpc !== false" class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"></button>
                 </div>
-                <details v-if="settings.discordRpc" class="appearance-tools small" style="margin-top:.55rem">
-                  <summary>{{ t('discordClientIdPh') }}</summary>
-                  <input v-model.trim="settings.discordClientId" class="input" :aria-label="t('discordClientIdPh')" :placeholder="t('discordClientIdPh')" />
-                </details>
+                <section v-if="settings.discordRpc" class="rpc-box small">
+                  <div class="rpc-line">
+                    <strong role="status" :class="{ 'rpc-online': rpcIndicator === 'connected' }">● {{ t('rpcStatus_' + rpcIndicator) }}</strong>
+                    <button class="btn sm" @click="resetRpc">{{ t('rpcReset') }}</button>
+                  </div>
+                  <label>{{ t('discordClientIdPh') }}
+                    <input v-model.trim="settings.discordClientId" class="input" inputmode="numeric" maxlength="20" placeholder="Application ID" />
+                  </label>
+                  <div class="secondary xs">{{ t('rpcHint') }}</div>
+                  <div class="rpc-card">
+                    <label class="rpc-line">{{ t('rpcDemo') }}
+                      <select class="input" v-model="rpcMode">
+                        <option v-for="mode in ['live','library','game']" :key="mode" :value="mode">{{ t('rpcMode_' + mode) }}</option>
+                      </select>
+                    </label>
+                    <template v-if="rpcPreview">
+                      <div class="rpc-info">
+                        <img src="/logo.png" width="48" height="48" alt="" />
+                        <div>
+                          <strong>{{ rpcPreview.details }}</strong>
+                          <div>{{ rpcPreview.state }}</div>
+                          <span v-if="rpcPreview.start" class="secondary">{{ rpcClock }}</span>
+                        </div>
+                      </div>
+                      <div v-if="rpcPreview.buttons" class="rpc-links">
+                        <button class="btn sm" @click="openUrl(rpcPreview.english ? 'https://vansek12.github.io/planet-craft/en/' : 'https://vansek12.github.io/planet-craft/')">{{ t('rpcSite') }}</button>
+                        <button class="btn sm" @click="openUrl('https://github.com/vansek12/planet-craft/releases/latest')">{{ t('rpcDownload') }}</button>
+                      </div>
+                    </template>
+                    <div v-else class="secondary">{{ t('rpcStatus_hidden') }}</div>
+                  </div>
+                  <div v-for="key in Object.keys(rpcDefaults)" :key="key" class="settings-toggle-row">
+                    <div>{{ t(key) }}<div v-if="key === 'rpcInstance'" class="secondary xs">{{ t('rpcWarning') }}</div></div>
+                    <button class="toggle" role="switch" :aria-checked="settings[key]" :aria-label="t(key)" :class="{ on: settings[key] }" @click="settings[key] = !settings[key]"></button>
+                  </div>
+                </section>
 
                 <div class="settings-sep"></div>
 
@@ -8115,4 +8220,14 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
 .sb-inst { background: #4f9cff; height: 100%; transition: width 0.25s ease; }
 .sb-cache { background: #96a2b0; height: 100%; transition: width 0.25s ease; }
 .sb-dot { width: 0.55rem; height: 0.55rem; border-radius: 999px; display: inline-block; }
+.rpc-box,.rpc-card { display:grid; grid-template-columns:minmax(0,1fr); gap:.7rem; margin-top:.6rem }
+.rpc-card { background:var(--color-brand-highlight); padding:.85rem; border-radius:1rem; margin:0 }
+.rpc-line,.rpc-info,.rpc-links { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center }
+.rpc-line { justify-content:space-between }
+.rpc-line select.input { width:auto; max-width:100% }
+.rpc-info { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+.rpc-info div { min-width:0 }
+.rpc-online { color:var(--color-brand) }
+html[data-motion="full"] .rpc-card { animation:rpcReveal .18s ease-out }
+@keyframes rpcReveal { from { opacity:0; transform:translateY(4px) } }
 </style>

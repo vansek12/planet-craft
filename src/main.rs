@@ -176,9 +176,6 @@ async fn launch_instance(
     shared_data: Option<bool>,
     launch_opts: Option<runner::LaunchOptions>,
     auth: Option<runner::AuthPayload>,
-    discord_rpc: Option<bool>,
-    discord_label: Option<String>,
-    discord_client_id: Option<String>,
     operation: String,
     confirm_version: Option<String>,
     concurrency: Option<usize>,
@@ -259,11 +256,6 @@ async fn launch_instance(
                     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
                     session = Some((ts.as_millis() as u64, std::time::Instant::now()));
                     emit("running");
-                    if discord_rpc.unwrap_or(true) {
-                        let details = format!("Minecraft {spec}");
-                        let label = discord_label.unwrap_or_default();
-                        tokio::task::spawn_blocking(move || discord::set_presence(discord_client_id.as_deref(), &details, label.trim(), None));
-                    }
                 }).await
         }
         Ok(None) => Ok(true),
@@ -271,9 +263,6 @@ async fn launch_instance(
     };
     let elapsed = session.map(|(_,clock)| clock.elapsed().as_millis() as u64).unwrap_or(0);
     if session.is_some() {
-        if discord_rpc.unwrap_or(true) {
-            tokio::task::spawn_blocking(discord::clear_presence);
-        }
         if shared {
             if let Err(e) = storage::finish_shared(&base_dir, &game_dir) {
                 log_fn(format!("Shared data: {e:#}"));
@@ -1634,6 +1623,7 @@ fn main() -> anyhow::Result<()> {
         .setup(|app| {
             #[cfg(windows)]
             desktop::start(app);
+            discord::start(app);
             Ok(())
         })
         .manage(AppState {
@@ -1710,29 +1700,11 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[tauri::command]
-async fn set_discord_presence(
-    enabled: bool,
-    details: String,
-    state_text: String,
-    start_ts: Option<u64>,
-    client_id: Option<String>,
-) {
-    tokio::task::spawn_blocking(move || {
-        if enabled {
-            discord::set_presence(client_id.as_deref(), &details, &state_text, start_ts);
-        } else {
-            discord::clear_presence();
-        }
-    })
-    .await
-    .ok();
+fn set_discord_presence(state: State<'_, discord::ManagerState>, presence: discord::Presence) {
+    state.set(Some(presence));
 }
 
 #[tauri::command]
-async fn clear_discord_presence() {
-    tokio::task::spawn_blocking(|| {
-        discord::clear_presence();
-    })
-    .await
-    .ok();
+fn clear_discord_presence(state: State<'_, discord::ManagerState>) {
+    state.set(None);
 }
