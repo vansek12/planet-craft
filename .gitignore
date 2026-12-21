@@ -55,3 +55,22 @@ Thumbs.db
 credentials.json
 secrets.json
 .npmrc
+
+# Локальные инструкции, навыки и заметки Codex
+/.agents/
+/.codex/
+/AGENTS.md
+/AGENTS.override.md
+
+# Исходник обложки (README использует assets/social-preview.jpg)
+/assets/Preview.jpg
+
+# Кэш Python, отчёты тестов и отладочные файлы
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+/frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
+*.pdb

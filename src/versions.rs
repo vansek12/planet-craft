@@ -383,6 +383,37 @@ pub fn parse_version_spec(input: &str) -> Result<(&str, LoaderKind)> {
     }
 }
 
+// Only reuse an exact local document on transport errors or temporary outages.
+async fn launch_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client, url: &str, base: &Path, path: &Path, log: &LogFn,
+) -> Result<T> {
+    crate::storage::local(base, path).map_err(anyhow::Error::msg)?;
+    let result = async {
+        client.get(url).send().await?.error_for_status()?.bytes().await
+    }.await;
+    match result {
+        Ok(bytes) => {
+            let value = serde_json::from_slice(&bytes)?;
+            if crate::storage::atomic(path, &bytes).is_err() {
+                log("Не удалось сохранить данные версии для автономного запуска.".into());
+            }
+            Ok(value)
+        }
+        Err(e) if e.is_connect() || e.is_timeout() || e.is_body()
+            || e.status().is_some_and(|s| s.is_server_error()) => {
+            let local = tokio::fs::read(path).await.ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            if let Some(value) = local {
+                log(format!("Сеть недоступна. Использую сохранённый файл {}.",
+                    path.file_name().unwrap_or_default().to_string_lossy()));
+                return Ok(value);
+            }
+            Err(e).context("Нет соединения и подходящего кэша. Проверьте интернет и системный прокси, затем повторите запуск")
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub async fn prepare_version(
     client: &reqwest::Client,
     base_dir: &Path,
@@ -395,28 +426,35 @@ pub async fn prepare_version(
     let (raw_mc_ver, loader) = parse_version_spec(requested_version)?;
 
     on_log("Загрузка манифеста версий...".to_string());
-    let manifest: VersionManifest = client.get(MANIFEST_URL).send().await?.json().await?;
-
-    let target_id = if raw_mc_ver == "latest" {
-        manifest.latest.release
-    } else {
-        raw_mc_ver.to_string()
+    let versions = base_dir.join("versions");
+    let manifest = launch_json::<VersionManifest>(
+        client, MANIFEST_URL, base_dir, &versions.join("version_manifest_v2.json"), on_log,
+    ).await;
+    let (target_id, url) = match manifest {
+        Ok(manifest) => {
+            let id = if raw_mc_ver == "latest" { manifest.latest.release } else { raw_mc_ver.to_owned() };
+            let entry = manifest.versions.into_iter().find(|v| v.id == id)
+                .with_context(|| format!("Версия {id} не найдена в манифесте"))?;
+            (id, Some(entry.url))
+        }
+        // Older releases already saved the version JSON but had no manifest cache.
+        Err(err) if raw_mc_ver != "latest" && crate::storage::valid_name(raw_mc_ver)
+            && err.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() || e.is_timeout())
+            && versions.join(raw_mc_ver).join(format!("{raw_mc_ver}.json")).is_file() => {
+            (raw_mc_ver.to_owned(), None)
+        }
+        Err(err) => return Err(err),
     };
-
-    let version_entry = manifest
-        .versions
-        .into_iter()
-        .find(|v| v.id == target_id)
-        .with_context(|| format!("Версия {target_id} не найдена в манифесте"))?;
-
-    let version_dir = base_dir.join("versions").join(&version_entry.id);
-    crate::storage::local(base_dir, &version_dir).map_err(anyhow::Error::msg)?;
-    tokio::fs::create_dir_all(&version_dir).await?;
-    let version_json_path = version_dir.join(format!("{}.json", version_entry.id));
-
-    let version_json_text = client.get(&version_entry.url).send().await?.text().await?;
-    let version: VersionDetails = serde_json::from_str(&version_json_text)?;
-    crate::storage::atomic(&version_json_path, version_json_text.as_bytes())?;
+    let version_dir = versions.join(&target_id);
+    let version_json_path = version_dir.join(format!("{target_id}.json"));
+    crate::storage::local(base_dir, &version_json_path).map_err(anyhow::Error::msg)?;
+    let version: VersionDetails = if let Some(url) = url {
+        launch_json(client, &url, base_dir, &version_json_path, on_log).await?
+    } else {
+        on_log(format!("Манифест недоступен. Использую локальную версию {target_id}."));
+        serde_json::from_slice(&tokio::fs::read(&version_json_path).await?)?
+    };
+    anyhow::ensure!(version.id == target_id, "Несовпадение версии Minecraft");
 
     let libraries_dir = base_dir.join("libraries");
     let assets_dir = base_dir.join("assets");
@@ -444,7 +482,7 @@ pub async fn prepare_version(
 
     match loader {
         LoaderKind::Fabric | LoaderKind::Quilt => {
-            let profile = fetch_loader_profile(client, &version.id, loader, on_log).await?;
+            let profile = fetch_loader_profile(client, base_dir, &version.id, loader, on_log).await?;
             launch_id = profile.id.clone();
             main_class = profile.main_class;
 
@@ -797,6 +835,7 @@ pub async fn prepare_version(
 
 async fn fetch_loader_profile(
     client: &reqwest::Client,
+    base_dir: &Path,
     mc_version: &str,
     loader: LoaderKind,
     on_log: &LogFn,
@@ -809,13 +848,10 @@ async fn fetch_loader_profile(
 
     on_log(format!("Поиск последней версии {name} для Minecraft {mc_version}..."));
     let list_url = format!("{api_base}/versions/loader/{mc_version}");
-    let entries: Vec<MetaLoaderEntry> = client
-        .get(&list_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let cache = base_dir.join("versions").join(mc_version);
+    let entries: Vec<MetaLoaderEntry> = launch_json(
+        client, &list_url, base_dir, &cache.join(format!("{name}-loaders.json")), on_log,
+    ).await?;
 
     let loader_ver = entries
         .into_iter()
@@ -826,15 +862,8 @@ async fn fetch_loader_profile(
 
     on_log(format!("Выбран {name} {loader_ver}, загрузка профиля..."));
     let profile_url = format!("{api_base}/versions/loader/{mc_version}/{loader_ver}/profile/json");
-    let profile: LoaderProfile = client
-        .get(&profile_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    Ok(profile)
+    launch_json(client, &profile_url, base_dir,
+        &cache.join(format!("{name}-{loader_ver}-profile.json")), on_log).await
 }
 
 
@@ -1338,6 +1367,20 @@ async fn extract_optifine_launchwrapper(
 mod download_tests {
     use super::*;
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+    #[tokio::test]
+    async fn launch_cache_survives_refused_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("versions/manifest.json");
+        let log: LogFn = Arc::new(|_| {});
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = local_url(br#"{"latest":{"release":"1.21.11"},"versions":[]}"#).await;
+        let load = || launch_json::<VersionManifest>(&client, &url, temp.path(), &file, &log);
+        assert_eq!(load().await.unwrap().latest.release, "1.21.11");
+        assert_eq!(load().await.unwrap().latest.release, "1.21.11");
+        std::fs::write(&file, "broken").unwrap();
+        assert!(load().await.is_err());
+    }
 
     async fn local_url(body: &'static [u8]) -> String {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();

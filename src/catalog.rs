@@ -1170,6 +1170,7 @@ pub struct ModpackInstallResult {
     pub loader: String,
     pub files_count: usize,
     pub overrides_count: usize,
+    pub skipped_count: usize,
 }
 
 fn safe_rel_path(raw: &str) -> Result<std::path::PathBuf> {
@@ -1199,7 +1200,26 @@ fn safe_rel_path(raw: &str) -> Result<std::path::PathBuf> {
     Ok(clean)
 }
 
-// Only merge disjoint files. A conflict is recoverable by importing as a new instance.
+// Existing settings belong to the player. Binary content must match the pack.
+fn already_present(
+    root: &Path, rel: &Path, expected: impl FnOnce() -> Result<(String, u64)>,
+) -> Result<bool> {
+    let path = root.join(rel);
+    crate::storage::local(root, &path).map_err(anyhow::Error::msg)?;
+    if !path.try_exists()? { return Ok(false); }
+    if path.is_file() {
+        let config = rel.components().next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("config"))
+            || rel.as_os_str().eq_ignore_ascii_case("options.txt");
+        if config { return Ok(true); }
+        let (hash, size) = expected()?;
+        if (size == 0 || path.metadata()?.len() == size) && sha1_file(&path)?.eq_ignore_ascii_case(&hash) {
+            return Ok(true);
+        }
+    }
+    bail!("PACK_CONFLICT: {}", rel.display());
+}
+
+// Keep the final collision guard for files created during the download.
 fn merge_existing(source: &Path, target: &Path) -> Result<()> {
     use std::fs;
     if crate::is_reparse_or_symlink(source) || crate::is_reparse_or_symlink(target) {
@@ -1333,7 +1353,8 @@ pub async fn install_modpack_from_bytes(
     let temp = tempfile::Builder::new().prefix(".pack-").tempdir_in(parent)?;
     let stage = temp.path().join("new");
     let inst_dir_owned = stage.clone();
-    let (index, overrides_count, mut names) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let existing = instance_dir.to_owned();
+    let (index, overrides_count, mut skipped_count, mut names) = tokio::task::spawn_blocking(move || -> Result<_> {
         std::fs::create_dir(&inst_dir_owned)?;
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
         if archive.len() > 20000 { bail!("Too many entries"); }
@@ -1350,6 +1371,7 @@ pub async fn install_modpack_from_bytes(
         };
 
         let mut ov_count = 0usize;
+        let mut skipped = 0usize;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             let name = entry.name().replace('\\', "/");
@@ -1367,7 +1389,17 @@ pub async fn install_modpack_from_bytes(
             if !entry.is_file() || !names.insert(rel.to_string_lossy().to_lowercase()) {
                 bail!("Linked or duplicate entry: {rel_str}");
             }
-            let target = inst_dir_owned.join(rel);
+            let target = inst_dir_owned.join(&rel);
+            if already_present(&existing, &rel, || {
+                let mut hash = Sha1::new();
+                let n = std::io::copy(&mut (&mut entry).take(EXPANDED_MAX - size + 1), &mut hash)?;
+                size += n;
+                if n != entry.size() || size > EXPANDED_MAX { bail!("Invalid pack entry size"); }
+                Ok((hex::encode(hash.finalize()), n))
+            })? {
+                skipped += 1;
+                continue;
+            }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -1378,7 +1410,7 @@ pub async fn install_modpack_from_bytes(
             ov_count += 1;
         }
 
-        Ok((index, ov_count, names))
+        Ok((index, ov_count, skipped, names))
     })
     .await??;
 
@@ -1420,8 +1452,21 @@ pub async fn install_modpack_from_bytes(
         to_download.push((stage.join(rel), f.downloads.clone(), f.hashes.sha1.clone(), f.file_size));
     }
 
+    let planned = to_download.len();
+    let existing = instance_dir.to_owned();
+    let to_download = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
+        let mut missing = Vec::new();
+        for item in to_download {
+            let rel = item.0.strip_prefix(&stage)?;
+            if !already_present(&existing, rel, || Ok((item.2.clone(), item.3)))? {
+                missing.push(item);
+            }
+        }
+        Ok(missing)
+    }).await??;
     let transfer = crate::activity::PackTransfer::register(task_id.clone())?;
     let total = to_download.len();
+    skipped_count += planned - total;
     let bytes_total: u64 = if to_download.iter().any(|x| x.3 == 0) { 0 } else { to_download.iter().map(|x| x.3).sum() };
     let bytes_done = Arc::new(AtomicU64::new(0));
     let done_files = Arc::new(AtomicUsize::new(0));
@@ -1523,6 +1568,7 @@ pub async fn install_modpack_from_bytes(
         loader,
         files_count: total,
         overrides_count,
+        skipped_count,
     })
 }
 
@@ -1900,6 +1946,22 @@ mod pack_tests {
             assert!(safe_rel_path(p).is_err(), "{p}");
         }
         assert!(safe_rel_path("mods/test.jar").is_ok());
+    }
+    #[test]
+    fn pack_skips_settings_and_matching_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("config/crash_assistant")).unwrap();
+        let config = Path::new("config/crash_assistant/config.toml");
+        fs::write(root.join(config), "custom").unwrap();
+        assert!(already_present(root, config, || panic!("must not read the override")).unwrap());
+        let jar = Path::new("a.jar");
+        assert!(!already_present(root, jar, || panic!("missing file")).unwrap());
+        fs::write(root.join(jar), "abc").unwrap();
+        let sha = sha1_file(&root.join(jar)).unwrap();
+        assert!(already_present(root, jar, || Ok((sha, 3))).unwrap());
+        assert!(already_present(root, jar, || Ok(("different".into(), 3))).is_err());
+        assert_eq!(fs::read_to_string(root.join(config)).unwrap(), "custom");
     }
     #[test]
     fn pack_conflict_is_non_destructive() {

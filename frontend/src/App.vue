@@ -884,6 +884,13 @@ async function controlPack(task, action) {
   } catch (e) { notify(e, 'error'); }
   finally { task.pending = false; }
 }
+function reportPackInstall(res, title) {
+  const name = res.name || title;
+  const n = res.files_count + (res.overrides_count || 0);
+  const skipped = res.skipped_count || 0;
+  const key = !skipped ? 'installedModpack' : n ? 'mergedModpack' : 'alreadyInstalledPack';
+  notify(t(key, { name, n, skipped }), 'success');
+}
 function packIssue(taskId, error) {
   if (String(error).includes('PACK_CANCELLED')) {
     if (progress.value.task_id === taskId) progress.value = { stage: 'done' };
@@ -1051,7 +1058,7 @@ async function onLocalMrpack(e) {
       if (inst.modpack) inst.modpack.title = res.name || title;
     }
     finishTask(taskId, true);
-    notify(t('installedModpack', { name: res.name || title, n: res.files_count }), 'success');
+    reportPackInstall(res, title);
     if (route.value.name === 'instance' && route.value.id === id) refreshContent();
   } catch (err) {
     packIssue(taskId, err);
@@ -3043,7 +3050,7 @@ async function installModpack(slug, title = slug, versionId = null, iconUrl = ''
       if (inst.modpack) inst.modpack.title = res.name || title;
     }
     finishTask(taskId, true);
-    notify(t('installedModpack', { name: res.name || title, n: res.files_count }), 'success');
+    reportPackInstall(res, title);
     if (inst) {
       pushBuildSync(inst);
       scannedInstances.delete(id);
@@ -3499,8 +3506,14 @@ async function importContentFiles(inst, files) {
             taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
             bytes: Array.from(new Uint8Array(buf)), instanceId: inst.id,
           }));
+          if (res.skipped_count && !res.files_count && !res.overrides_count) {
+            finishTask(taskId);
+            reportPackInstall(res, file.name);
+            continue;
+          }
           if (res.version) inst.version = res.version;
           if (res.loader) inst.loader = res.loader;
+          if (res.skipped_count) reportPackInstall(res, file.name);
           finishTask(taskId);
         } catch (e) { packIssue(taskId, e); continue; }
         added++;
