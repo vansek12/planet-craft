@@ -3,12 +3,13 @@
   "version": "1.1.0",
   "private": true,
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "@upstash/blob": "0.0.16",
     "ws": "^8.18.0"
   }
 }

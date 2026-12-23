@@ -179,7 +179,8 @@ test('auth survives immediate restart, rejects a rotated token and detects an em
   assert.equal((await auth('register')).t, 'error');
   await stop();
   url = await start();
-  assert.equal((await auth('auth_token', 'x'.repeat(48))).t, 'auth_unavailable');
+  assert.equal((await auth('auth_token', 'x'.repeat(48))).t, 'auth_expired');
+  assert.equal((await auth('auth_token', 'a'.repeat(48))).t, 'auth_unavailable');
   const first = await auth('register');
   assert.equal(first.t, 'auth_ok');
   await stop();

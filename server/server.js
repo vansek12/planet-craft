@@ -15,12 +15,19 @@ const UPSTASH_TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const NAME_RE = /^[\w\-]{2,24}(?:#\d{4})?$/;
 const LOGIN_RE = /^[a-zA-Z0-9_.\-]{3,24}$/;
 
-let db = { schema: 2, users: {}, friends: {}, pending: {}, inbox: {}, syncs: {} };
+const emptyDb=()=>({schema:2,users:{},friends:{},pending:{},inbox:{},syncs:{}});
+let db=emptyDb();
 function loadSnapshot(value) {
   if (value?.schema !== 2 || !value.users || typeof value.users !== 'object') throw new Error('Unsupported friends database');
-  const next = { ...db, ...value };
+  // A sparse remote snapshot must not inherit stale local contacts or inbox.
+  const next = { ...emptyDb(), ...value };
   for (const field of ['users', 'friends', 'pending', 'inbox', 'syncs']) {
     if (!next[field] || typeof next[field] !== 'object' || Array.isArray(next[field])) throw new Error('Invalid database field ' + field);
+    for(const entry of Object.values(next[field])){
+      if(field==='users'?(!entry||typeof entry!=='object'||Array.isArray(entry)):!Array.isArray(entry))throw Error('Invalid database field '+field);
+      if(['friends','pending'].includes(field)&&entry.some(v=>typeof v!=='string'))throw Error('Invalid database field '+field);
+      if(['inbox','syncs'].includes(field)&&entry.some(v=>!v||typeof v!=='object'||Array.isArray(v)))throw Error('Invalid database field '+field);
+    }
     next[field] = Object.assign(Object.create(null), next[field]);
   }
   db = next;
@@ -44,6 +51,7 @@ let remoteRevision;
 const saveSnapshot = [
   "local old = redis.call('GET', KEYS[1])",
   "if not old then return -1 end",
+  "if old == ARGV[2] then return 2 end",
   "if redis.sha1hex(old) ~= ARGV[1] then return 0 end",
   "redis.call('SET', KEYS[1], ARGV[2])",
   "return 1",
@@ -85,7 +93,7 @@ async function saveRemoteDb(payload) {
         body: JSON.stringify(['EVAL', saveSnapshot, '1', 'planet_craft_db', remoteRevision, payload]),
       });
       const result = await response.json();
-      if (result?.result !== 1) {
+      if (![1,2].includes(result?.result)) {
         console.error('Snapshot write refused: check storage and concurrent deployments');
         return false;
       }
@@ -102,7 +110,16 @@ async function saveRemoteDb(payload) {
       });
     }
     return true;
-  } catch (e) { console.error('Remote DB save error:', e.name); return false; }
+  }catch(e){
+    // A reply may be lost after a successful CAS. Confirm only the exact
+    // requested bytes; do not overwrite or adopt an unrelated remote state.
+    if(UPSTASH_URL&&UPSTASH_TOKEN)try{
+      const answer=await requestRemote(UPSTASH_URL+'/get/planet_craft_db',{headers:{Authorization:'Bearer '+UPSTASH_TOKEN}});
+      const value=await answer.json();
+      if(value?.result===payload){remoteRevision=revision(payload);return true}
+    }catch{}
+    console.error('Remote DB save error:',e.name);return false;
+  }
 }
 
 let saveTimer = null;
@@ -121,25 +138,64 @@ async function saveLocal(payload) {
     return false;
   }
 }
-// Serialize snapshots so a delayed background write cannot undo a new login.
-function flush(login, candidate) {
-  clearTimeout(saveTimer);
-  saveTimer = null;
-  writes = writes.then(async () => {
-    const snapshot = login ? { ...db, users: { ...db.users, [login]: candidate } } : db;
-    const payload = JSON.stringify(snapshot);
-    if (remoteConfigured && !await saveRemoteDb(payload)) return false;
-    const local = await saveLocal(payload);
-    if (!remoteConfigured && !local) return false;
-    if (login) db.users[login] = candidate;
-    return true;
-  }).catch(() => false);
-  return writes;
+// All enduring mutations commit a private candidate on the single write
+// queue. A failed CAS or local write leaves the last acknowledged state intact.
+class SocialReject extends Error {}
+let queuedWrites=0;
+function copyDb(){
+  const next=structuredClone(db);
+  for(const field of ['users','friends','pending','inbox','syncs'])next[field]=Object.assign(Object.create(null),next[field]);
+  return next;
 }
-const save = () => {
-  // Coalesce bursts without starving disk writes during continuous activity.
-  if (!saveTimer) saveTimer = setTimeout(flush, 400);
-};
+function commitDb(mutate){
+  if(queuedWrites>=32)return Promise.resolve({ok:false,error:'Сервер занят. Повторите позже.'});
+  queuedWrites++;
+  const task=writes.then(async()=>{
+    const next=copyDb(),changed=mutate(next);
+    if(changed===false)return {ok:true};
+    const payload=JSON.stringify(next);
+    if(remoteConfigured&&!await saveRemoteDb(payload))return {ok:false};
+    const local=await saveLocal(payload);
+    if(!remoteConfigured&&!local)return {ok:false};
+    db=next;return {ok:true};
+  }).catch(e=>({ok:false,error:e instanceof SocialReject?e.message:undefined})).finally(()=>queuedWrites--);
+  writes=task.then(()=>{},()=>{});
+  return task;
+}
+async function flush(login,candidate){
+  return (await commitDb(next=>{next.users[login]=candidate})).ok;
+}
+// Presence remains in the online map. Batch only profile/last-seen patches,
+// never friend acceptance, share/inbox changes or a credential commit.
+const pendingProfiles=new Map();
+let socialWriteWarning=false;
+function queueProfile(user,patch){
+  const hash=db.users[user]?.h;if(!hash)return;
+  const old=pendingProfiles.get(user);
+  pendingProfiles.set(user,{hash,patch:{...(old?.hash===hash?old.patch:{}),...patch}});
+  if(!saveTimer)saveTimer=setTimeout(flushProfiles,400);
+}
+async function flushProfiles(){
+  saveTimer=null;
+  const updates=[...pendingProfiles];pendingProfiles.clear();
+  const result=await commitDb(next=>{
+    let changed=false;
+    for(const [user,item] of updates){
+      const target=next.users[user];if(target?.h!==item.hash)continue;
+      const patch={...item.patch};
+      if(Number.isFinite(patch.lastSeen))patch.lastSeen=Math.max(target.lastSeen||0,patch.lastSeen);
+      Object.assign(target,patch);changed=true;
+    }
+    return changed;
+  });
+  if(result.ok){
+    socialWriteWarning=false;
+    for(const [user] of updates)pushFriendsOf(user);
+  }else if(!socialWriteWarning){
+    socialWriteWarning=true;
+    for(const client of online.values())if(client.ws.readyState===1)try{client.ws.send(JSON.stringify({t:'error',msg:'Сервер не подтвердил сохранение профиля. Повторите после восстановления связи.'}))}catch{}
+  }
+}
 
 const cleanAvatar = (v) => {
   if (typeof v !== 'string') return '';
@@ -163,11 +219,11 @@ const verifyPass = (pw, stored) => {
 const online = new Map(); // key -> { ws, name, playing }
 
 const list = (o, k) => (o[k] ||= []);
-const areFriends = (a, b) => list(db.friends, a).includes(b);
-const addUniqueFriend = (a, b) => {
-  if (!a || !b || a === b) return;
-  if (!list(db.friends, a).includes(b)) list(db.friends, a).push(b);
-  if (!list(db.friends, b).includes(a)) list(db.friends, b).push(a);
+const areFriends=(a,b,snapshot=db)=>(snapshot.friends[a]||[]).includes(b);
+const addUniqueFriend=(a,b,snapshot)=>{
+  if(!a||!b||a===b)return;
+  if(!list(snapshot.friends,a).includes(b))list(snapshot.friends,a).push(b);
+  if(!list(snapshot.friends,b).includes(a))list(snapshot.friends,b).push(a);
 };
 
 function stateFor(k) {
@@ -204,42 +260,89 @@ function stateFor(k) {
 }
 function push(k) {
   const c = online.get(k);
-  if (c && c.ws.readyState === 1) c.ws.send(JSON.stringify(stateFor(k)));
+  if(c&&c.ws.readyState===1)try{c.ws.send(JSON.stringify(stateFor(k)))}catch{}
 }
 const pushFriendsOf = (k) => list(db.friends, k).forEach(push);
 const broadcastStats = () => {
   const msg = JSON.stringify({ t: 'stats', onlineCount: online.size });
-  online.forEach((c) => { if (c.ws.readyState === 1) c.ws.send(msg); });
+  online.forEach(c=>{if(c.ws.readyState===1)try{c.ws.send(msg)}catch{}});
 };
 
-const live = require('./live-packs')({
-  directory: process.env.LIVE_PACKS_DIR || path.join(path.dirname(FILE), 'live-packs'),
-  authenticate(header) {
-    if (typeof header !== 'string') return null;
-    const match = /^Bearer ([\w.-]{3,24}):([a-f0-9]{48})$/.exec(header);
-    if (!match) return null;
-    const user = key(match[1]);
-    return db.users[user]?.h === sha(match[2]) ? user : null;
-  },
-  deliver(user, message) {
-    const client = online.get(user);
-    if (client?.ws.readyState === 1) client.ws.send(JSON.stringify(message));
-  },
+const packStorage=require('./live-pack-storage').createStoragePolicy({
+  configured:process.env.LIVE_PACKS_DIR,
+  fallback:path.join(path.dirname(FILE),'live-packs'),
+  render:process.env.RENDER==='true',
 });
+const blobToken=String(process.env.UPSTASH_BLOB_TOKEN||'').trim();
+const publicLiveErrors=new Set(['LIVE_INVALID_ID','LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_CONFLICT','LIVE_SNAPSHOT_MISSING','LIVE_SERVER_ERROR','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT','LIVE_AUTH_REQUIRED',
+  'Invalid pack settings','Invalid share code','Shared pack is full','Only the owner can change roles','Invalid pack role','Unknown share command']);
+const authenticate=header=>{
+  if(typeof header!=='string')return null;
+  const match=/^Bearer ([\w.-]{3,24}):([a-f0-9]{48})$/.exec(header);
+  if(!match)return null;
+  const user=key(match[1]);return db.users[user]?.h===sha(match[2])?user:null;
+};
+const deliver=(user,message)=>{
+  const client=online.get(user);if(client?.ws.readyState===1)try{client.ws.send(JSON.stringify(message))}catch{}
+};
+// During Blob initialization/migration failure the old local pack files may
+// still be rescued by authorized readers. Never write into a stale fallback.
+const localLive=require('./live-packs')({directory:packStorage.directory,
+  storageStatus:()=>blobToken?{writable:false}:packStorage.status(),authenticate,deliver});
+let blobLive=null,blobActive=false,preparingBlob=null,recheckBlobAt=0;
+function blobHealth(){return blobToken?(blobActive?blobLive.status():{writable:false,verified:false,mode:'blob-unavailable'}):packStorage.status()}
+async function ensureLegacyMigrated(index){
+  let entries;try{entries=await fs.promises.readdir(packStorage.directory,{withFileTypes:true})}
+  catch(e){if(e.code==='ENOENT')return;throw e}
+  // Do not change the active storage backend if any surviving local manifest
+  // has not been explicitly migrated with its entire retained revision set.
+  for(const entry of entries){
+    if(!entry.isDirectory()||!/^([a-f0-9]{32})$/.test(entry.name))continue;
+    const source=JSON.parse(await fs.promises.readFile(path.join(packStorage.directory,entry.name,'pack.json'),'utf8'));
+    const target=index.packs[entry.name];
+    if(!target||target.owner!==source.owner||target.invite!==source.invite||target.revision<source.revision||
+      target.migratedFrom!==crypto.createHash('sha256').update(JSON.stringify(source)).digest('hex'))throw Error('LEGACY_PACK_MIGRATION_REQUIRED');
+  }
+}
+async function liveBackend(){
+  if(!blobToken)return localLive;
+  if(blobActive)return blobLive;
+  if(preparingBlob)return preparingBlob;
+  if(Date.now()<recheckBlobAt)return localLive;
+  preparingBlob=(async()=>{
+    try{
+      if(!blobLive){const {Bucket}=require('@upstash/blob');
+        const bucket=new Bucket({token:blobToken,cache:'no-store',enableTelemetry:false,retry:false});
+        blobLive=require('./live-packs-blob').createBlobLive({bucket,authenticate,deliver,bootstrap:process.env.LIVE_PACKS_BLOB_BOOTSTRAP==='1'});
+      }
+      const index=await blobLive.prepare();await ensureLegacyMigrated(index);
+      blobActive=true;console.log('Shared-pack private durable storage ready');return blobLive;
+    }catch{
+      recheckBlobAt=Date.now()+15000;
+      console.error('Shared-pack durable storage unavailable or legacy migration required; existing local files remain read-only.');
+      return localLive;
+    }
+  })().finally(()=>{preparingBlob=null});
+  return preparingBlob;
+}
+if(!blobToken&&!packStorage.status().writable)
+  console.error('Shared-pack storage unavailable: shared-pack changes are blocked until a dedicated persistent mount is verified; available existing data remains readable.');
 
 const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
   const snapshot = /^\/live-packs\/([a-f0-9]{32})\/snapshot$/.exec(req.url);
   if (snapshot) {
-    live.http(req, res, snapshot[1]).catch(error => {
-      console.error('Live pack transfer:', error.message);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
+    // Reject unauthenticated traffic without spending a private storage read.
+    if(!authenticate(req.headers.authorization)){res.writeHead(401);res.end();return}
+    liveBackend().then(live=>live.http(req,res,snapshot[1])).catch(error => {
+      console.error('Live pack transfer failed:', error.name);
+      if(!res.headersSent&&!res.destroyed){res.writeHead(503);res.end()}else res.destroy();
     });
     return;
   }
   if (req.method === 'GET' && req.url === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ ready: true, persistent: Boolean(remoteRevision) }));
+    const storage=blobHealth();
+    return res.end(JSON.stringify({ ready: true, persistent: Boolean(remoteRevision), sharedPackStorage:storage.mode, sharedPackWritable:storage.writable, sharedPackDurabilityVerified:storage.verified }));
   }
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Planet Craft Friends Server OK');
@@ -252,7 +355,8 @@ wss.on('connection', (ws) => {
   let stamps = [];
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-  const err = (msg) => ws.send(JSON.stringify({ t: 'error', msg }));
+  ws.on('error',()=>{try{ws.terminate()}catch{}});
+  const err = msg => {if(ws.readyState===1)try{ws.send(JSON.stringify({t:'error',msg}))}catch{}};
 
   let authenticating = false;
   async function commitLogin(k, user) {
@@ -270,10 +374,12 @@ wss.on('connection', (ws) => {
   }
 
   ws.on('message', async (raw) => {
+    try {
     if (authenticating) return;
     const now = Date.now();
     stamps = stamps.filter((x) => now - x < 10000);
-    if (stamps.push(now) > 40) return err('Слишком много запросов');
+    if(stamps.length>=40)return err('Слишком много запросов');
+    stamps.push(now);
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
@@ -330,7 +436,7 @@ wss.on('connection', (ws) => {
       const pw = typeof m.password === 'string' ? m.password : '';
       const k = key(login);
       const u = { ...db.users[k] };
-      if (!u.pwHash || !verifyPass(pw, u.pwHash)) {
+      if (!LOGIN_RE.test(login)||pw.length<4||pw.length>64||!u.pwHash || !verifyPass(pw, u.pwHash)) {
         return err('Неверный логин или пароль');
       }
       const token = crypto.randomBytes(24).toString('hex');
@@ -350,11 +456,11 @@ wss.on('connection', (ws) => {
       const token = typeof m.token === 'string' ? m.token : '';
       const k = key(login);
       let u = db.users[k];
-      if (!LOGIN_RE.test(login) || token.length < 16) {
+      if (!LOGIN_RE.test(login) || !/^[a-f0-9]{48}$/.test(token)) {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
-      if (!u && !remoteRevision && !Object.keys(db.users).length) {
+      if (!u && !Object.keys(db.users).length) {
         ws.send(JSON.stringify({ t: 'auth_unavailable' }));
         return;
       }
@@ -362,126 +468,136 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
       }
-      if (typeof m.nick === 'string' && m.nick.trim()) u.nick = m.nick.trim().slice(0, 24);
-      if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : u.avatar);
-      if (m.accountType === 'elyby' || m.accountType === 'offline') u.accountType = m.accountType;
-      if (typeof m.bio === 'string') u.bio = m.bio.slice(0, 160);
-      u.lastSeen = now;
-      save();
-      finishAuth(k, u.login || u.name, m);
+      const patch={lastSeen:now};
+      if(typeof m.nick==='string'&&m.nick.trim())patch.nick=m.nick.trim().slice(0,24);
+      if(typeof m.avatar==='string')patch.avatar=cleanAvatar(m.avatar)||(m.avatar===''?'':u.avatar);
+      if(m.accountType==='elyby'||m.accountType==='offline')patch.accountType=m.accountType;
+      if(typeof m.bio==='string')patch.bio=m.bio.slice(0,160);
+      queueProfile(k,patch);
+      finishAuth(k,u.login||u.name,m);
       return;
     }
 
     if (!me || online.get(me)?.ws !== ws) return err('Сначала войдите');
     if (typeof m.t === 'string' && m.t.startsWith('live_')) {
       if (typeof m.request !== 'string' || m.request.length > 64) return;
+      const current=()=>ws.readyState===1&&online.get(me)?.ws===ws;
       try {
-        ws.send(JSON.stringify({ t: 'live_response', request: m.request, pack: live.command(me, m) }));
-      } catch (error) {
-        ws.send(JSON.stringify({ t: 'live_response', request: m.request, error: error.message }));
+        const live=await liveBackend();
+        if(!current())return;
+        const pack=await live.command(me,m,{current});
+        if(current())ws.send(JSON.stringify({t:'live_response',request:m.request,pack}));
+      }catch(error){
+        if(current())ws.send(JSON.stringify({t:'live_response',request:m.request,error:publicLiveErrors.has(error.message)?error.message:'LIVE_SERVER_ERROR'}));
       }
       return;
     }
     const self = online.get(me);
 
-    if (m.t === 'presence') {
-      if (typeof m.sharePlaying === 'boolean') self.sharePlaying = m.sharePlaying;
-      self.playing = self.sharePlaying && typeof m.playing === 'string' ? m.playing.slice(0, 64) : null;
-      if (db.users[me]) { db.users[me].lastSeen = now; save(); }
-      pushFriendsOf(me);
-    } else if (m.t === 'profile') {
-      if (db.users[me]) {
-        if (typeof m.bio === 'string') db.users[me].bio = m.bio.slice(0, 160);
-        if (typeof m.avatar === 'string') db.users[me].avatar = m.avatar ? (cleanAvatar(m.avatar) || db.users[me].avatar) : '';
-        if (typeof m.nick === 'string' && m.nick.trim()) db.users[me].nick = m.nick.trim().slice(0, 24);
-        if (m.accountType === 'elyby' || m.accountType === 'offline') db.users[me].accountType = m.accountType;
-        save();
-        pushFriendsOf(me);
-      }
-    } else if (m.t === 'restore_friends') {
-      if (!Array.isArray(m.items)) return;
-      let changed = false;
-      for (const item of m.items.slice(0, 50)) {
-        const rawName = typeof item === 'string' ? item : item?.name;
-        if (typeof rawName !== 'string' || !NAME_RE.test(rawName)) continue;
-        const fk = key(rawName);
-        if (fk === me) continue;
-        // A cached contact is not proof of consent. Only repair a missing
-        // reciprocal entry if the other side is already stored by the server.
-        if (db.users[fk] && areFriends(fk, me) && !areFriends(me, fk)) {
-          list(db.friends, me).push(fk);
-          changed = true;
-        }
-      }
-      if (changed) save();
-      push(me);
-    } else if (m.t === 'add') {
-      const rawTo = typeof m.to === 'string' ? m.to.trim().replace(/^@+/, '') : '';
-      const to = key(rawTo);
-      if (to === me) return err('Нельзя добавить самого себя');
-      if (!db.users[to]) {
-        return err('Игрок не найден (проверьте логин или тег Nick#1234)');
-      }
-      if (areFriends(me, to)) return err('Вы уже друзья');
-      if (list(db.pending, me).includes(to)) {
-        db.pending[me] = db.pending[me].filter((x) => x !== to);
-        addUniqueFriend(me, to);
-      } else if (!list(db.pending, to).includes(me)) {
-        list(db.pending, to).push(me);
-      }
-      save(); push(me); push(to);
-    } else if (m.t === 'accept' || m.t === 'decline') {
-      const from = typeof m.from === 'string' ? key(m.from) : '';
-      if (!list(db.pending, me).includes(from)) return;
-      db.pending[me] = db.pending[me].filter((x) => x !== from);
-      if (m.t === 'accept') { addUniqueFriend(me, from); }
-      save(); push(me); push(from);
-    } else if (m.t === 'remove') {
-      const f = typeof m.name === 'string' ? key(m.name) : '';
-      db.friends[me] = list(db.friends, me).filter((x) => x !== f);
-      db.friends[f] = list(db.friends, f).filter((x) => x !== me);
-      save(); push(me); push(f);
-    } else if (m.t === 'share') {
-      const to = typeof m.to === 'string' ? key(m.to) : '';
-      if (!areFriends(me, to)) return err('Отправлять можно только друзьям');
-      if (typeof m.code !== 'string' || m.code.length > 40000) return err('Код слишком большой');
-      const box = list(db.inbox, to);
-      box.push({
-        id: crypto.randomUUID(),
-        from: self.name,
-        code: m.code,
-        instName: typeof m.instName === 'string' ? m.instName.slice(0, 48) : '',
-        mcVersion: typeof m.mcVersion === 'string' ? m.mcVersion.slice(0, 24) : '',
-        loader: typeof m.loader === 'string' ? m.loader.slice(0, 16) : '',
-        modsCount: Number.isFinite(m.modsCount) ? m.modsCount : 0,
-        at: now,
+    const sessionHash=db.users[me]?.h;
+    // Server state is the acknowledgement. Publish it only after the actual
+    // remote/local commit; if storage rejected it, send the unchanged state
+    // back to undo any optimistic client-only removal.
+    async function social(mutate,recipients=[me]){
+      const result=await commitDb(next=>{
+        if(!sessionHash||next.users[me]?.h!==sessionHash)throw new SocialReject('Сессия аккаунта истекла, войдите снова');
+        return mutate(next);
       });
-      if (box.length > 20) box.shift();
-      save(); push(to);
-    } else if (m.t === 'inbox_clear') {
-      db.inbox[me] = list(db.inbox, me).filter((i) => i.id !== m.id);
-      save(); push(me);
-    } else if (m.t === 'sync_pack') {
-      const to = typeof m.to === 'string' ? key(m.to) : '';
-      if (!areFriends(me, to)) return;
-      if (typeof m.sid !== 'string' || typeof m.code !== 'string' || m.code.length > 40000) return;
-      const box = list(db.syncs ||= {}, to);
-      const idx = box.findIndex((x) => x.sid === m.sid && key(x.from) === me);
-      const entry = { id: crypto.randomUUID(), from: self.name, sid: m.sid, code: m.code, at: now };
-      if (idx >= 0) box[idx] = entry; else box.push(entry);
-      if (box.length > 20) box.shift();
-      save(); push(to);
-    } else if (m.t === 'sync_clear') {
-      db.syncs ||= {};
-      db.syncs[me] = list(db.syncs, me).filter((i) => i.id !== m.id);
-      save();
+      if(!result.ok){err(result.error||'Сервер не сохранил изменения. Повторите позже.');push(me);return false}
+      for(const user of new Set(recipients))push(user);
+      return true;
     }
+    if(m.t==='presence'){
+      if(typeof m.sharePlaying==='boolean')self.sharePlaying=m.sharePlaying;
+      self.playing=self.sharePlaying&&typeof m.playing==='string'?m.playing.slice(0,64):null;
+      queueProfile(me,{lastSeen:now});pushFriendsOf(me);
+    }else if(m.t==='profile'){
+      const u=db.users[me],patch={};
+      if(typeof m.bio==='string')patch.bio=m.bio.slice(0,160);
+      if(typeof m.avatar==='string')patch.avatar=m.avatar?(cleanAvatar(m.avatar)||u.avatar):'';
+      if(typeof m.nick==='string'&&m.nick.trim())patch.nick=m.nick.trim().slice(0,24);
+      if(m.accountType==='elyby'||m.accountType==='offline')patch.accountType=m.accountType;
+      if(Object.keys(patch).length)queueProfile(me,patch);
+    }else if(m.t==='restore_friends'){
+      if(!Array.isArray(m.items))return;
+      await social(next=>{
+        let changed=false;
+        for(const item of m.items.slice(0,50)){
+          const raw=typeof item==='string'?item:item?.name;
+          if(typeof raw!=='string'||!NAME_RE.test(raw))continue;
+          const fk=key(raw);if(fk===me)continue;
+          if(next.users[fk]&&areFriends(fk,me,next)&&!areFriends(me,fk,next)){list(next.friends,me).push(fk);changed=true}
+        }
+        return changed;
+      });
+    }else if(m.t==='add'){
+      const to=key(typeof m.to==='string'?m.to.trim().replace(/^@+/,''):'');
+      await social(next=>{
+        if(to===me)throw new SocialReject('Нельзя добавить самого себя');
+        if(!next.users[to])throw new SocialReject('Игрок не найден (проверьте логин или тег Nick#1234)');
+        if(areFriends(me,to,next))throw new SocialReject('Вы уже друзья');
+        if(list(next.pending,me).includes(to)){next.pending[me]=next.pending[me].filter(x=>x!==to);addUniqueFriend(me,to,next);return true}
+        if(!list(next.pending,to).includes(me)){list(next.pending,to).push(me);return true}
+        return false;
+      },[me,to]);
+    }else if(m.t==='accept'||m.t==='decline'){
+      const from=key(typeof m.from==='string'?m.from:'');
+      await social(next=>{
+        if(!list(next.pending,me).includes(from))return false;
+        next.pending[me]=next.pending[me].filter(x=>x!==from);
+        if(m.t==='accept')addUniqueFriend(me,from,next);
+        return true;
+      },[me,from]);
+    }else if(m.t==='remove'){
+      const friend=key(typeof m.name==='string'?m.name:'');
+      await social(next=>{
+        if(!areFriends(me,friend,next)&&!areFriends(friend,me,next))return false;
+        next.friends[me]=list(next.friends,me).filter(x=>x!==friend);
+        next.friends[friend]=list(next.friends,friend).filter(x=>x!==me);
+        return true;
+      },[me,friend]);
+    }else if(m.t==='share'){
+      const to=key(typeof m.to==='string'?m.to:'');
+      if(typeof m.code!=='string'||m.code.length>40000)return err('Код слишком большой');
+      const entry={id:crypto.randomUUID(),from:self.name,code:m.code,
+        instName:typeof m.instName==='string'?m.instName.slice(0,48):'',
+        mcVersion:typeof m.mcVersion==='string'?m.mcVersion.slice(0,24):'',
+        loader:typeof m.loader==='string'?m.loader.slice(0,16):'',
+        modsCount:Number.isSafeInteger(m.modsCount)&&m.modsCount>=0?m.modsCount:0,at:now};
+      await social(next=>{
+        if(!areFriends(me,to,next))throw new SocialReject('Отправлять можно только друзьям');
+        const box=list(next.inbox,to);box.push(entry);if(box.length>20)box.shift();return true;
+      },[to]);
+    }else if(m.t==='inbox_clear'){
+      await social(next=>{
+        const old=list(next.inbox,me),updated=old.filter(i=>i.id!==m.id);
+        if(updated.length===old.length)return false;
+        next.inbox[me]=updated;return true;
+      });
+    }else if(m.t==='sync_pack'){
+      const to=key(typeof m.to==='string'?m.to:'');
+      if(typeof m.sid!=='string'||typeof m.code!=='string'||m.code.length>40000)return;
+      const entry={id:crypto.randomUUID(),from:self.name,sid:m.sid,code:m.code,at:now};
+      await social(next=>{
+        if(!areFriends(me,to,next))return false;
+        const box=list(next.syncs,to),at=box.findIndex(x=>x.sid===m.sid&&key(x.from)===me);
+        if(at>=0)box[at]=entry;else box.push(entry);
+        if(box.length>20)box.shift();return true;
+      },[to]);
+    }else if(m.t==='sync_clear'){
+      await social(next=>{
+        const old=list(next.syncs,me),updated=old.filter(i=>i.id!==m.id);
+        if(updated.length===old.length)return false;
+        next.syncs[me]=updated;return true;
+      });
+    }
+    }catch{err('Сервер не смог обработать запрос. Повторите позже.');console.error('Friends protocol request failed')}
   });
 
   ws.on('close', () => {
     if (me && online.get(me)?.ws === ws) {
       online.delete(me);
-      if (db.users[me]) { db.users[me].lastSeen = Date.now(); save(); }
+      queueProfile(me,{lastSeen:Date.now()});
       pushFriendsOf(me);
       broadcastStats();
     }
@@ -498,6 +614,10 @@ setInterval(() => {
 // Never start writing a stale local copy over a configured store we could not read.
 loadRemoteDb().then(() => server.listen(PORT, process.env.HOST || undefined, () => {
   console.log(`Сервер друзей запущен на порту ${server.address().port}`);
+  // Check configured durable storage after the account DB and socket listener
+  // are ready. A slow or unavailable Blob provider must never prevent Friends
+  // from starting. No health-poll retry loop and no writes to legacy fallback.
+  if(blobToken)void liveBackend().catch(()=>console.error('Shared-pack startup verification failed'));
 })).catch(() => {
   console.error('Remote database unavailable or invalid. Server startup stopped to protect saved data.');
   process.exitCode = 1;

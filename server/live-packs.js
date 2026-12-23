@@ -9,20 +9,29 @@ const HISTORY_LIMIT = 5;
 const ID = /^[a-f0-9]{32}$/;
 const INVITE = /^[a-f0-9]{48}$/;
 
-module.exports = function livePacks({ directory, authenticate, deliver }) {
+module.exports = function livePacks({ directory, authenticate, deliver, storageStatus=()=>({writable:true}) }) {
+  const writable=()=>storageStatus().writable===true;
+  const requireWritable=()=>{if(!writable())throw Error('LIVE_STORAGE_UNAVAILABLE');};
   const activeUploads = new Set();
   const packPath = (id) => path.join(directory, id);
   const read = (id) => {
-    if (typeof id !== 'string' || !ID.test(id)) return null;
+    if (typeof id !== 'string' || !ID.test(id)) throw new Error('LIVE_INVALID_ID');
+    let pack;
     try {
-      return JSON.parse(fs.readFileSync(path.join(packPath(id), 'pack.json'), 'utf8'));
+      pack=JSON.parse(fs.readFileSync(path.join(packPath(id),'pack.json'),'utf8'));
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw error;
+      if(error.code==='ENOENT')return null;
+      // A malformed manifest/read failure is not proof of a missing pack.
+      throw new Error('LIVE_SERVER_ERROR');
     }
+    if(!pack||pack.id!==id||typeof pack.owner!=='string'||!INVITE.test(pack.invite||'')||
+       !Array.isArray(pack.members)||!Number.isSafeInteger(pack.revision)||pack.revision<0||
+       (pack.history!=null&&!Array.isArray(pack.history)))throw new Error('LIVE_SERVER_ERROR');
+    return pack;
   };
   const write = (pack) => {
     const file = path.join(packPath(pack.id), 'pack.json');
+    requireWritable();
     fs.writeFileSync(file + '.tmp', JSON.stringify(pack));
     fs.renameSync(file + '.tmp', file);
   };
@@ -32,11 +41,14 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
   const view = (pack, user) => ({
     id: pack.id, name: pack.name, version: pack.version, loader: pack.loader,
     revision: pack.revision, role: role(pack, user), owner: pack.owner,
+    snapshotAvailable: pack.revision>0&&fs.existsSync(path.join(packPath(pack.id),`snapshot-${pack.revision}.zip`)),
+    storageWritable:writable(),
     ...(pack.owner === user ? { invite: pack.invite, members: pack.members } : {}),
   });
   const history = pack => pack.history || (pack.revision ? [{ revision: pack.revision }] : []);
   const snapshot = (pack, revision) => path.join(packPath(pack.id), `snapshot-${revision}.zip`);
   function commitSnapshot(pack, user, source, rolledBackFrom) {
+    requireWritable();
     const previous = history(pack);
     const revision = pack.revision + 1;
     const target = snapshot(pack, revision);
@@ -69,6 +81,7 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
 
   function command(user, m) {
     if (m.t === 'live_create') {
+      requireWritable();
       if (typeof m.name !== 'string' || !/^[\w.-]{1,32}$/.test(m.version || '') ||
           !['vanilla', 'fabric', 'forge', 'quilt', 'neoforge', 'forgeoptifine', 'optifine'].includes(m.loader)) {
         throw new Error('Invalid pack settings');
@@ -78,18 +91,21 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
         owner: user, members: [], revision: 0,
         name: m.name.trim().slice(0, 48) || 'Minecraft', version: m.version, loader: m.loader,
       };
-      fs.mkdirSync(packPath(pack.id), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(directory,{recursive:true,mode:0o700});
+      fs.mkdirSync(packPath(pack.id), { mode: 0o700 });
       write(pack);
       return view(pack, user);
     }
     const pack = read(m.id);
-    if (!pack) throw new Error('LIVE_PACK_MISSING');
+    if (!pack) throw new Error(writable()?'LIVE_PACK_MISSING':'LIVE_STORAGE_UNAVAILABLE');
     if (m.t === 'live_join') {
       if (typeof m.invite !== 'string' || !INVITE.test(m.invite) ||
           !crypto.timingSafeEqual(Buffer.from(m.invite), Buffer.from(pack.invite)) || !pack.revision) {
         throw new Error('Invalid share code');
       }
+      if(!fs.existsSync(snapshot(pack,pack.revision)))throw new Error('LIVE_SNAPSHOT_MISSING');
       if (!role(pack, user)) {
+        requireWritable();
         if (pack.members.length >= 100) throw new Error('Shared pack is full');
         pack.members.push({ login: user, role: 'viewer' });
         write(pack);
@@ -97,6 +113,7 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       }
     } else if (m.t === 'live_role') {
       if (pack.owner !== user) throw new Error('Only the owner can change roles');
+      requireWritable();
       const member = pack.members.find(entry => entry.login === m.login);
       if (!member || !['viewer', 'editor'].includes(m.role)) throw new Error('Invalid pack role');
       member.role = m.role;
@@ -106,6 +123,7 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       if (!role(pack, user)) throw new Error('LIVE_FORBIDDEN');
       if (m.t === 'live_history') return { ...view(pack, user), history: history(pack) };
       if (pack.owner !== user) throw new Error('LIVE_FORBIDDEN');
+      requireWritable();
       if (activeUploads.has(pack.id) || m.expectedRevision !== pack.revision) throw new Error('LIVE_CONFLICT');
       if (!history(pack).some(entry => entry.revision === m.revision) || m.revision === pack.revision) {
         throw new Error('LIVE_SNAPSHOT_MISSING');
@@ -125,8 +143,11 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
   async function http(req, res, id) {
     const fail = (status) => { res.writeHead(status); res.end(); };
     const user = authenticate(req.headers.authorization);
+    if(!user){fail(401);return;}
     const pack = read(id);
-    if (!user || !pack || !role(pack, user)) { fail(403); return; }
+    // The metadata protocol distinguishes a missing manifest. Snapshot HTTP
+    // deliberately hides existence from unauthorized callers.
+    if (!pack || !role(pack,user)) { fail(403); return; }
     if (req.method === 'GET') {
       const revision = Number(req.headers['x-pack-revision']);
       if (!revision || revision !== pack.revision) { fail(409); return; }
@@ -143,6 +164,7 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
     }
     if (req.method !== 'PUT') { fail(405); return; }
     if (!['owner', 'editor'].includes(role(pack, user))) { fail(403); return; }
+    if (!writable()) { fail(503); return; }
     if (Number(req.headers['x-pack-revision']) !== pack.revision || activeUploads.has(id)) { fail(409); return; }
     const length = Number(req.headers['content-length']);
     if (!Number.isSafeInteger(length) || length < 22 || length > MAX_BYTES) { fail(413); return; }
@@ -158,8 +180,10 @@ module.exports = function livePacks({ directory, authenticate, deliver }) {
       });
       await pipeline(req, limit, fs.createWriteStream(temporary, { mode: 0o600 }));
       const current = read(id);
-      if (!['owner', 'editor'].includes(role(current, user)) ||
-          authenticate(req.headers.authorization) !== user) { fail(403); return; }
+      if(authenticate(req.headers.authorization)!==user){fail(401);return;}
+      if(!current||!['owner','editor'].includes(role(current,user))){fail(403);return;}
+      if(current.revision!==pack.revision){fail(409);return;}
+      if(!writable()){fail(503);return;}
       if (received !== length) { fail(400); return; }
       const published = commitSnapshot(current, user, temporary);
       res.writeHead(200, { 'Content-Type': 'application/json' });
