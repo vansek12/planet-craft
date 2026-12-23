@@ -7,14 +7,12 @@
 
 # Скрипты и служебные файлы
 *.bat
-!/start.bat
-!/update-only.bat
-!/update-and-run.bat
-!/build-release.bat
-!/release-github.bat
+/scripts/
+/promotion/
 .last_update
 *.zip
 *.log
+
 
 # Системные файлы
 .DS_Store
