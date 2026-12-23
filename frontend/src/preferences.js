@@ -1,3 +1,6 @@
+import {accountEndpointBinding} from './liveSession.js'
+
+export const DEFAULT_ACCENT = '#3975dc'
 export const themes = ['dark', 'light', 'oled', 'liquid-glass', 'seasonal', 'system']
 export const motions = ['system', 'full', 'reduced', 'off']
 export const integer = (value, low, high, fallback) =>
@@ -20,10 +23,11 @@ export function normalizeSettings(defaults, source) {
   if (!motions.includes(values.motion)) values.motion = 'system'
   if (!scales.includes(values.uiScale)) values.uiScale = 100
   values.glassMatte = integer(values.glassMatte, 0, 100, 12)
-  if (!/^#[a-f0-9]{6}$/i.test(values.accentColor)) values.accentColor = '#1bd96a'
+  if (!/^#[a-f0-9]{6}$/i.test(values.accentColor)) values.accentColor = DEFAULT_ACCENT
   values.memoryMb = memory(values.memoryMb)
   values.maxConcurrentDownloads = downloadLimit(values.maxConcurrentDownloads)
   values.friendsServer = values.friendsServer?.trim() || defaults.friendsServer
+  if(values.pcLogin&&values.pcToken)values.pcAccountEndpoint=accountEndpointBinding(values)
   return values
 }
 
@@ -92,7 +96,6 @@ const visualFields = {
   accentColor: value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value),
   glassMatte: value => Number.isInteger(value) && value >= 0 && value <= 100,
   glassReduceTransparency: value => typeof value === 'boolean',
-  compactMode: value => typeof value === 'boolean',
 }
 
 export function visualPreferences(settings) {
@@ -101,7 +104,10 @@ export function visualPreferences(settings) {
 export function readVisualPreferences(text) {
   if (text.length > 1024) throw new RangeError()
   const data = JSON.parse(text)
-  if (typeof data !== 'object' || !data || Array.isArray(data) || Object.keys(data).length !== Object.keys(visualFields).length) throw new TypeError()
+  if (typeof data !== 'object' || !data || Array.isArray(data)) throw new TypeError()
+  // Accept older exported themes without reviving the retired global density setting.
+  if (Object.hasOwn(data,'compactMode')) { if(typeof data.compactMode!=='boolean')throw new TypeError();delete data.compactMode }
+  if (Object.keys(data).length !== Object.keys(visualFields).length) throw new TypeError()
   for (const [key, valid] of Object.entries(visualFields)) {
     if (!Object.hasOwn(data, key) || !valid(data[key])) throw new TypeError()
   }
@@ -109,7 +115,7 @@ export function readVisualPreferences(text) {
 }
 
 export function accentPalette(hex, light) {
-  const color = /^#[\da-f]{6}$/i.test(hex) ? hex : '#1bd96a'
+  const color = /^#[\da-f]{6}$/i.test(hex) ? hex : DEFAULT_ACCENT
   const rgb = color.slice(1).match(/../g).map(part => parseInt(part, 16))
   const luminance = values => values.reduce((total, byte, i) => {
     const v = byte / 255

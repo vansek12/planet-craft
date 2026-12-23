@@ -1,0 +1,25 @@
+.pc-shell.shell.in-utility .viewport{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);overflow:hidden;padding:0;min-height:0}
+/* Compact launch surface: reserve emphasis for the one playable history item. */
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle .cmd-results {scrollbar-gutter:auto}
+.resume-icon {width:46px;height:46px;object-fit:cover;flex:none;border-radius:13px}
+.resume-fallback {display:grid;place-items:center;color:white;background:color-mix(in srgb,var(--instance-color,#64796c) 82%,#343639)}
+.resume-copy {display:grid;min-width:0;gap:2px;flex:1}
+.resume-copy strong {font:600 1.02rem/1.35 var(--pc-font-ui);letter-spacing:-.02em;color:var(--pc-ink)}
+.resume-copy span {font:var(--pc-type-meta);color:var(--pc-ink-muted)}
+.resume-copy>* {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.resume-play {display:flex;align-items:center;gap:6px;padding:9px 13px;border-radius:10px;color:var(--pc-ink);background:var(--pc-fill-control);font:var(--pc-type-row);border:1px solid var(--pc-stroke-subtle)}
+.resume-play:hover:not(:disabled){background:var(--pc-fill-selected)}.resume-play:disabled{opacity:.52}
+.home-key,.home-run-indicator {margin-left:auto;color:var(--pc-ink-muted)}.home-key{display:flex}
+.pc-shell.shell .launcher-idle .home-quick .cmd-glyph {width:24px;height:24px;background:var(--pc-fill-control);color:var(--pc-ink-muted);box-shadow:none}
+.pc-shell.shell .launcher-idle .home-instance .cmd-glyph {width:22px;height:22px}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-head-action {display:inline-flex}
+.pc-shell.shell.in-compact-surface .titlebar .tb-right {display:none}
+.pc-shell.shell.in-stage .navbar.pc-app-menu{width:min(230px,calc(100vw - 20px));gap:2px;padding:6px;border-radius:13px}
+.pc-shell.shell .navbar.pc-app-menu .nav-btn {min-height:31px;height:auto;margin:0;padding:5px 8px;gap:9px;justify-content:flex-start;border-radius:7px;line-height:1.35}
+.pc-shell.shell .navbar.pc-app-menu .nav-btn span {text-align:left}
+.pc-shell.shell .navbar.pc-app-menu .nav-btn:nth-last-child(2){margin-top:5px}
+.pc-about-brand{width:50px;height:50px;object-fit:contain}
+.pc-about-sheet{width:min(360px,calc(100vw - 32px));text-align:center}
+.pc-about-sheet :is(h2,p){margin:7px 0}.pc-about-sheet .about-actions{display:flex;gap:7px;justify-content:center;flex-wrap:wrap;margin-top:12px}
+@media (max-width:500px){.resume-icon{width:37px;height:37px}.resume-play{padding:7px 8px}.home-friends svg{display:none}}
+@media(forced-colors:active){.home-resume,.resume-play,.pc-app-menu{border:1px solid ButtonText}.cmd-row[aria-selected=true]{outline:1px solid Highlight;outline-offset:-1px}}

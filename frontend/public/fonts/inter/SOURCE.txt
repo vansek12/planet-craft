@@ -1,0 +1,7 @@
+Inter Variable 4.1
+Designer and upstream: The Inter Project Authors (https://github.com/rsms/inter).
+Official release: https://github.com/rsms/inter/releases/tag/v4.1
+Unmodified upstream font: https://raw.githubusercontent.com/rsms/inter/v4.1/docs/font-files/InterVariable.woff2
+Unmodified license: https://raw.githubusercontent.com/rsms/inter/v4.1/LICENSE.txt (bundled here as OFL.txt).
+License: SIL Open Font License 1.1. The copyright and full license accompany the font.
+This app loads the local regular/upright variable face (wght and opsz) for UI text. No CDN is needed.

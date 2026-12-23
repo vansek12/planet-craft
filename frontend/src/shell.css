@@ -1,0 +1,28 @@
+/* Planet Craft desktop materials. Platform chrome stays with the existing Tauri host. */
+:root{--pc-line:color-mix(in srgb,var(--color-contrast) 10%,transparent);--pc-panel:var(--surface-2);--pc-rail:var(--surface-1-5);--pc-row-height:36px;--pc-radius:7px;--pc-pad:12px;--pc-body-size:13px;--pc-row-radius:5px;--pc-fast:130ms;--pc-border:1px solid var(--pc-line)}
+.pc-shell.shell{font-family:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;font-size:var(--pc-body-size);grid-template-columns:var(--left-bar-width) minmax(0,1fr);grid-template-rows:var(--top-bar-height) minmax(0,1fr);--left-bar-width:clamp(155px,14vw,198px);--top-bar-height:42px}
+.pc-shell .titlebar{border-bottom:var(--pc-border);background:var(--pc-rail);padding-left:0}.pc-shell .tb-logo{display:flex;align-items:center;justify-content:flex-start;padding:0 12px;gap:8px;font-size:13px;font-weight:600;white-space:nowrap;letter-spacing:-.01em}.pc-shell .tb-logo .tb-logo-img{width:21px;height:21px}.pc-shell .tb-right{gap:6px}.pc-shell .status-pill,.pc-shell .tb-task-pill,.pc-shell .tb-arrow{border-radius:var(--pc-row-radius);background:transparent}.pc-shell .tb-arrow:hover:not(:disabled),.pc-shell .tb-task-pill:hover,.pc-shell .status-pill:hover{background:var(--surface-3-5)}.pc-shell .tb-task-pill{min-width:28px;min-height:28px}
+.pc-shell .navbar{align-items:stretch;padding:10px 8px;gap:2px;border-right:var(--pc-border);background:var(--pc-rail)}.pc-shell .navbar .nav-btn{width:100%;height:var(--pc-row-height);display:flex;align-items:center;justify-content:flex-start;gap:9px;padding:0 9px;border-radius:var(--pc-row-radius);font-size:13px;text-align:left;font-weight:480;line-height:1.15}.pc-shell .navbar .nav-btn svg{flex:none}.pc-shell .navbar .nav-btn.active{background:var(--surface-3-5);color:var(--color-contrast)}.pc-shell .navbar .nav-btn:hover{background:var(--surface-3)}.pc-nav-label{font-size:10px;color:var(--color-secondary);font-weight:550;letter-spacing:.04em;margin:19px 9px 5px}
+.pc-shell .navbar .nav-instances{display:flex;align-items:flex-start;flex-wrap:wrap;flex-direction:row;padding:4px;gap:5px}.pc-shell .navbar .nav-instances:empty{display:none}.pc-shell .navbar .nav-inst{width:27px;height:27px;border-radius:5px;font-size:12px}.pc-shell .navbar .nav-divider{width:calc(100% - 12px);margin:7px 6px;background:var(--pc-line)}.pc-shell .navbar .nav-avatar{margin:8px 8px 0}
+.pc-shell.shell .contents,.pc-shell.shell .contents.hide-sb{grid-template-columns:minmax(0,1fr);border-radius:0;background:var(--color-bg,var(--surface-1))}.pc-shell.shell .contents:before{display:none}.pc-shell .viewport{scrollbar-gutter:auto}
+.pc-shell .contents>.pc-context-panel{position:absolute;inset:0 0 0 auto;z-index:16;width:min(315px,88%);padding:10px 12px 18px;box-shadow:-7px 0 24px #0002;border-left:var(--pc-border);background:var(--pc-panel)}.pc-shell .pc-panel-controls{display:flex;justify-content:flex-end;margin-bottom:2px}.pc-shell .side-card{border:0;border-bottom:var(--pc-border);margin:0;border-radius:0;padding:8px 3px;background:transparent}.pc-shell .side-card.side-clickable:hover{background:var(--surface-3)}.pc-shell .panel-title,.pc-shell .page-title{font-weight:600;letter-spacing:-.015em}
+.pc-shell .sidebar-lens{display:none}
+.pc-shell .btn{font-weight:540;border-radius:var(--pc-radius)}.pc-shell .input{border-radius:var(--pc-radius)}.pc-shell .bar-fill{background:var(--color-brand)}
+.pc-shell :is(button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--color-brand);outline-offset:2px}
+@media(max-width:980px){.pc-shell.shell{--left-bar-width:154px}.pc-shell .tb-right .status-pill{max-width:118px}.pc-shell .tb-right{gap:3px}}
+@media(max-width:730px){.pc-shell.shell{--left-bar-width:48px}.pc-shell .navbar{padding:8px 4px}.pc-shell .navbar .nav-btn{justify-content:center}.pc-shell .navbar .nav-btn span,.pc-shell .tb-logo span,.pc-shell .pc-nav-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.pc-shell .tb-logo{padding:0 10px}.pc-shell .tb-right .status-pill{max-width:64px}.pc-shell .navbar .nav-instances{justify-content:center;padding:0}}
+@media(prefers-reduced-motion:reduce){.pc-shell *, .pc-shell *::before,.pc-shell *::after{scroll-behavior:auto!important}}
+
+.pc-shell.shell.pc-settings-open{--left-bar-width:48px}
+.pc-shell.shell .titlebar .tb-logo{display:flex;align-items:center;justify-content:flex-start;overflow:hidden;min-width:0}
+.pc-shell.shell .titlebar .tb-logo-img{width:20px;height:20px;object-fit:contain;flex:0 0 20px;box-shadow:none}
+.pc-shell.pc-settings-open .navbar{padding:8px 4px;align-items:center}
+.pc-shell.pc-settings-open .navbar .nav-btn{justify-content:center;padding:0}
+.pc-shell.pc-settings-open .navbar .nav-btn span,.pc-shell.pc-settings-open .pc-nav-label,.pc-shell.pc-settings-open .tb-logo span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.pc-shell.pc-settings-open .navbar .nav-instances,.pc-shell.pc-settings-open .navbar .nav-divider{display:none}
+.pc-shell.pc-settings-open .titlebar .tb-logo{padding:0;justify-content:center}
+
+.pc-shell .pc-create-panel{max-height:calc(100% - 32px);overflow-y:auto;border:var(--pc-border);border-radius:11px;background:var(--pc-panel)}
+.pc-create-panel .create-opt{border:0;border-bottom:var(--pc-border);border-radius:0;background:transparent;padding:7px 4px;gap:10px}
+.pc-create-panel .create-opt:last-child{border-bottom:0}.pc-create-panel .create-opt-ico{width:26px;height:26px;border-radius:5px;background:var(--surface-3-5)}
+.pc-create-panel .create-opt-ico svg{width:15px;height:15px}.pc-create-note{padding:7px;line-height:1.4;font-size:12px;color:var(--color-secondary)}

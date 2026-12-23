@@ -1,0 +1,70 @@
+/* Native-window content. Never paint a wallpaper to simulate a system material.
+   'opaque' is the default until the native compositor confirms a supported effect. */
+.shell.pc-shell.in-stage{grid-template-columns:minmax(0,1fr);grid-template-rows:34px minmax(0,1fr);--top-bar-height:34px;background:var(--pc-stage)}
+.pc-shell.shell.in-stage .titlebar{grid-area:1/1/2/-1;position:relative;background:transparent;border:none;padding-left:9px;min-height:0;z-index:32}
+.pc-shell.in-stage .tb-left{gap:4px;align-self:stretch}.pc-shell.in-stage .tb-right{gap:2px}.pc-shell.in-stage .win-btn{height:34px;width:42px}
+.pc-shell .pc-nav-trigger{height:26px;display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:5px;color:var(--pc-muted)}.pc-nav-trigger img{width:18px;height:18px;object-fit:contain}.pc-nav-trigger:hover,.pc-nav-trigger[aria-expanded=true]{background:var(--pc-inset)}
+.pc-centered-title{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;line-height:1;font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--color-contrast)}
+.pc-shell.shell.in-stage .contents,.pc-shell.shell.in-stage .contents.hide-sb{grid-area:2/1/3/-1;background:transparent}
+.pc-shell.shell.in-command .viewport{display:grid;min-height:0;grid-template-rows:minmax(0,1fr)}
+.pc-shell.shell.in-library .viewport{display:grid;min-height:0}.pc-shell.shell.in-library .library-stage{align-self:center;display:grid;align-content:center;padding-block:12px}.pc-shell.shell.in-library .lib-frame{margin:0 auto}
+.pc-shell.shell.in-control{--pc-stage:var(--pc-settings-stage);--pc-material:var(--pc-settings-material);--pc-selected:var(--pc-solid-highlight)}.pc-shell.shell.in-control .cc-frame{grid-area:2/1/3/-1}
+.pc-shell .pc-menu-scrim{position:absolute;inset:34px 0 0;z-index:44;cursor:default}
+.pc-shell.shell.in-stage .navbar{position:absolute;top:31px;left:8px;z-index:45;display:flex;align-items:stretch;width:220px;max-height:calc(100% - 39px);padding:5px 6px;border:1px solid var(--pc-edge);background:var(--pc-opaque);border-radius:11px;box-shadow:0 12px 30px #0004}
+.pc-shell.shell.in-stage .navbar .nav-btn{min-height:32px;height:32px;justify-content:flex-start;padding:0 8px}.pc-shell.shell.in-stage .navbar .nav-btn span,.pc-shell.shell.in-stage .navbar .pc-nav-label{position:static;width:auto;height:auto;overflow:visible;clip-path:none}.pc-shell.shell.in-stage .navbar .pc-nav-label{margin:8px 8px 3px}.pc-shell.shell.in-stage .navbar .nav-instances{display:flex;justify-content:flex-start}.pc-shell.shell.in-stage .navbar .nav-instances:empty{display:none}.pc-shell.shell.in-stage .navbar .nav-divider{display:block}.pc-shell.in-stage .navbar .nav-spacer{display:none}
+.pc-shell .pc-stage-overlay{padding:16px;z-index:110}
+.pc-shell.in-command .cmd-footer .cmd-enter,.pc-stage-overlay .cmd-footer .cmd-enter{background:var(--pc-fill-control);border-radius:5px;padding:3px 7px}
+:root[data-theme=light] .pc-shell .cmd-footer .cmd-enter{background:var(--pc-inset)}
+@media(forced-colors:active){.cmd-row[aria-selected=true]{color:HighlightText}}
+
+/* Boundary of the actual Tauri client, independent of monitor scale or workspace width.
+   Clipping, shadow and outer window corners belong to DWM. The home surface is never a nested card. */
+.pc-shell.in-stage .contents .viewport{scrollbar-gutter:auto}
+.pc-shell.in-command .viewport{overflow:hidden}
+.pc-shell.shell.in-command{--top-bar-height:0px;grid-template-rows:0 minmax(0,1fr);background:var(--pc-material);box-shadow:inset 0 0 0 1px var(--pc-hairline)}
+.pc-shell.shell.in-command .titlebar{position:absolute;inset:0 0 auto;min-height:0;height:64px;pointer-events:none;align-items:center;padding:0 6px 0 9px}
+.pc-shell.shell.in-command .titlebar .tb-left,.pc-shell.shell.in-command .titlebar .tb-right{pointer-events:none;align-self:stretch;align-items:center}
+.pc-shell.shell.in-command .titlebar :is(button,.tb-tasks-anchor,.win-controls){pointer-events:auto}
+.pc-shell.shell.in-command .titlebar .tb-right{gap:0}
+.pc-shell.shell.in-command .titlebar .win-controls{height:auto;align-items:center}
+.pc-shell.shell.in-command .titlebar .win-btn{height:27px;width:28px;border-radius:4px;color:var(--pc-muted)}
+.pc-shell.shell.in-command .titlebar .win-btn.close:hover{color:white}
+.pc-shell.shell.in-command .titlebar .tb-task-pill{max-width:29px;min-width:24px;overflow:hidden}
+.pc-shell.shell.in-command .titlebar .tb-task-main,.pc-shell.shell.in-command .titlebar .tb-task-sep{display:none}
+.pc-shell.shell.in-command .titlebar .status-pill.running{display:flex;width:24px;padding:4px;justify-content:center;overflow:hidden}
+.pc-shell.shell.in-command .titlebar .status-pill.running .truncate{display:none}
+.pc-shell.shell.in-command:has(.status-pill.running) .cmd-head{padding-right:154px}
+.pc-shell.shell.in-command .titlebar .tb-update-btn{max-width:27px;overflow:hidden}
+.pc-shell.shell.in-command .navbar{top:48px}
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay){height:100%;width:100%;min-height:0;max-height:none;max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;background:transparent}
+.pc-shell.shell.in-command .cmd-head{min-height:64px;height:64px;padding-left:61px;padding-right:98px}
+.pc-shell.shell.in-command:has(.tb-task-pill:not([style*="display: none"])) .cmd-head{padding-right:128px}
+.pc-shell.shell.in-command .cmd-head .cmd-brand,.pc-shell.shell.in-command .cmd-head-action{display:none}
+.pc-shell.shell.in-command .cmd-drag{flex:0 1 11%;height:100%;min-width:12px}
+.pc-shell.shell .cmd-results{padding:0 12px 8px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--pc-ink-muted) 34%,transparent) transparent}
+.pc-shell.shell .cmd-group{padding:10px 6px 4px;font-size:12px;font-weight:550}
+.pc-shell.shell .cmd-row{height:42px;padding:0 7px;border-radius:8px;gap:11px}
+.pc-shell.shell .cmd-name{font-weight:460}
+.pc-shell.shell .cmd-head input{font-size:clamp(16px,1.14rem,22px);font-weight:400;color:var(--color-contrast)}
+.pc-shell.shell .cmd-glyph{border-radius:5px;box-shadow:inset 0 0 0 1px #fff2}
+.pc-shell.shell .cmd-footer{min-height:48px;height:48px;padding-inline:14px;gap:8px;font-size:13px;font-weight:460}
+.pc-shell.shell .cmd-footer .cmd-enter{background:none;font-weight:510;padding:4px}
+.pc-shell.shell .cmd-footer button kbd,.pc-shell.shell .cmd-head kbd,.pc-shell.shell .cmd-actions-item kbd{font:500 11px/1.6 'Segoe UI',sans-serif;min-width:17px;padding:0 4px;color:var(--pc-muted);background:var(--pc-key);border:0;border-radius:4px;text-align:center}
+.cmd-action-away{position:absolute;inset:0;z-index:3;cursor:default;border:0;background:transparent}
+.pc-shell .cmd-action-panel{display:flex;flex-direction:column;position:absolute;z-index:4;right:11px;bottom:52px;width:min(286px,calc(100% - 22px));max-height:calc(100% - 62px);overflow:hidden;padding:0;border:1px solid var(--pc-edge);background:var(--pc-menu,#26262a);color:var(--color-contrast);border-radius:11px;box-shadow:0 8px 26px #0005,0 1px 5px #0003}
+.cmd-actions-caption,.cmd-actions-empty{padding:10px 12px 6px;color:var(--pc-muted);font-size:12px;font-weight:480;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cmd-actions-list{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 5px 5px;scrollbar-width:thin}
+.cmd-actions-item{display:flex;align-items:center;gap:9px;width:100%;height:33px;padding:0 7px;border:0;color:inherit;background:none;border-radius:6px;font:inherit;font-size:13px;text-align:left}
+.cmd-actions-item[aria-selected=true]{background:var(--pc-selected)}
+.cmd-actions-item kbd{margin-left:auto}
+.cmd-action-find{border-top:1px solid var(--pc-hairline);display:flex;align-items:center;gap:7px;min-height:34px;padding:4px 11px;color:var(--pc-muted)}
+.cmd-action-find input{flex:1;min-width:0;width:100%;border:0;background:none;color:var(--color-contrast);font:inherit;font-size:13px}
+.cmd-action-find input:focus-visible{outline-offset:-1px!important}
+.pc-shell.shell.in-library{background:var(--pc-material)}
+.pc-shell.shell.in-library .viewport{display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);overflow:hidden}
+.pc-shell.shell.in-library .library-stage{align-self:stretch;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);align-content:stretch;min-height:0;width:100%;height:100%;max-width:none;margin:0;padding:0}
+.pc-shell.shell.in-library .lib-frame,.pc-shell.shell.in-library .lib-surface{width:100%;height:100%;max-width:none;min-height:0;margin:0}
+.pc-shell.shell.in-library .lib-surface{border:0;border-radius:0;box-shadow:none;background:transparent}
+.pc-shell.shell.in-library .lib-panes{height:auto;max-height:none;min-height:0;flex:1}
+@media(max-width:520px){.pc-shell.shell.in-command .titlebar .win-btn{width:24px}.pc-shell.shell.in-command .cmd-head{padding-left:54px;padding-right:86px}.pc-shell.shell .cmd-results{padding-inline:8px}}
+@media(forced-colors:active){.pc-shell .cmd-action-panel{background:Canvas;border-color:CanvasText}.cmd-actions-item[aria-selected=true]{background:Highlight;color:HighlightText}}

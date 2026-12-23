@@ -7,6 +7,11 @@
 
 # Скрипты и служебные файлы
 *.bat
+!/start.bat
+!/update-only.bat
+!/update-and-run.bat
+!/build-release.bat
+!/release-github.bat
 .last_update
 *.zip
 *.log

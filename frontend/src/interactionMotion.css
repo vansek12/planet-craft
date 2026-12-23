@@ -1,0 +1,168 @@
+/* Planet Craft interaction primitives. Only animate an existing, committed UI
+   state: no new overlays, synthetic progress, timers or hidden resting state.
+   Private material/colour tokens stay owned by the active theme. */
+:root {
+  --pc-motion-press: 90ms;
+  --pc-motion-hover: 120ms;
+  --pc-motion-menu: 170ms;
+  --pc-motion-selection: 160ms;
+  --pc-motion-results: 130ms;
+  --pc-motion-exit: 120ms;
+  --pc-motion-view: 200ms;
+  --pc-motion-panel: 220ms;
+  --pc-motion-ease: cubic-bezier(.2,.72,.26,1);
+  --pc-motion-spring: cubic-bezier(.18,.84,.32,1);
+}
+
+/* Short finite motion only while the launcher is visible. The OS or user can
+   always opt out; a Minecraft process does not turn off foreground interaction. */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="full"]:not([data-paused="true"]) .pc-shell :is(
+    .cmd-row,.cmd-head-action,.cmd-footer button,.cmd-menu button,.cmd-actions-item,
+    .cc-tab,.cc-icon,.cc-choice,.cc-menu button,.cc-results [role=option],
+    .lib-item,.lib-back,.lib-icon-button,.lib-foot button,.lib-pop button,.lib-manage,
+    .pc-action,.pc-ops-head button,.cc-select-trigger,.cc-category-icon,.home-friends,[data-open-tasks],[data-pc-feedback]
+  ) {
+    transition: background-color var(--pc-motion-hover) var(--pc-motion-ease),
+      border-color var(--pc-motion-hover) ease-out,
+      color var(--pc-motion-hover) ease-out;
+  }
+  html[data-motion="full"] .pc-shell :is(.cmd-row[aria-selected="true"],.lib-item[aria-pressed="true"]) { transition-duration:var(--pc-motion-press); }
+  /* Hover/press paint stays, while artwork and hit targets remain still. */
+
+  /* Route hooks can commit the new root immediately and use revealInteraction.
+     This CSS variant remains available to views with an existing Vue transition. */
+  html[data-motion="full"] .pc-shell .page-enter-active { transition:opacity var(--pc-motion-view) var(--pc-motion-ease), clip-path var(--pc-motion-view) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell .page-enter-from { opacity:.92;transform:none;translate:none;scale:none;clip-path:inset(0 0 0 6px); }
+  html[data-motion="full"] .pc-shell .page-leave-active { transition:opacity var(--pc-motion-press) ease-out;pointer-events:none; }
+  html[data-motion="full"] .pc-shell .page-leave-to { opacity:.88;transform:none; }
+
+  /* Include teleported settings selects; they live under body, not .pc-shell.
+     A short critically damped-looking release, no layout overshoot. CSS
+     interpolates from the current visual state on rapid reopen/reversal. */
+  html[data-motion="full"]:not([data-paused="true"]) body :is(.pc-menu-enter-active,.pc-menu-leave-active) {
+    transition: opacity var(--pc-motion-menu) ease-out,
+      clip-path var(--pc-motion-menu) var(--pc-motion-spring);
+    transform-origin: var(--pc-menu-origin,top center);
+  }
+  html[data-motion="full"]:not([data-paused="true"]) body .pc-menu-leave-active {
+    transition-duration:var(--pc-motion-exit);
+  }
+  html[data-motion="full"]:not([data-paused="true"]) body :is(.pc-menu-enter-from,.pc-menu-leave-to) {
+    opacity:.32;transform:none;translate:none;scale:none;clip-path:inset(4px 0 0 0 round 5px);
+  }
+  .cmd-menu,.cmd-action-panel,.lib-action-pop { --pc-menu-offset:4px; --pc-menu-origin:bottom right; }
+  .cc-select-menu { --pc-menu-origin:top center; }
+
+  /* These popovers are mounted only when active. With a Vue pc-menu transition
+     wrap the mount in <Transition name="pc-menu"> and add data-pc-transition to
+     its child instead, avoiding a second entrance when Vue removes its classes. */
+  html[data-motion="full"] .pc-shell :is(.cmd-menu,.cmd-action-panel,.cc-popover,.lib-pop,.pc-nav-menu):not([data-pc-transition]) {
+    animation:pc-menu-in var(--pc-motion-menu) var(--pc-motion-spring);
+  }
+  html[data-motion="full"] .pc-shell .pc-context-panel:not([data-pc-transition]) { animation:pc-panel-in var(--pc-motion-panel) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell :is(.pc-panel-enter-active,.pc-panel-leave-active) { transition:opacity var(--pc-motion-panel) var(--pc-motion-ease), clip-path var(--pc-motion-panel) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell .pc-panel-leave-active { transition-duration:var(--pc-motion-exit);pointer-events:none; }
+  html[data-motion="full"] .pc-shell :is(.pc-panel-enter-from,.pc-panel-leave-to) { opacity:.92;transform:none;translate:none;scale:none;clip-path:inset(0 5px 0 0); }
+
+  /* Existing Vue modal/notification lifecycles own removal and focus. */
+  html[data-motion="full"] .pc-shell .modal-enter-active { transition:opacity var(--pc-motion-view) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell .modal-leave-active { transition:opacity var(--pc-motion-exit) ease-out;pointer-events:none; }
+  html[data-motion="full"] .pc-shell .modal-enter-active .modal { transition:clip-path var(--pc-motion-view) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell .modal-leave-active .modal { transition:clip-path var(--pc-motion-exit) ease-out; }
+  html[data-motion="full"] .pc-shell :is(.modal-enter-from,.modal-leave-to) .modal { translate:none;scale:none;transform:none;opacity:1;clip-path:inset(3px 0 0 0 round 5px); }
+  html[data-motion="full"] .pc-shell :is(.toast-enter-active,.toast-leave-active,.toast-move) { transition:opacity var(--pc-motion-menu) ease-out; }
+  html[data-motion="full"] .pc-shell .toast-leave-active { pointer-events:none;transition-duration:var(--pc-motion-exit); }
+  html[data-motion="full"] .pc-shell :is(.toast-enter-from,.toast-leave-to) { opacity:0;transform:none;translate:none;scale:none; }
+  html[data-motion="full"] .pc-shell .tasks-popover { animation:none; }
+  html[data-motion="full"] .pc-shell .tasks-popover.fade-enter-active { animation:none;transition:opacity var(--pc-motion-menu) ease-out, clip-path var(--pc-motion-menu) var(--pc-motion-ease); }
+  html[data-motion="full"] .pc-shell .tasks-popover.fade-enter-from { opacity:.32;transform:none;translate:none;scale:none;clip-path:inset(3px 0 0 0); }
+  html[data-motion="full"] .pc-shell .tasks-popover.fade-leave-active { animation:none;transition:opacity var(--pc-motion-exit) ease-out;pointer-events:none; }
+
+  /* Stable rows are reused across search queries. Only hints/status entering
+     the DOM soften in; a keystroke must not animate the entire result list. */
+  html[data-motion="full"] .pc-shell :is(.cmd-notice,.lib-empty,.cc-empty,[data-pc-status-enter]) { animation:pc-status-in var(--pc-motion-menu) ease-out; }
+
+  /* The OS/DWM owns window movement and closing. No JS delay or transform on
+     its root; animate only local chrome when a native view opens/restores. */
+  html[data-motion="full"] .shell.pc-shell:is(.shell-launching,.shell-expanding) { animation:none;transform:none; }
+  html[data-motion="full"] .shell.pc-shell:is(.shell-launching,.shell-expanding) :is(.cmd-head,.lib-top,.cc-toolbar) {
+    animation:pc-status-in var(--pc-motion-view) ease-out;
+  }
+}
+@keyframes pc-menu-in { from { opacity:.42;clip-path:inset(4px 0 0 0 round 5px); } to { opacity:1;clip-path:inset(0); } }
+@keyframes pc-panel-in { from { opacity:.92;clip-path:inset(0 5px 0 0); } to { opacity:1;clip-path:inset(0); } }
+@keyframes pc-status-in { from { opacity:.70; } to { opacity:1; } }
+
+/* Only ornaments pause during a game. The progress value and error messages
+   are never driven by animation; a real loading state may retain its spinner. */
+html[data-effects-paused="true"] .pc-shell :is(.nav-inst.running,.bar-fill,.mod-pbar-fill,.skeleton)::after,
+html[data-effects-paused="true"] .pc-shell .status-pill .dot.on { animation:none !important; }
+/* Visual leave never captures a click, even for an instant/no-motion teardown.
+   Components separately retire keyboard/accessibility participation via inert. */
+body :is(.pc-menu-leave-active,.pc-panel-leave-active,.page-leave-active) { pointer-events:none; }
+
+/* These elements exist only while the shared helper is moving the selected
+   highlight. Stable fill remains owned by the component. No clickable overlay. */
+.pc-motion-selection { position:absolute;z-index:0;pointer-events:none;user-select:none;transform-origin:top left; }
+[data-pc-motion-selection] { isolation:isolate; }
+[data-pc-motion-selection] [data-pc-selection-target] { position:relative;z-index:1;transition:none!important; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  html[data-motion="full"]:not([data-paused="true"]) [data-pc-motion-selection] [data-pc-selection-transient] {
+    background-color:transparent!important;
+    background-image:none!important;
+  }
+}
+html:is([data-motion="off"],[data-motion="reduced"],[data-paused="true"]) .pc-motion-selection { display:none; }
+html[data-paused="true"] body :is(.pc-menu-enter-active,.pc-panel-enter-active,.pc-menu-leave-active,.pc-panel-leave-active,.page-enter-active,.page-leave-active) { transition:none !important; }
+@media (prefers-reduced-motion: reduce) {
+  body :is(.page-enter-active,.page-leave-active,.pc-menu-enter-active,.pc-menu-leave-active,.pc-panel-enter-active,.pc-panel-leave-active,.modal-enter-active,.modal-leave-active,.toast-enter-active,.toast-leave-active) { transition:none !important; }
+  .pc-motion-selection { display:none; }
+}
+@media (forced-colors: active) { .pc-motion-selection { display:none; } }
+
+
+
+/* Only genuine glass reacts to a pointer; command and button glyphs stay still. */
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  /* A light response of the actual existing material, not a second refraction
+     or blur layer. GlassLens/DWM continue to own real optical material. */
+  .pc-lens-pointer-reflection {
+    position:absolute;inset:0;pointer-events:none;user-select:none;border-radius:inherit;
+    background:radial-gradient(ellipse 75% 55% at var(--pc-reflect-x,50%) var(--pc-reflect-y,50%),rgb(255 255 255/.052),transparent 90%);
+    z-index:2;
+  }
+  html[data-theme=light] .pc-lens-pointer-reflection { background:radial-gradient(ellipse 75% 55% at var(--pc-reflect-x,50%) var(--pc-reflect-y,50%),rgb(255 255 255/.22),transparent 90%); }
+}
+html:is([data-motion=off],[data-motion=reduced],[data-paused=true],[data-effects-paused=true]) .pc-lens-pointer-reflection {display:none!important}
+@media (prefers-reduced-motion:reduce),(forced-colors:active),(prefers-reduced-transparency:reduce) {
+  .pc-lens-pointer-reflection {display:none!important}
+}
+
+
+/* Chromium's text rasterizer explicitly disallows LCD text on animated
+   transform/will-change ancestors. Keep live glyphs out of those layers;
+   selection, optical surfaces and shared-view transitions retain their own physics. */
+[data-pc-glyph-motion] { position:relative; }
+.pc-motion-rim {
+  position:fixed;pointer-events:none;user-select:none;box-sizing:border-box;
+  z-index:9998;border:1px solid var(--pc-stroke-edge);background:transparent;
+}
+html:is([data-motion=off],[data-motion=reduced],[data-paused=true],[data-effects-paused=true]) .pc-motion-rim {display:none!important}
+@media (prefers-reduced-motion:reduce),(forced-colors:active) { .pc-motion-rim {display:none!important} }
+
+/* These are the old text-bearing CSS fallback transitions still referenced
+   by Vue or main.js. Avoid persistent promotion, fractional glyph scaling and
+   the 3D trick commonly used for image animation. No global font/weight hack. */
+html[data-motion=full] .pc-shell :is(.fade-enter-active,.fade-leave-active) {transition:opacity var(--pc-motion-menu) var(--pc-motion-ease);}
+html[data-motion=full] .pc-shell :is(.fade-enter-from,.fade-leave-to) {transform:none;translate:none;scale:none;}
+body > .tooltip, body > .tooltip.show {will-change:auto;transform:none;translate:none;scale:none;}
+body > .tooltip {transition:opacity var(--pc-motion-hover) var(--pc-motion-ease);}
+body > .tooltip.glide {transition:opacity var(--pc-motion-hover) var(--pc-motion-ease);}
+
+
+/* Existing legacy press styling once scaled whole cards/buttons. Preserve
+   their static text and artwork; paint feedback stays. */
+html[data-motion=full] .pc-shell :is(.btn:not(.icon),.tab,.pill,.inst-card,.pg,
+  .cmd-footer button,.cmd-actions-item,.cc-choice,.cc-select-trigger,.lib-foot button,.lib-manage,.resume-play
+):active:not(:disabled) { transform:none!important;scale:none!important;translate:none!important; }

@@ -1,0 +1,77 @@
+/* Self-contained preferences fields: usable in an independent WebView, not
+   dependent on scoped rules from the launcher's root component. */
+.cc-flow .lang-list,.cc-flow .storage-ver-list,.cc-flow .storage-cleanup-list{display:grid;min-width:0}
+.cc-flow .lang-row,.cc-flow .storage-ver-row,.cc-flow .storage-cleanup-row,.cc-flow .rpc-line,.cc-flow .rpc-links,.cc-flow .profile-actions-row{display:flex;align-items:center;gap:.55rem;min-width:0}
+.cc-flow .lang-row{padding:.32rem .55rem}.cc-flow .lang-flag-svg{width:1.24rem;height:.85rem;border-radius:2px;flex-shrink:0}
+.cc-flow .avatar-editable{display:grid;place-items:center;position:relative;overflow:hidden;flex-shrink:0;width:3.1rem;height:3.1rem;border-radius:.55rem;background:var(--cc-face);color:var(--cc-fg)}
+.cc-flow .avatar-editable img,.cc-flow .avatar-editable .skin-head-ely{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cc-flow .avatar-hover-overlay{position:absolute;inset:0;display:grid;place-items:center;background:#0007;color:white;opacity:0}
+.cc-flow .avatar-editable:is(:hover,:focus-visible) .avatar-hover-overlay{opacity:1}
+.cc-flow .profile-actions-row,.cc-flow .rpc-links{flex-wrap:wrap}
+.cc-flow .rpc-line{justify-content:space-between}.cc-flow .rpc-info,.cc-flow .rpc-card{display:grid;gap:.4rem;min-width:0;overflow-wrap:anywhere}
+.cc-flow .storage-ver-row,.cc-flow .storage-cleanup-row{justify-content:space-between;padding:.5rem 0;border-bottom:1px solid var(--cc-line)}
+.cc-flow .storage-bar{display:flex;min-width:0;height:.55rem;overflow:hidden;border-radius:.28rem;background:var(--cc-face)}
+.cc-flow .storage-legend{display:flex;align-items:center;flex-wrap:wrap;gap:.35rem .7rem;font-size:.77rem}
+.cc-flow .sb-dot{display:inline-block;width:.46rem;height:.46rem;flex-shrink:0;border-radius:2px}
+.cc-flow .accent-dots{flex-wrap:wrap}
+.cc-flow .ram-marks{position:relative;height:1.5rem}.cc-flow .ram-mark{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap;font-size:.72rem;color:var(--cc-muted)}
+.cc-flow .ram-mark-dot{display:block;width:1px;height:.24rem;margin:auto;background:currentColor}
+.cc-flow .cc-theme-options{gap:clamp(.27rem,.9cqw,.65rem)}
+.cc-flow .cc-theme-choice{font-weight:500;gap:.23rem}
+.cc-flow .cc-choice:has(input:checked) .cc-choice-name{background:transparent;color:var(--cc-fg)}
+.cc-frame .cc-flow button.toggle{display:block;position:relative;flex:none;width:2.06rem;height:1.2rem;min-height:0;border:0;border-radius:1rem;background:color-mix(in srgb,var(--cc-muted) 41%,transparent);margin:.1rem 0;transition:none}
+.cc-frame .cc-flow button.toggle::before{content:"";position:absolute;inset:-.2rem -.12rem;border-radius:inherit}
+.cc-frame .cc-flow button.toggle::after{content:none}
+.cc-frame .cc-flow .cc-switch-thumb{position:absolute;inset:.125rem auto auto .12rem;display:block;pointer-events:none;width:.95rem;height:.95rem;opacity:1;border:0;border-radius:50%;margin:0;background:#fff;box-shadow:0 1px 2px #0004;transition:none}
+.cc-frame .cc-flow button.toggle.on{background:var(--cc-focus);border-color:transparent}
+.cc-frame .cc-flow .cc-switch-thumb.active{left:.99rem}
+@media(forced-colors:active){.cc-frame .cc-flow button.toggle{border:1px solid ButtonText}.cc-frame .cc-flow button.toggle.on{background:Highlight;outline:1px solid Highlight}.cc-frame .cc-flow .cc-switch-thumb{background:ButtonText}.cc-frame .cc-flow .cc-switch-thumb.active{background:HighlightText}}
+
+/* Only the switch thumb/track and small samples interpolate; the real value,
+   hit target, native focus ring and preference write change immediately. */
+@media(prefers-reduced-motion:no-preference){
+ html[data-motion=full]:not([data-paused=true]) .cc-frame .cc-flow button.toggle{transition:background-color var(--pc-motion-menu,150ms) var(--pc-motion-spring,var(--pc-motion-ease,ease-out))}
+ html[data-motion=full]:not([data-paused=true]) .cc-option .accent-dot{transition:box-shadow var(--pc-motion-hover,120ms) var(--pc-motion-ease,ease-out)}
+ html[data-motion=full]:not([data-paused=true]) .cc-option .accent-dot:active{box-shadow:inset 0 0 0 2px #0005}
+}
+.cc-frame .cc-option .accent-dot:is(:hover,:active){transform:none}
+
+.cc-frame .auth-seg{position:relative;isolation:isolate;--pc-selection-color:var(--pc-fill-selected,var(--surface-4))}
+
+.cc-frame .auth-seg{background:var(--cc-face);border:1px solid var(--cc-line);border-radius:var(--pc-radius-row)}
+.cc-frame .auth-seg-btn{color:var(--cc-soft);background:transparent}
+.cc-frame .auth-seg-btn.active{background:var(--cc-selected);color:var(--cc-fg)}
+.cc-flow .avatar-editable .cc-avatar-placeholder{position:relative;color:var(--cc-muted)}
+.cc-flow .settings-toggle-row button.toggle:disabled{opacity:.5;cursor:default}
+.cc-flow .storage-legend .sb-dot{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pc-ink) 18%,transparent)}
+
+/* These were originally App-scoped and did not reach ControlFields. Each
+   setting now has the same semantic material/ink in every theme. */
+.cc-flow .lang-row:hover{background:var(--cc-hover)}
+.cc-flow .theme-radio{display:block;width:.85rem;height:.85rem;position:relative;flex:none;border:1px solid var(--cc-muted);border-radius:50%}
+.cc-flow .theme-radio.checked{border-color:var(--color-brand)}
+.cc-flow .theme-radio.checked::after{content:'';position:absolute;inset:2px;border-radius:50%;background:var(--color-brand)}
+.cc-frame .cc-flow .profile-nick-input{width:11.5rem;max-width:100%;font-weight:600}
+.cc-flow .ely-badge{display:inline-flex;align-items:center;justify-content:center;width:1.15rem;height:1.15rem;border-radius:.32rem;color:var(--pc-success-ink);background:color-mix(in srgb,var(--pc-success) 14%,transparent);font:var(--pc-type-group);font-weight:700;flex:none}
+.cc-flow .profile-tag-pill{display:inline-flex;align-items:center;gap:.35rem;padding:.18rem .55rem;border-radius:var(--pc-radius-row);background:var(--cc-face);border:1px solid var(--cc-line);color:var(--cc-soft);font:var(--pc-type-meta);overflow-wrap:anywhere}
+.cc-flow .profile-tag-pill:hover{background:var(--cc-selected);color:var(--cc-fg)}
+.cc-flow .profile-action-btn{gap:.32rem}
+.cc-flow .avatar-hover-overlay.working{opacity:1}
+.cc-flow .rpc-box{min-width:0}
+.cc-flow .rpc-online{color:var(--pc-success-ink)}
+.cc-flow .rpc-info{font-variant-numeric:tabular-nums;display:flex;align-items:center;flex-wrap:wrap}
+.cc-flow .rpc-info>div{min-width:0;flex:1}
+.cc-flow .ram-mark.active .ram-mark-lbl{font-weight:600;color:var(--color-brand)}
+.cc-flow .storage-legend,.cc-flow .storage-bar{--cc-chart-instances:var(--pc-info);--cc-chart-saves:var(--pc-warning);--cc-chart-runtime:var(--pc-purple);--cc-chart-cache:var(--pc-ink-subtle);--cc-chart-other:var(--pc-solid-control);--cc-chart-versions:var(--pc-success);--cc-chart-assets:color-mix(in srgb,var(--pc-success) 70%,var(--pc-solid-panel));--cc-chart-libraries:color-mix(in srgb,var(--pc-success) 48%,var(--pc-solid-panel))}
+.cc-flow .storage-bar>div{height:100%;min-width:0}
+.cc-flow .storage-bar .sb-inst{background:var(--cc-chart-instances)}
+.cc-flow .storage-bar .sb-cache{background:var(--cc-chart-cache)}
+@media(forced-colors:active){
+ .cc-flow .theme-radio.checked{border-color:Highlight}.cc-flow .theme-radio.checked::after{background:Highlight}
+ .cc-flow .storage-bar,.cc-flow .storage-legend .sb-dot{forced-color-adjust:none}
+}
+
+.cc-frame .cc-flow button.toggle:not(.on){box-shadow:inset 0 0 0 1px var(--pc-control-outline,var(--cc-line))}
+.cc-frame .cc-flow button.toggle:focus-visible{outline:2px solid var(--pc-focus-visible,var(--pc-focus-ring,var(--cc-focus)));outline-offset:3px}
+.cc-frame .cc-flow .cc-theme-choice:has(input:checked) .cc-choice-name{font-weight:600}
+.cc-frame .cc-flow .cc-theme-choice:not(:has(input:checked)):is(:hover,:focus-within) .cc-theme-thumb{box-shadow:0 0 0 1px var(--pc-control-outline,var(--cc-line))}

@@ -75,13 +75,15 @@ pub async fn ensure_runtime(
     concurrency: usize,
 ) -> Result<PathBuf> {
     let platform = platform_key().context("Для этой ОС нет готовой Java от Mojang")?;
+    crate::safe_version_id(component).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(crate::storage::valid_name(component), "Invalid Java runtime component");
     let root = base_dir.join("runtime").join(component).join(platform);
     let bin = java_bin(&root);
     let marker = root.join(".ready");
     crate::storage::local(base_dir, &bin).map_err(anyhow::Error::msg)?;
     crate::storage::local(base_dir, &marker).map_err(anyhow::Error::msg)?;
 
-    if bin.exists() && marker.exists() {
+    if bin_ready(&bin, &marker) {
         return Ok(bin);
     }
 
@@ -120,15 +122,16 @@ pub async fn ensure_runtime(
 
     for (rel, file) in &manifest.files {
         let dest = root.join(rel);
-        crate::storage::local(&root, &dest).map_err(anyhow::Error::msg)?;
+        crate::storage::local(base_dir, &dest).map_err(anyhow::Error::msg)?;
         match file.kind.as_str() {
             "directory" => {
                 tokio::fs::create_dir_all(&dest).await?;
             }
             "file" => {
-                let Some(raw) = file.downloads.as_ref().and_then(|d| d.raw.as_ref()) else {
-                    continue;
-                };
+                let raw = file.downloads.as_ref().and_then(|d| d.raw.as_ref())
+                    .context("Missing Java runtime file download")?;
+                anyhow::ensure!(raw.sha1.len() == 40 && raw.sha1.bytes().all(|c| c.is_ascii_hexdigit()),
+                    "Invalid Java runtime file hash");
                 tasks.push(DownloadTask {
                     url: raw.url.clone(),
                     path: dest.clone(),
@@ -140,11 +143,12 @@ pub async fn ensure_runtime(
                 }
             }
             "link" => {
-                if let Some(target) = &file.target {
-                    links.push((dest, target.clone()));
-                }
+                let target = file.target.as_ref().context("Missing Java runtime link target")?;
+                #[cfg(unix)]
+                validate_runtime_link(&root, &dest, target)?;
+                links.push((dest, target.clone()));
             }
-            _ => {}
+            _ => bail!("Unknown Java runtime entry type"),
         }
     }
 
@@ -154,18 +158,17 @@ pub async fn ensure_runtime(
     {
         use std::os::unix::fs::PermissionsExt;
         for exe in &executables {
-            if let Ok(meta) = std::fs::metadata(exe) {
-                let mut perms = meta.permissions();
-                perms.set_mode(0o755);
-                let _ = std::fs::set_permissions(exe, perms);
-            }
+            let mut perms = std::fs::metadata(&exe)?.permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(exe, perms)?;
         }
         for (link, target) in &links {
-            if let Some(parent) = link.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::remove_file(link);
-            let _ = std::os::unix::fs::symlink(target, link);
+            let parent = link.parent().context("Missing Java runtime link parent")?;
+            std::fs::create_dir_all(parent)?;
+            // A runtime link may only name an internal path; do not overwrite
+            // an unrelated existing file or follow an external link.
+            crate::storage::local(base_dir, &link).map_err(anyhow::Error::msg)?;
+            std::os::unix::fs::symlink(target, link)?;
         }
     }
     #[cfg(not(unix))]
@@ -173,10 +176,54 @@ pub async fn ensure_runtime(
         let _ = (&executables, &links);
     }
 
-    if !bin.exists() {
+    if !bin.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         bail!("После установки Java не найден файл {}", bin.display());
     }
-    tokio::fs::write(&marker, b"ok").await?;
+    // Marker is trusted only if complete and the expected executable exists.
+    crate::storage::local(base_dir, &marker).map_err(anyhow::Error::msg)?;
+    crate::storage::atomic(&marker, b"ok")?;
     on_log("Java установлена".to_string());
     Ok(bin)
+}
+
+fn bin_ready(bin: &Path, marker: &Path) -> bool {
+    bin.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        && std::fs::metadata(marker).is_ok_and(|m| m.is_file() && m.len() == 2)
+        && std::fs::read(marker).is_ok_and(|bytes| bytes == b"ok")
+}
+
+#[cfg(unix)]
+fn validate_runtime_link(root: &Path, link: &Path, target: &str) -> Result<()> {
+    use std::path::Component;
+    let mut resolved = link.parent().context("Missing runtime link parent")?.to_owned();
+    for component in Path::new(target).components() {
+        match component {
+            Component::Normal(name) if name.to_str().is_some_and(crate::storage::valid_name) => resolved.push(name),
+            Component::CurDir => {},
+            Component::ParentDir if resolved != root => { resolved.pop(); }
+            _ => bail!("Runtime link escapes runtime directory"),
+        }
+    }
+    anyhow::ensure!(resolved.starts_with(root), "Runtime link escapes runtime directory");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn incomplete_runtime_marker_is_not_a_ready_java() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("java.exe");
+        let marker = dir.path().join(".ready");
+        std::fs::write(&marker, b"ok").unwrap();
+        assert!(!bin_ready(&executable, &marker));
+        std::fs::write(&executable, b"").unwrap();
+        assert!(!bin_ready(&executable, &marker));
+        std::fs::write(&executable, b"fixture").unwrap();
+        std::fs::write(&marker, b"o").unwrap();
+        assert!(!bin_ready(&executable, &marker));
+        std::fs::write(&marker, b"ok").unwrap();
+        assert!(bin_ready(&executable, &marker));
+    }
 }

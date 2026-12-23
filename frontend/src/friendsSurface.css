@@ -1,0 +1,36 @@
+/* Friends uses the existing compact native host; it never creates another connection or overlay surface. */
+.friends-stage {position:relative;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"head" "compose" "list" "foot";width:100%;height:100%;min-height:0;min-width:0;container:friends / inline-size;color:var(--pc-ink,var(--color-contrast));font-family:var(--pc-font-ui,inherit);--fr-muted:var(--pc-ink-muted,var(--pc-muted));--fr-line:var(--pc-stroke-subtle,var(--pc-hairline));--fr-hover:var(--pc-fill-hover,var(--pc-inset));--fr-control:var(--pc-fill-control,var(--pc-inset));}
+.friends-head,.friends-foot,.friends-add-form,.friends-item,.friends-button,.friends-link,.friends-identity,.friends-account-actions,.friends-presence,.friends-state,.friends-notice,.friends-row-wrap {display:flex;align-items:center;}
+.friends-head {grid-area:head;min-height:64px;gap:12px;padding:8px 16px;border-bottom:1px solid var(--fr-line);}
+.friends-search {flex:1;min-width:0;padding:4px 0;background:none;color:inherit;border:0;border-radius:0;font:var(--pc-type-search,400 20px/1.35 var(--pc-font-ui,system-ui));letter-spacing:var(--pc-track-search,-.015em);}
+.friends-search::placeholder,.friends-add-form input::placeholder {color:var(--fr-muted);}
+.friends-stage .friends-search:focus-visible {outline:none;}.friends-head:has(.friends-search:focus-visible){box-shadow:inset 0 -1px var(--pc-focus-ring,currentColor);}
+.friends-icon,.friends-button,.friends-link {flex:none;justify-content:center;gap:6px;color:inherit;border:0;border-radius:6px;font:var(--pc-type-meta,400 13px/1.3 var(--pc-font-ui,system-ui));}
+.friends-icon {display:inline-grid;place-items:center;min-height:29px;min-width:29px;background:transparent;color:var(--fr-muted);}
+.friends-button,.friends-back {background:var(--fr-control);}.friends-button {min-height:30px;padding:4px 9px;}
+.friends-stage button:not(:disabled):hover,.friends-link:hover,.friends-menu-button.active {background:var(--fr-hover);color:var(--pc-ink,currentColor);}
+.friends-stage :is(input,button):focus-visible {outline:2px solid var(--pc-focus-ring,currentColor);outline-offset:-2px;}.friends-stage button:disabled {opacity:.46;cursor:not-allowed;}
+.friends-add-form {grid-area:compose;flex-wrap:wrap;gap:7px;padding:8px 16px;background:var(--fr-control);border-bottom:1px solid var(--fr-line);font:var(--pc-type-meta,400 13px/1.35 var(--pc-font-ui,system-ui));}
+.friends-add-form label {color:var(--fr-muted);}.friends-add-form input {flex:1;min-width:8rem;border:1px solid var(--fr-line);border-radius:5px;background:var(--pc-solid-control,var(--pc-opaque));color:var(--pc-ink,currentColor);padding:5px 8px;font:inherit;}
+.friends-list {grid-area:list;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;padding:6px 9px;overscroll-behavior:contain;}
+.friends-section {min-width:0;}.friends-section h2 {margin:9px 7px 4px;color:var(--fr-muted);font:var(--pc-type-group,500 12px/1.4 var(--pc-font-ui,system-ui));}.friends-section h2 span {font-weight:400;margin-left:4px;}
+.friends-item {min-width:0;gap:10px;min-height:44px;padding:5px 8px;border:0;border-radius:6px;text-align:start;color:inherit;background:transparent;}
+.friends-incoming+.friends-incoming {border-top:1px solid var(--fr-line);border-radius:0;}
+.friends-row-wrap {min-width:0;gap:1px;border-radius:6px;}.friends-row-wrap:hover,.friends-row-wrap:focus-within,.friends-row-wrap.has-menu {background:var(--fr-hover);}
+.friends-row {flex:1;text-align:start;}.friends-name {display:flex;flex-direction:column;flex:1;min-width:0;gap:1px;}
+.friends-name strong,.friends-name small,.friends-presence,.friends-link span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.friends-name strong {font:var(--pc-type-row,500 14px/1.3 var(--pc-font-ui,system-ui));}.friends-name small,.friends-presence,.friends-notice,.friends-empty p,.friends-state {font:var(--pc-type-meta,400 13px/1.34 var(--pc-font-ui,system-ui));color:var(--fr-muted);}
+.friends-face {display:grid;place-items:center;width:27px;height:27px;border-radius:7px;background:var(--fr-control);flex:none;overflow:hidden;font:var(--pc-type-row,500 14px/1 var(--pc-font-ui,system-ui));}.friends-face img {display:block;width:100%;height:100%;object-fit:cover;}.friends-small-mark {margin-inline:5px;color:var(--fr-muted);flex:none;}
+.friends-presence {gap:6px;min-width:0;max-width:45%;display:inline-block;}.friends-presence i,.friends-state i {display:inline-block;margin-right:5px;flex:none;width:6px;height:6px;border-radius:50%;background:var(--fr-muted);}
+.friends-presence.online i,.friends-state i.online {background:var(--pc-success-ink,var(--color-green));}.friends-chevron {color:var(--fr-muted);flex:none;}.friends-menu-button {width:27px;margin-right:3px;}
+.friends-notice {gap:5px 12px;flex-wrap:wrap;padding:9px 8px;}.friends-notice span:first-child {color:var(--pc-ink,currentColor);}.friends-empty {display:grid;justify-items:center;align-content:center;gap:8px;min-height:clamp(10rem,34vh,16rem);text-align:center;padding:15px;}.friends-empty svg {color:var(--fr-muted);}
+.friends-empty h2 {margin:0;font:var(--pc-type-row,500 14px/1.35 var(--pc-font-ui,system-ui));}.friends-empty p {max-width:46ch;margin:0;}
+.friends-foot {grid-area:foot;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;min-height:48px;padding:5px 12px 5px 55px;border-top:1px solid var(--fr-line);background:var(--pc-footer,transparent);}
+.friends-identity,.friends-account-actions {gap:9px;min-width:0;}.friends-identity {color:var(--pc-ink,currentColor);font:var(--pc-type-meta,400 13px/1.35 var(--pc-font-ui,system-ui));}.friends-link {gap:4px;max-width:17ch;min-height:28px;padding:2px 6px;background:none;color:var(--fr-muted);}.friends-identity .friends-state {gap:0;}
+.pc-shell.shell .friends-stage>.cmd-action-panel.friends-context {right:10px;bottom:52px;width:min(302px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:min(350px,calc(100dvh - 68px));z-index:25;}
+@container friends (max-width:470px){.friends-head{min-height:50px;padding-inline:10px;gap:8px}.friends-server-count,.friends-add span,.friends-account-actions .friends-link span,.friends-chevron {display:none}.friends-add,.friends-link{width:29px}.friends-presence{max-width:32%}.friends-state{font-size:12px;}.friends-foot{padding-right:7px;}.friends-incoming{gap:4px}.friends-add-form label{flex-basis:100%}}
+
+.friends-stage[data-friends-status=error] :is(.friends-state,.friends-notice span:first-child){color:var(--pc-danger-ink,var(--color-red));}
+.friends-stage[data-friends-status=error] .friends-state i{background:var(--pc-danger-ink,var(--color-red));}
+.friends-stage[data-friends-status=connecting] .friends-state i{background:var(--pc-warning-ink,var(--color-orange));}
+@media(forced-colors:active){.friends-stage button:disabled{opacity:1;color:GrayText;}.friends-row-wrap.has-menu{outline:1px solid Highlight;}}

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { generation, normalizeSettings, parseSnapshot, recommendedMemory, redact, sessionTime, themes, motions } from './preferences.js'
+import { generation, normalizeSettings, parseSnapshot, recommendedMemory, redact, sessionTime, themes, motions, DEFAULT_ACCENT } from './preferences.js'
 import { MESSAGES } from './language.js'
 
 const defaults = { memoryMb: 4096, friendsServer: 'local', lang: 'ru', sharedData: true }
@@ -14,7 +14,10 @@ test('legacy settings keep credentials, overrides and explicit false', () => {
   assert.equal(values.maxConcurrentDownloads, 10)
   assert.equal(values.maxConcurrentWrites, 13)
   assert.equal(values.cacheLimitGb, 9)
-  assert.equal(values.accentColor, '#1bd96a')
+  assert.equal(values.accentColor, DEFAULT_ACCENT)
+  // New neutral palette default is not a migration of a valid saved accent.
+  assert.equal(normalizeSettings({...defaults,accentColor:DEFAULT_ACCENT},{accentColor:'#1bd96a'}).accentColor,'#1bd96a')
+  assert.equal(normalizeSettings({...defaults,accentColor:DEFAULT_ACCENT},{accentColor:'#68a9ef'}).accentColor,'#68a9ef')
   assert.equal(values.motion, 'system')
   assert.equal(normalizeSettings(defaults, { sharedData: 'false' }).sharedData, true)
 })
@@ -80,6 +83,8 @@ test('visual preferences reject extra fields and never copy account data', () =>
   const json = JSON.stringify(values)
   assert.doesNotMatch(json, /secret|local|photo/)
   assert.deepEqual(readVisualPreferences(json), values)
+  assert.equal(Object.hasOwn(values,'compactMode'),false)
+  assert.deepEqual(readVisualPreferences(JSON.stringify({...values,compactMode:true})),values)
   for (const extra of [{ pcToken: 'no' }, { uiScale: 999 }, { motion: 3 }, { accentColor: 'bad' }, { glassMatte: -1 }]) {
     assert.throws(() => readVisualPreferences(JSON.stringify({ ...values, ...extra })))
   }

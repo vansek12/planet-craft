@@ -1,7 +1,8 @@
-use std::{
-    sync::Mutex,
-    time::{Duration, Instant},
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
 };
+use std::time::Duration;
 use tauri::{Emitter, Manager};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
 use windows::{
@@ -11,9 +12,33 @@ use windows::{
 };
 
 static STATUS: Mutex<(bool, String)> = Mutex::new((false, String::new()));
+static FATAL_RENDERER: AtomicBool = AtomicBool::new(false);
+pub fn fatal_renderer_failed() -> bool {
+    FATAL_RENDERER.load(Ordering::Acquire)
+}
+
+// No application restart or renderer Reload. The fatal failure can make the
+// WebView unusable, so offer a single owned OS warning independently of it.
+// Never spawn a dialog for a recovering GPU/utility/unresponsive event.
+fn report_fatal_renderer(owner: usize) {
+    let english = STATUS.lock().unwrap_or_else(|e| e.into_inner()).0;
+    let _=std::thread::Builder::new().name("renderer-failure-notice".into()).spawn(move||{
+        use windows::{core::{PCWSTR,w},Win32::{Foundation::HWND,UI::WindowsAndMessaging::{GetWindowThreadProcessId,MessageBoxW,MB_OK,MB_ICONWARNING}}};
+        let hwnd=HWND(owner as *mut std::ffi::c_void);let mut pid=0;
+        if unsafe{GetWindowThreadProcessId(hwnd,Some(&mut pid))}==0||pid!=std::process::id(){return;}
+        let text=HSTRING::from(if english{
+            "Planet Craft's interface stopped responding. No automatic reload was attempted. If Minecraft is running, exit the game normally first. Then close Planet Craft using Alt+F4 or the taskbar, and reopen it manually."
+        }else{
+            "Интерфейс Planet Craft аварийно завершился. Автоматическая перезагрузка не выполнялась. Если Minecraft запущен, сначала завершите игру обычным способом. Затем закройте Planet Craft через Alt+F4 или панель задач и откройте его вручную."
+        });
+        // The notice is modal only to the existing launcher HWND; it does not
+        // run on the Tauri/WebView event thread or terminate any process.
+        unsafe{MessageBoxW(Some(hwnd),PCWSTR::from_raw(text.as_ptr()),w!("Planet Craft"),MB_OK|MB_ICONWARNING)};
+    });
+}
 
 pub fn initial(english: bool, info: Option<&super::AppUpdateInfo>) {
-    let mut status = STATUS.lock().unwrap();
+    let mut status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
     status.0 = english;
     if let Some(update) = info {
         status.1.clone_from(&update.version);
@@ -40,29 +65,33 @@ fn toast(id: &str, version: &str, english: bool) -> Result<()> {
 
 pub fn start(app: &tauri::App) {
     if let Some(window) = app.get_webview_window("main") {
-        // Register on the WebView STA. Only reload a dead renderer, never a busy one.
-        if let Err(e) = window.with_webview(|view| unsafe {
+        // Record only the vetted numerical failure kind, not URLs, logs or credentials.
+        let handle = app.handle().clone();
+        let owner = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        if let Err(e) = window.with_webview(move |view| unsafe {
             let Ok(core) = view.controller().CoreWebView2() else {
                 return;
             };
-            let mut last = None::<Instant>;
-            let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
-                if let (Some(sender), Some(args)) = (sender, args) {
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+                if let Some(args) = args {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                     args.ProcessFailedKind(&mut kind)?;
-                    eprintln!("WebView2 process failure: {}", kind.0);
-                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                        && last.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-                    {
-                        last = Some(Instant::now());
-                        sender.Reload()?;
+                    eprintln!("WebView2 process failure kind={}", kind.0);
+                    let fatal = matches!(
+                        kind,
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                            | COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    );
+                    if fatal && !FATAL_RENDERER.swap(true, Ordering::AcqRel) {
+                        let _ = handle.emit("launcher-renderer-failure", kind.0);
+                        report_fatal_renderer(owner);
                     }
                 }
                 Ok(())
             }));
             let mut token = 0;
             if let Err(e) = core.add_ProcessFailed(&handler, &mut token) {
-                eprintln!("WebView2 recovery unavailable: {e}");
+                eprintln!("WebView2 failure reporter unavailable: {e}");
             }
         }) {
             eprintln!("WebView2 hook unavailable: {e}");
@@ -76,7 +105,7 @@ pub fn start(app: &tauri::App) {
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
             if let Ok(Some(info)) = super::available_update(&handle).await {
                 let _ = handle.emit("launcher-update", &info);
-                let mut status = STATUS.lock().unwrap();
+                let mut status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
                 if status.1 != info.version {
                     match toast(&handle.config().identifier, &info.version, status.0) {
                         Ok(()) => status.1 = info.version,

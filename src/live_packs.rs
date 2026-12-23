@@ -18,16 +18,23 @@ const MAX_ARCHIVE_BYTES: u64 = MAX_BYTES + 1024 * 1024;
 const TOO_LARGE: &str = "LIVE_TOO_LARGE";
 const MAX_FILES: usize = 2000;
 
-fn transfer_error(error: reqwest::Error) -> String {
-    if error.is_timeout() { return "LIVE_TRANSFER_TIMEOUT".into(); }
-    match error.status().map(|status| status.as_u16()) {
-        Some(401 | 403) => "LIVE_FORBIDDEN".into(),
-        Some(404) => "LIVE_SNAPSHOT_MISSING".into(),
-        Some(409) => "LIVE_CONFLICT".into(),
-        Some(413) => "LIVE_SERVER_LIMIT".into(),
-        Some(500..=599) => "LIVE_SERVER_ERROR".into(),
-        _ => error.without_url().to_string(),
+fn transfer_code(status:Option<u16>,timeout:bool,decode:bool)->&'static str {
+    if timeout{return "LIVE_TRANSFER_TIMEOUT";}
+    match status{
+        Some(401)=>"LIVE_AUTH_REQUIRED",
+        Some(403)=>"LIVE_FORBIDDEN",
+        Some(404)=>"LIVE_SNAPSHOT_MISSING",
+        Some(409)=>"LIVE_CONFLICT",
+        Some(413)=>"LIVE_SERVER_LIMIT",
+        Some(503)=>"LIVE_STORAGE_UNAVAILABLE",
+        Some(_)=>"LIVE_SERVER_ERROR",
+        None if decode=>"LIVE_INVALID_RESPONSE",
+        None=>"LIVE_TRANSFER_NETWORK",
     }
+}
+fn transfer_error(error:reqwest::Error)->String{
+    // Do not surface transport chains containing hosts, private URLs or request data.
+    transfer_code(error.status().map(|status|status.as_u16()),error.is_timeout(),error.is_decode()).into()
 }
 
 #[derive(Deserialize)]
@@ -67,7 +74,7 @@ impl Transfer {
 }
 
 fn shared_file(folder: &str, name: &str) -> bool {
-    if name.is_empty() || name.len() > 200 || name.starts_with('.') || name.contains("..")
+    if !crate::storage::valid_name(name) || name.len() > 200 || name.starts_with('.') || name.contains("..")
         || name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
     {
         return false;
@@ -310,4 +317,21 @@ pub async fn apply_live_pack(state: State<'_, super::AppState>, transfer: Transf
     }
     // Preserve the backup in staging if the stable path is locked.
     Ok(Some(format!("{}/previous", stage.file_name().unwrap().to_string_lossy())))
+}
+
+#[cfg(test)]
+mod transfer_codes_tests {
+    use super::*;
+    #[test]
+    fn live_transfer_codes_are_distinct_and_sanitized(){
+        assert_eq!(transfer_code(Some(401),false,false),"LIVE_AUTH_REQUIRED");
+        assert_eq!(transfer_code(Some(403),false,false),"LIVE_FORBIDDEN");
+        assert_eq!(transfer_code(Some(404),false,false),"LIVE_SNAPSHOT_MISSING");
+        assert_eq!(transfer_code(Some(503),false,false),"LIVE_STORAGE_UNAVAILABLE");
+        assert_eq!(transfer_code(None,false,false),"LIVE_TRANSFER_NETWORK");
+        assert_eq!(transfer_code(None,false,true),"LIVE_INVALID_RESPONSE");
+        assert_eq!(transfer_code(None,true,false),"LIVE_TRANSFER_TIMEOUT");
+        assert!(!shared_file("mods","NUL.jar"));
+        assert!(shared_file("mods","test.jar"));
+    }
 }

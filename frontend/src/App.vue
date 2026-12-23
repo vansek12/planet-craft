@@ -1,14 +1,60 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, defineAsyncComponent } from 'vue';
 import {
   Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
   Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Pipette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
-import { rpcDefaults, rpcActivity, visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime } from './preferences.js';
+import { rpcDefaults, rpcActivity, visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime, DEFAULT_ACCENT } from './preferences.js';
+const InstanceContentTable = defineAsyncComponent(() => import('./InstanceContentTable.vue'));
+const InstanceLogViewer = defineAsyncComponent(() => import('./InstanceLogViewer.vue'));
+const ShotMorphViewer = defineAsyncComponent(() => import('./ShotMorphViewer.vue'));
+const TasksSurface = defineAsyncComponent(() => import('./TasksSurface.vue'));
+import {taskSessions,taskSummary} from './taskActivity.js';
+import CommandSurface from './CommandSurface.vue';
+import {launchActionBlocked} from './launcherHome.js';
+import TaskIndicator from './TaskIndicator.vue';
+import ControlCenter from './ControlCenter.vue';
+import ControlFields from './ControlFields.vue';
+import {captureSettingsSession,restoreSettingsSession} from './settingsSession.js';
+import {encodeControlAvatar} from './controlAvatar.js';
+import {groups as settingGroups,searchSettings,settingSearchTerms,focusSetting,isTab} from './controlSchema.js';
+import WorkspaceLibrary from './WorkspaceLibrary.vue';
+const FriendsSurface = defineAsyncComponent(() => import('./FriendsSurface.vue'));
+import WorkspaceCatalogResults from './WorkspaceCatalogResults.vue';
+import {compatibleProjectVersions,projectDependencyReferences,projectHasInstall} from './projectViewModel.js';
+import {filterLibraryInstances,libraryVersions, catalogMetadataKey,catalogMetadataPatch} from './workspaceModel.js';
+import './shell.css';
+import './desktopMaterial.css';
+import './workSurfaces.css';
+import './workspace.css';
+import './instancePage.css';
+import './dialogSurfaces.css';
+import './interactionMotion.css';
+import './compactChrome.css';
+import './launcherHome.css';
+import './commandRefinement.css';
+import './chromaticPlay.css';
+import './launcherMotion.css';
+import {UiButton,IconButton,DialogSheet,Notification} from './uiPrimitives.js';
+import {revealInteraction,cancelInteraction,captureSharedMotion,playSharedMotion,bindPointerMotion,playQuickAperture,cancelQuickAperture,prepareQuickSource,attachQuickSource,revealQuickDestination,observeQuickDestination} from './interactionMotion.js';
+import {measureQuickAperture,measureMorphTarget,quickApertureTargets,validAperture} from './quickAperture.js';
+import {materialQueue} from './desktopWindow.js';
+import {watchNativeMinimized} from './nativeVisibility.js';
+import {ignoreCommandKey} from './commandSearch.js';
+import {versionPickerOwned,canSubmitCreateName} from './formInteraction.js';
+import {resolveAppearance} from './appearancePolicy.js';
+import {windowFamily,familyRequests} from './windowFamily.js';
+import { createPostWriteReads, boundedRead } from './postWriteReads.js';
+import {liveEndpoint,secureFriendsEndpoint,boundLiveIdentity,hasBoundLiveAccount,validFriendsState,sameLiveIdentity,sameFriendsCacheOwner,liveLinkMatch,validLivePack,validLivePackId,validLiveInvite,parseLegacyShare,legacyTarget,legacyPlan,normalizeLogin,liveFailureCode,liveAutoPaused,liveCanResume,mergeLiveFailure} from './liveSession.js';
+import {resolveContentFolder} from './resolveContentFolder.js';
+import {contentMutationKey,contentViewMatches,catalogSlugForFile,removeCatalogFile} from './contentOwnership.js';
+import {uploadLocalFile} from './localFileInput.js';
+import {readLaunchDependencies,beginStop,stopAttempt,restoreStopFailure} from './launchLifecycle.js';
+import {guardedInvoke,reportDiagnostic,exportDiagnosticText} from './diagnostics.js';
 import GlassLens from './GlassLens.vue';
-import SeasonalScene from './SeasonalScene.vue';
+const SeasonalScene = defineAsyncComponent(() => import('./SeasonalScene.vue'));
 import { MESSAGES, CAT_RU, CAT_EN, HEADER_RU, HEADER_EN } from './language.js';
 import { ICON_BACKGROUNDS, ICON_GLYPHS, renderIconDataUrl, randomIconPreset } from './iconEditor.js';
 
@@ -16,16 +62,28 @@ import { ICON_BACKGROUNDS, ICON_GLYPHS, renderIconDataUrl, randomIconPreset } fr
 /* Tauri bridge                                                        */
 /* ------------------------------------------------------------------ */
 const tauri = window.__TAURI__;
-const invoke = tauri
+function diagnosticContext(){try{return {route:showSettingsModal.value?'settings':route.value?.name}}catch{return {}}}
+const invoke = guardedInvoke(tauri
   ? tauri.core.invoke
-  : async () => { throw new Error(t('errTauriUnavailable')); };
+  : async () => { throw new Error(t('errTauriUnavailable')); },diagnosticContext);
 const subscriptions = [];
 const events = new AbortController();
 const listen = (event, handler) => {
-  if (tauri) tauri.event.listen(event, handler).then(off => {
+  const failed=e=>{
+    if(events.signal.aborted)return;
+    const record=reportDiagnostic('event',e,{...diagnosticContext(),operation:event});
+    notify((lang.value==='ru'?'Ошибка обработки события':'Event handling failed')+(record?' · '+record.code+' · '+record.id:''),'error',null,true);
+  };
+  if (tauri) tauri.event.listen(event, (...payload) => {
+    if(events.signal.aborted)return;
+    try{Promise.resolve(handler(...payload)).catch(failed)}catch(e){failed(e)}
+  }).then(off => {
     if (events.signal.aborted) off();
     else subscriptions.push(off);
-  }).catch(e => notify(e, 'error'));
+  }).catch(e => {
+    reportDiagnostic('listener',e,{...diagnosticContext(),operation:event});
+    if(!events.signal.aborted)notify(e,'error',null,true);
+  });
 };
 const appWin = tauri ? tauri.window.getCurrentWindow() : null;
 
@@ -36,10 +94,11 @@ const load = (key, fallback) => {
   try {
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : fallback;
-  } catch { return fallback; }
+  } catch(e) { reportDiagnostic('storage',e,{operation:'storage-read',severity:'warning'});return fallback; }
 };
 const save = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch(e) {reportDiagnostic('storage',e,{operation:'storage-write',severity:'warning'});return false;}
 };
 
 const DEFAULT_FRIENDS_SERVER = 'wss://planet-craft.onrender.com';
@@ -48,14 +107,14 @@ const _loadedSettings = load('mcl.settings', {});
 const defaults = {
   username: 'Steve', memoryMb: 4096, javaPath: '', lang: 'ru', sharedData: true,
   accountType: 'offline', elyby: null, minimizeOnLaunch: true,
-  accentColor: '#1bd96a', theme: 'dark', compactMode: false,
+  accentColor: DEFAULT_ACCENT, theme: 'dark', compactMode: false,
   focusOnExit: true, hideSidebar: false, skipMinorConfirm: false,
   launchOnBoot: false, compactLibrary: false, showPlaytime: false, warnThirdParty: true,
   defaultJvmArgs: '', defaultEnvVars: '', offlineAvatar: '', customAvatar: '',
   customBg: '', customBgBlur: 0, customBgDim: 35,
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
-  pcLogin: '', pcToken: '', pcAccountV2: false, discordRpc: true, discordClientId: '1584317941543866410', ...rpcDefaults,
+  pcLogin: '', pcToken: '', pcAccountEndpoint:'', pcAccountV2: false, discordRpc: true, discordClientId: '1584317941543866410', ...rpcDefaults,
   cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
   uiScale: 100, motion: 'system', sharePlaying: true, glassReduceTransparency: false, glassMatte: 12,
 };
@@ -84,26 +143,23 @@ async function applyAppearance(reset = false) {
   appearanceInput.value = '';
   if (await persistToDisk(true)) notify(t('appearanceApplied'), 'success');
 }
-const colorScheme = window.matchMedia('(prefers-color-scheme: light)');
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const slowDisplay = window.matchMedia('(update: slow)');
-function applyMotion() {
-  const mode = settings.value.motion;
-  document.documentElement.dataset.motion = mode === 'off' ? 'off'
-    : mode === 'reduced' || reducedMotion.matches || (mode === 'system' && slowDisplay.matches) ? 'reduced' : 'full';
-  save('mcl.motion', mode);
+const colorScheme=window.matchMedia('(prefers-color-scheme: light)');
+const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+const slowDisplay=window.matchMedia('(update: slow)');
+const reducedGlass=window.matchMedia('(prefers-reduced-transparency: reduce)');
+const contrastMode=window.matchMedia('(forced-colors: active)');
+const appearanceMedia=reactive({light:colorScheme.matches,reducedMotion:reducedMotion.matches,slowDisplay:slowDisplay.matches,reducedTransparency:reducedGlass.matches,forcedColors:contrastMode.matches});
+for(const [key,source] of Object.entries({light:colorScheme,reducedMotion,slowDisplay,reducedTransparency:reducedGlass,forcedColors:contrastMode}))source.addEventListener('change',()=>{appearanceMedia[key]=source.matches},{signal:events.signal});
+const appearance=computed(()=>resolveAppearance(settings.value,appearanceMedia));
+const resolvedTheme=computed(()=>appearance.value.theme);
+const transparencyAllowed=computed(()=>appearance.value.transparencyAllowed);
+const effectiveMotionMode=computed(()=>appearance.value.motionMode);
+function applyMotion(){
+ document.documentElement.dataset.motion=appearance.value.motionMode;
+ document.documentElement.dataset.motionLevel=appearance.value.motionLevel;
+ save('mcl.motion',settings.value.motion);
 }
-watch(() => settings.value.motion, applyMotion, { immediate: true });
-slowDisplay.addEventListener('change', applyMotion, { signal: events.signal });
-reducedMotion.addEventListener('change', applyMotion, { signal: events.signal });
-colorScheme.addEventListener('change', () => {
-  if (settings.value.theme === 'system') applyTheme('system');
-}, { signal: events.signal });
-function resolvedThemeName(themeName) {
-  const t = themeName || 'dark';
-  if (t === 'system') return window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
-  return t;
-}
+watch([()=>settings.value.motion,()=>appearance.value.motionMode,()=>appearance.value.motionLevel],applyMotion,{immediate:true,flush:'sync'});
 const tintedLogoUrl = ref('');
 const logoSource = new Image();
 logoSource.src = '/logo.png';
@@ -153,7 +209,7 @@ function commitAccent(event) {
   else settings.value.accentColor = event.target.value;
 }
 function applyAccent(hex, preview = false) {
-  const { color: c, rgb: [r, g, b], foreground } = accentPalette(hex, resolvedThemeName(settings.value.theme) === 'light');
+  const {color:c,rgb:[r,g,b],foreground}=preview?accentPalette(hex,!appearance.value.dark):appearance.value.accent;
   const root = document.documentElement.style;
   root.setProperty('--color-brand', c);
   root.setProperty('--color-accent-contrast', foreground);
@@ -162,71 +218,50 @@ function applyAccent(hex, preview = false) {
   if (preview) return;
   clearTimeout(previewTimer);
   clearTimeout(iconTimer);
-  pendingColor = c;
-  iconTimer = setTimeout(() => {
-    save('mcl.splash', { theme: settings.value.theme, accent: c });
+  pendingColor=c;
+  // The splash cache is not the authoritative snapshot: keep the raw committed choice now.
+  save('mcl.splash',{theme:settings.value.theme,accent:settings.value.accentColor});
+  iconTimer=setTimeout(()=>{
     renderTintedLogo(c, [r, g, b]);
   }, 280);
 }
-function applyTheme(themeName) {
-  document.documentElement.dataset.theme = resolvedThemeName(themeName);
-  applyAccent(settings.value.accentColor);
+function applyTheme(){
+ const root=document.documentElement,p=appearance.value;
+ root.dataset.theme=p.theme;
+ root.dataset.themeChoice=p.selectedTheme;
+ root.dataset.color=p.dark?'dark':'light';
+ root.style.colorScheme=appearanceMedia.forcedColors?'light dark':p.dark?'dark':'light';
+ applyAccent(settings.value.accentColor);
 }
-watch(() => settings.value.accentColor, hex => applyAccent(hex));
-watch(() => settings.value.theme, applyTheme, { immediate: true });
-const glassMatte = computed(() => Math.max(0, Math.min(100, Number(settings.value.glassMatte ?? 12) || 0)));
-const glassOpacity = computed(() => Math.max(glassMatte.value / 100, settings.value.glassReduceTransparency ? 0.78 : 0));
+watch([()=>appearance.value.selectedTheme,resolvedTheme,()=>settings.value.accentColor,()=>appearanceMedia.forcedColors],applyTheme,{immediate:true,flush:'sync'});
+const glassMatte=computed(()=>appearance.value.glassMatte);
+const glassOpacity=computed(()=>appearance.value.glassOpacity);
+watch([transparencyAllowed,glassOpacity],()=>{
+ const root=document.documentElement;
+ root.dataset.transparency=transparencyAllowed.value?'on':'off';
+ root.style.setProperty('--glass-matte',String(glassOpacity.value));
+},{immediate:true,flush:'sync'});
 const showSettingsModal = ref(false);
 const settingsTab = ref('appearance');
 const appVersion = ref('');
 const settingsQuery = ref('');
-const settingGroups = {
-  appearance: 'uiScaleTitle appearanceTransfer motionTitle themeTitle accentColorLabel customBgTitle compactModeTitle',
-  behavior: 'launchOnBootTitle minimizeOnLaunchTitle focusOnExitTitle hideSidebarTitle compactLibraryTitle showPlaytimeTitle sharedDataTitle discordRpcTitle warnThirdPartyTitle skipMinorConfirmTitle hiddenInstancesTitle',
-  language: 'languageTitle',
-  profile: 'profileAvatarTitle pcAccountTitle sharePlayingTitle profileBioTitle',
-  java: 'javaLocationTitle allocatedMemoryTitle jvmArgsGlobalTitle envVarsTitle',
-  resources: 'storageTitle cleanupTitle downloadedVersionsTitle appDirTitle maxDlTitle',
-};
-const settingsResults = computed(() => {
-  const q = settingsQuery.value.trim().toLowerCase();
-  if (!q) return [];
-  return Object.entries(settingGroups).flatMap(([tab, keys]) => keys.split(' ').map(key => ({ key, tab })))
-    .filter(({ key }) => [key, MESSAGES.ru[key], MESSAGES.en[key],
-      key === 'allocatedMemoryTitle' ? 'ram озу' : '', key === 'sharedDataTitle' ? 'saves миры worlds' : '',
-      key === 'appDirTitle' ? 'recovery восстановление updates обновления' : '',
-    ].join(' ').toLowerCase().includes(q));
-});
+const settingsResults = computed(() => searchSettings(settingsQuery.value,settings.value));
 function clearSettingsSearch(event) {
   if (settingsQuery.value) {
     event.stopPropagation();
     settingsQuery.value = '';
   }
 }
+let settingRevealTicket=0;
 async function revealSetting(item) {
-  if (!item) return;
-  settingsTab.value = item.tab;
-  settingsQuery.value = '';
+  if(!item||!isTab(item.tab)||!showSettingsModal.value)return;
+  const ticket=++settingRevealTicket;
+  settingsTab.value=item.tab;settingsQuery.value='';
   await nextTick();
-  const pane = document.querySelector('.settings-pane');
-  const label = [...pane.querySelectorAll('.settings-sec-title, .bold, label')].find(el => el.textContent.trim() === t(item.key));
-  const section = label?.closest('.settings-block, .settings-toggle-row') || label || pane;
-  if (section.closest('details')) section.closest('details').open = true;
-  section.scrollIntoView({ block: 'center' });
-  const control = section.querySelector('input:not([type=hidden]), button:not([disabled]), select, textarea') || section;
-  if (!control.matches('input,button,select,textarea')) control.tabIndex = -1;
-  control.focus({ preventScroll: true });
+  if(ticket!==settingRevealTicket||!showSettingsModal.value||settingsTab.value!==item.tab)return;
+  focusSetting(item.tab,item.key,t);
 }
-watch(settingsTab, async () => {
-  settingsQuery.value = '';
-  await nextTick();
-  const pane = document.querySelector('.settings-pane');
-  pane?.scrollTo(0, 0);
-  if (!pane || document.documentElement.dataset.motion !== 'full') return;
-  pane.getAnimations().forEach(a => { if (a.id === 'settings-in') a.cancel(); });
-  pane.animate([{ opacity: .48, transform: 'translateY(7px)' }, { opacity: 1, transform: 'none' }],
-    { id: 'settings-in', duration: 210, easing: 'cubic-bezier(.2,.8,.25,1)' });
-});
+watch(settingsTab,()=>{settingsQuery.value=''});
 const storageError = ref('');
 const pendingDirectory = ref('');
 const safety = ref(null);
@@ -317,9 +352,83 @@ async function toggleLaunchOnBoot() {
   } catch (e) { notify(e, 'error'); }
   finally { bootPending.value = false; }
 }
-function openSettings(tab = 'appearance') {
-  settingsTab.value = tab || 'appearance';
-  showSettingsModal.value = true;
+// Settings is a mode of this HWND, not a second application and not a
+// destructive route change. Keep the underlying live view and its DOM mounted.
+const settingsGeometryPending=ref(false),settingsHomeVisible=ref(false);
+let settingsEntry=null,settingsSequence=0,settingsBackPending=null;
+function clearSettingsMorph(){settingsBackPending?.record?.stop();settingsBackPending=null;settingsHomeVisible.value=false;}
+function leaveSettingsFrame(el,done){
+ // A teleported select/picker must unmount with its owner immediately, not
+ // remain over a new route. Only an otherwise quiet settings pane is retained.
+ if(!settingsBackPending||document.querySelector('.cc-select-menu,.cc-color-pop')){done();return;}
+ settingsBackPending.record=prepareQuickSource(el,done);
+}
+async function openSettings(tab='appearance',settingKey=null,anchor=null){
+ tab=isTab(tab)?tab:'appearance';
+ if(showSettingsModal.value){
+  settingsTab.value=tab;
+  if(settingKey)await revealSetting({tab,key:settingKey});
+  return;
+ }
+ const ticket=++settingsSequence,epoch=interactionEpoch;
+ const view=launcherShell.value;
+ clearSettingsMorph();
+ const aperture=route.value.name==='home'&&validAperture(anchor,'settings')&&playQuickAperture(view,anchor);
+ settingsHomeVisible.value=!!aperture;
+ settingsEntry={session:captureSettingsSession(view),route:route.value,apertureKey:aperture?'settings':null};
+ if(viewportRef.value)viewPositions.set(viewKey(route.value),viewportRef.value.scrollTop);
+ if(aperture){
+  const contents=view?.querySelector('.contents');
+  if(contents)attachQuickSource(view,prepareQuickSource(contents,()=>{settingsHomeVisible.value=false;},{retain:true}));
+  else settingsHomeVisible.value=false;
+ }
+ const shared=aperture?null:captureSharedMotion(viewportRef.value,{keys:['workspace-search']});
+ closeNav();commandOpen.value=false;
+ settingsTab.value=tab;settingsQuery.value='';
+ settingsGeometryPending.value=true;++fitTicket;
+ showSettingsModal.value=true;
+ const resize=appWin?.label==='main'?requestFamily('settings'):undefined;
+ await nextTick();
+ if(ticket!==settingsSequence||!showSettingsModal.value)return;
+ if(aperture){revealQuickDestination(view,view?.querySelector('.cc-frame'));revealQuickDestination(view,view?.querySelector('.titlebar'));}
+ if(settingKey)await revealSetting({tab,key:settingKey});
+ await resize;
+ if(ticket!==settingsSequence||!showSettingsModal.value||events.signal.aborted)return;
+ settingsGeometryPending.value=false;
+ const pane=launcherShell.value?.querySelector('.cc-frame');
+ // Mount and keyboard input are immediate; morph only from real geometry if still current.
+ if(shared?.anchors?.length&&interactionEpoch===epoch&&pane?.isConnected)playSharedMotion(shared,pane);
+}
+async function closeSettings(){
+ if(!showSettingsModal.value)return;
+ const ticket=++settingsSequence,entry=settingsEntry,epoch=interactionEpoch;
+ cancelQuickAperture(launcherShell.value);clearSettingsMorph();
+ const reverse=entry?.apertureKey&&entry.route===route.value&&route.value.name==='home'?{ticket,record:null}:null;
+ settingsBackPending=reverse;
+ const shared=entry?.apertureKey?null:captureSharedMotion(launcherShell.value?.querySelector('.cc-frame'),{keys:['workspace-search']});
+ settingsEntry=null;++settingRevealTicket;
+ settingsGeometryPending.value=true;showSettingsModal.value=false;
+ const resize=appWin?.label==='main'?requestFamily(familyKey(route.value.name)):undefined;
+ await nextTick();
+ if(ticket!==settingsSequence||showSettingsModal.value||events.signal.aborted){reverse?.record?.stop();if(settingsBackPending===reverse)settingsBackPending=null;return;}
+ if(!restoreSettingsSession(entry?.session)&&route.value.name==='home')homeSurface.value?.focusSearch();
+ if(reverse&&epoch===interactionEpoch){
+  const to=measureQuickAperture(launcherShell.value,entry.apertureKey);
+  if(to&&playQuickAperture(launcherShell.value,to,{reverse:true})){
+   attachQuickSource(launcherShell.value,reverse.record);
+   revealQuickDestination(launcherShell.value,viewportRef.value?.querySelector('.cmd-surface:not([inert])'));
+  }else reverse.record?.stop();
+ }else reverse?.record?.stop();
+ if(settingsBackPending===reverse)settingsBackPending=null;
+ await resize;
+ if(ticket!==settingsSequence||showSettingsModal.value||events.signal.aborted)return;
+ settingsGeometryPending.value=false;
+ if(entry?.route===route.value&&interactionEpoch===epoch){restoreSettingsSession(entry.session,{focus:false});if(shared?.anchors?.length&&viewportRef.value)playSharedMotion(shared,viewportRef.value); }
+}
+function abandonSettings(){
+ if(!showSettingsModal.value)return;
+ cancelQuickAperture(launcherShell.value);clearSettingsMorph();
+ ++settingsSequence;++settingRevealTicket;settingsEntry=null;settingsGeometryPending.value=false;showSettingsModal.value=false;
 }
 watch([showSettingsModal, settingsTab], ([open, tab]) => {
   if (!open) { settingsQuery.value = ''; appearanceInput.value = ''; return; }
@@ -330,7 +439,7 @@ const activeUsername = computed(() =>
   settings.value.accountType === 'elyby' && settings.value.elyby?.username
     ? settings.value.elyby.username
     : (settings.value.username || 'Steve'));
-const isPcSignedIn = computed(() => Boolean(settings.value.pcLogin && settings.value.pcToken));
+const isPcSignedIn = computed(() => hasBoundLiveAccount(settings.value));
 const friendHandle = computed(() => isPcSignedIn.value ? `@${settings.value.pcLogin}` : '');
 const onboardNick = ref(settings.value.username || 'Steve');
 function completeOnboarding() {
@@ -347,92 +456,26 @@ const offlineAvatarUrl = computed(() => {
   const name = settings.value.offlineAvatar || activeUsername.value;
   return `https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`;
 });
+const unavailableAvatar = ref('');
 const avatarInputRef = ref(null);
 function pickCustomAvatar() { avatarInputRef.value?.click(); }
-function onCustomAvatarSelected(e) {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const img = new Image();
-    img.onload = () => {
-      const size = 128;
-      const cv = document.createElement('canvas');
-      cv.width = size;
-      cv.height = size;
-      const ctx = cv.getContext('2d');
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      const minSide = Math.min(img.width, img.height);
-      const sx = (img.width - minSide) / 2;
-      const sy = (img.height - minSide) / 2;
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-      settings.value.customAvatar = cv.toDataURL('image/jpeg', 0.92);
-    };
-    img.src = reader.result;
-  };
-  reader.readAsDataURL(file);
+let avatarGeneration=0;
+const avatarBusy=ref(false);
+const pendingAvatarWork=new Set();
+function resetCustomAvatar(){if(closing)return;++avatarGeneration;avatarBusy.value=false;settings.value.customAvatar='';}
+function onCustomAvatarSelected(e){
+ const input=e.target,file=input?.files?.[0];if(input)input.value='';
+ if(!file||closing)return;
+ const generation=++avatarGeneration;avatarBusy.value=true;
+ const task=encodeControlAvatar(file).then(image=>{
+  if(generation!==avatarGeneration||events.signal.aborted)return;
+  settings.value.customAvatar=image;
+ }).catch(error=>{
+  if(generation===avatarGeneration&&!events.signal.aborted)notify(t('customBgInvalid')+(error?.code?' ('+error.code+')':''),'error');
+ }).finally(()=>{pendingAvatarWork.delete(task);if(generation===avatarGeneration)avatarBusy.value=false;});
+ pendingAvatarWork.add(task);return task;
 }
-const bgInputRef = ref(null);
-const customBgBlur = computed(() => Math.max(0, Math.min(24, Number(settings.value.customBgBlur ?? 0) || 0)));
-const customBgDim = computed(() => Math.max(0, Math.min(85, Number(settings.value.customBgDim ?? 35) || 0)));
-const customBgStyle = computed(() => {
-  if (!settings.value.customBg) return null;
-  const blur = customBgBlur.value;
-  const scale = blur > 0 ? (1 + blur * 0.008).toFixed(3) : '1';
-  return {
-    backgroundImage: `url("${settings.value.customBg}")`,
-    filter: blur > 0 ? `blur(${blur}px)` : 'none',
-    transform: blur > 0 ? `scale(${scale})` : 'none',
-  };
-});
-const customBgScrimStyle = computed(() => ({
-  '--custom-bg-dim': (customBgDim.value / 100).toFixed(2),
-}));
-function pickCustomBg() { bgInputRef.value?.click(); }
-function clearCustomBg() {
-  settings.value.customBg = '';
-  persistToDisk(true);
-}
-function onCustomBgSelected(e) {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  if (file.size > 12 * 1024 ** 2 || !/^image\/(png|jpeg|webp|gif|bmp|avif)$/i.test(file.type)) {
-    notify(t('customBgInvalid'), 'error');
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = () => {
-    const img = new Image();
-    img.onload = () => {
-      if (!img.naturalWidth || img.naturalWidth * img.naturalHeight > 40_000_000) return notify(t('customBgInvalid'), 'error');
-      const maxW = 1920, maxH = 1080;
-      const ratio = Math.min(1, maxW / img.width, maxH / img.height);
-      const w = Math.max(1, Math.round(img.width * ratio));
-      const h = Math.max(1, Math.round(img.height * ratio));
-      const cv = document.createElement('canvas');
-      cv.width = w;
-      cv.height = h;
-      const ctx = cv.getContext('2d');
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, w, h);
-      try {
-        settings.value.customBg = cv.toDataURL('image/jpeg', 0.85);
-        persistToDisk(true);
-      } catch (err) {
-        console.error('Failed to save custom background:', err);
-        notify(t('customBgInvalid'), 'error');
-      }
-    };
-    img.onerror = () => notify(t('customBgInvalid'), 'error');
-    img.src = reader.result;
-  };
-  reader.onerror = () => notify(t('customBgInvalid'), 'error');
-  reader.readAsDataURL(file);
-}
+async function settleAvatarWork(){while(pendingAvatarWork.size)await Promise.allSettled([...pendingAvatarWork]);}
 function refreshProfileAvatar() {
   if (settings.value.accountType === 'elyby') {
     skinBust.value++;
@@ -503,9 +546,21 @@ const localServers = load('mcl.servers', []);
 const pinnedServers = ref(Array.isArray(localServers) ? localServers.filter(Boolean) : []);
 const activeServerModal = ref(null);
 let diskReady = false;
+const homeDataReady=ref(false);
 let saveDiskTimer = null;
 let updateCheckTimer = null;
 const hydrationError = ref('');
+const recoveryDirectory=ref(''),recoveryBusy=ref(false),recoveryDone=ref(false);
+const rootUnavailable=computed(()=>String(hydrationError.value).startsWith('ROOT_UNAVAILABLE'));
+async function pickRecoveryDirectory(){
+ if(!rootUnavailable.value||recoveryBusy.value||recoveryDone.value||!tauri)return;
+ recoveryBusy.value=true;try{const picked=await invoke('pick_app_dir');if(picked)recoveryDirectory.value=picked;}catch(e){notify(e,'error');}finally{recoveryBusy.value=false;}
+}
+async function confirmRecoveryDirectory(){
+ const path=recoveryDirectory.value;
+ if(!rootUnavailable.value||!path||recoveryBusy.value||recoveryDone.value)return;
+ recoveryBusy.value=true;try{const saved=await invoke('set_app_dir',{path});pendingDirectory.value=saved;recoveryDone.value=true;recoveryDirectory.value='';}catch(e){notify(e,'error');}finally{recoveryBusy.value=false;}
+}
 let writeQueue = Promise.resolve(true);
 let lastSaved = '';
 function persistToDisk(immediate = false) {
@@ -537,7 +592,8 @@ function persistToDisk(immediate = false) {
 async function hydrateFromDisk() {
   if (!tauri) { diskReady = true; return; }
   try {
-    const raw = await invoke('load_launcher_data');
+    // Only read-only hydration may time out. A late reply cannot mutate data or enable writes.
+    const raw = await boundedRead(invoke('load_launcher_data'),t('hydrateFailed',{error:'Read timeout'}),30000);
     if (raw) {
       const data = parseSnapshot(raw, defaults);
       settings.value = data.settings;
@@ -549,7 +605,8 @@ async function hydrateFromDisk() {
       lastSaved = raw;
     }
   } catch (e) {
-    hydrationError.value = String(e);
+    reportDiagnostic('storage',e,{operation:'hydrate'});
+    hydrationError.value = safeLog(e);
     return;
   }
   if (!settings.value.pcAccountV2 && !settings.value.pcToken && !settings.value.friendsToken) {
@@ -578,27 +635,122 @@ const route = ref({ name: 'home' });
 const hist = ref([{ name: 'home' }]);
 const histIdx = ref(0);
 const viewportRef = ref(null);
+const viewDirection=ref(1);
+let pendingScroll=null,routeTicket=0,sharedPending=null,interactionEpoch=0;
+// History links remember only which actual Home row was used, not stale
+// rectangles or native geometry. Back re-measures the row after Home mounts.
+const quickRouteLinks=new Map();let apertureRouteTicket=-1,pendingApertureBack=null;
+for(const name of ['pointerdown','keydown','wheel'])window.addEventListener(name,()=>{++interactionEpoch},{capture:true,passive:true,signal:events.signal});
+function visualRoute(name){return name==='browse'?'catalog':name}
+function routeSharedScope(next){
+ const from=route.value,root=viewportRef.value;
+ if(!root||showSettingsModal.value)return null;
+ const target=next.name==='instance'||next.name==='project'?next:from.name==='instance'||from.name==='project'?from:null;
+ const prefix=target?(target.name==='instance'?'instance:'+target.id+':':'project:'+target.slug+':'):(next.name==='tasks'||from.name==='tasks')?'tasks:':null;
+ if(!prefix)return null;
+ // Prefer the visible inspector of precisely this build/project to a second copy in its list.
+ const matching=[...root.querySelectorAll('[data-pc-shared]')].filter(el=>el.dataset.pcShared.startsWith(prefix)&&el.getClientRects().length&&!el.closest('[inert]'));
+ const pointed=document.activeElement?.closest?.('[data-motion-key]');
+ const selected=matching.find(el=>pointed?.contains(el))||matching.find(el=>el.closest('.lib-detail,.ws-detail'))||matching[0];
+ const scope=selected?.closest('.lib-detail,.ws-detail,.lib-item,.ws-row,.cmd-row,.inst-header,.project-name,.task-indicator,.ts-head')||root;
+ const snapshot=captureSharedMotion(scope,{prefix});
+ return snapshot?.anchors?.length?snapshot:null;
+}
+async function playRouteShared(el){
+ const pending=sharedPending;
+ if(!pending||pending.ticket!==routeTicket||pending.epoch!==interactionEpoch||!el?.isConnected||!viewportRef.value?.contains(el))return false;
+ if(Date.now()-pending.snapshot.capturedAt>700){sharedPending=null;return false;}
+ const available=[...el.querySelectorAll('[data-pc-shared]')].some(node=>pending.snapshot.anchors.some(a=>a.key===node.dataset.pcShared));
+ if(!available){if(route.value.name!=='project'){sharedPending=null;revealInteraction(el,'page',{direction:viewDirection.value,view:visualRoute(route.value.name)});}return false;}
+ // Animation is optional: never postpone mounting/focus just to match native geometry.
+ if(appWin?.label==='main')await requestFamily(familyKey(route.value.name));
+ if(sharedPending!==pending||pending.ticket!==routeTicket||pending.epoch!==interactionEpoch||Date.now()-pending.snapshot.capturedAt>700||!el.isConnected||events.signal.aborted)return false;
+ sharedPending=null;
+ const played=playSharedMotion(pending.snapshot,el);
+ if(!played?.length)revealInteraction(el,'page',{direction:viewDirection.value,view:visualRoute(route.value.name)});
+ else if(route.value.name==='tasks')revealInteraction(el.querySelector('.ts-body'),'page',{direction:viewDirection.value,view:'tasks'});
+ return true;
+}
+function enterPage(el){
+ restorePendingViewport();
+ if(pendingApertureBack?.ticket===routeTicket&&route.value.name==='home'){
+  const back=pendingApertureBack;pendingApertureBack=null;
+  if(back.epoch===interactionEpoch){
+   const anchor=measureQuickAperture(launcherShell.value,back.key);
+   if(anchor&&playQuickAperture(launcherShell.value,anchor,{reverse:true})){
+    apertureRouteTicket=routeTicket;attachQuickSource(launcherShell.value,back.source);revealQuickDestination(launcherShell.value,el);return;
+   }
+  }
+  back.source?.stop();
+ }
+ if(apertureRouteTicket===routeTicket){revealQuickDestination(launcherShell.value,el);return;}
+ if(sharedPending?.ticket===routeTicket){void playRouteShared(el);return;}
+ revealInteraction(el,'page',{direction:viewDirection.value,view:visualRoute(route.value.name)});
+}
+function leavePage(el,done){
+ el.inert=true;cancelInteraction(el);
+ if(apertureRouteTicket===routeTicket){attachQuickSource(launcherShell.value,prepareQuickSource(el,done));return;}
+ if(pendingApertureBack?.ticket===routeTicket){pendingApertureBack.source?.stop();pendingApertureBack.source=prepareQuickSource(el,done);return;}
+ done();
+}
 
-function go(name, params = {}) {
-  if (name === 'settings') { openSettings(params.tab || 'appearance'); return; }
+function go(name, params = {},anchor=null) {
+  if(name==='settings'){void openSettings(params.tab,params.settingKey,anchor);return;}
+  if (name===route.value.name && Object.entries(params).every(([k,v])=>v===route.value[k])) {if(showSettingsModal.value)void closeSettings();return;}
+  const wasSettings=showSettingsModal.value,from=histIdx.value,link=quickRouteLinks.get(from);
+  const reverseKey=name==='home'&&link?.target===route.value.name?link.key:null;
+  const quick=route.value.name==='home'&&!wasSettings&&validAperture(anchor)&&quickApertureTargets[anchor.key]===name?anchor:null;
+  abandonSettings();
   const r = { name, ...params };
-  hist.value = hist.value.slice(0, histIdx.value + 1);
+  for(const k of quickRouteLinks.keys())if(k>from)quickRouteLinks.delete(k);
+  hist.value = hist.value.slice(0, from + 1);
   hist.value.push(r);
   histIdx.value = hist.value.length - 1;
-  applyRoute(r);
+  if(quick)quickRouteLinks.set(histIdx.value,{key:quick.key,target:name,homeIndex:from});
+  applyRoute(r,1,wasSettings,{anchor:quick,reverseKey});
 }
-function back() { if (histIdx.value > 0) { histIdx.value--; applyRoute(hist.value[histIdx.value]); } }
-function forward() { if (histIdx.value < hist.value.length - 1) { histIdx.value++; applyRoute(hist.value[histIdx.value]); } }
-function applyRoute(r) {
+function back() {
+ if(showSettingsModal.value){void closeSettings();return;}
+ if(histIdx.value>0){
+  const from=histIdx.value,link=quickRouteLinks.get(from),next=hist.value[from-1];
+  histIdx.value--;
+  applyRoute(next,-1,false,{reverseKey:link?.homeIndex===histIdx.value&&next.name==='home'&&link.target===route.value.name?link.key:null});
+ }
+}
+function forward() {
+ if(showSettingsModal.value){void closeSettings();return;}
+ if(histIdx.value<hist.value.length-1){
+  const link=quickRouteLinks.get(histIdx.value+1),next=hist.value[histIdx.value+1];
+  const anchor=route.value.name==='home'&&link?.homeIndex===histIdx.value&&link.target===next.name?measureQuickAperture(launcherShell.value,link.key):null;
+  histIdx.value++;
+  applyRoute(next,1,false,{anchor});
+ }
+}
+const viewPositions = new Map();
+const viewKey = r => JSON.stringify([r.name,r.id||'',r.slug||'',r.tab||'']);
+function restoreViewport() { if (viewportRef.value) viewportRef.value.scrollTo({top:viewPositions.get(viewKey(route.value))||0,behavior:'instant'}); }
+function restorePendingViewport(){const p=pendingScroll;if(!p||p.ticket!==routeTicket||p.key!==viewKey(route.value)||!viewportRef.value?.firstElementChild)return;pendingScroll=null;restoreViewport()}
+function applyRoute(r,direction=1,skipSave=false,quick={}) {
+  viewDirection.value=direction;
+  cancelQuickAperture(launcherShell.value);clearSettingsMorph();pendingApertureBack?.source?.stop();apertureRouteTicket=-1;pendingApertureBack=null;
+  const ticket=++routeTicket;
+  if(quick.anchor&&playQuickAperture(launcherShell.value,quick.anchor)){
+    apertureRouteTicket=ticket;
+    observeQuickDestination(launcherShell.value,viewportRef.value,viewportRef.value?.firstElementChild);
+  }
+  if(quick.reverseKey&&r.name==='home')pendingApertureBack={ticket,key:quick.reverseKey,epoch:interactionEpoch};
+  const snapshot=apertureRouteTicket===ticket||pendingApertureBack?null:routeSharedScope(r);
+  sharedPending=snapshot?{snapshot,ticket,epoch:interactionEpoch}:null;
+  pendingScroll={ticket,key:viewKey(r)};
+  if (viewportRef.value && !showSettingsModal.value && !skipSave) viewPositions.set(viewKey(route.value),viewportRef.value.scrollTop);
+  contextPanelOpen.value=r.name==='project' && window.matchMedia('(min-width:1120px)').matches && !settings.value.hideSidebar;
   route.value = r;
-  if (r.name === 'project') loadProject(r.slug);
+  if (r.name === 'project') {
+    Promise.resolve(loadProject(r.slug)).then(()=>nextTick()).then(()=>{if(ticket===routeTicket&&!events.signal.aborted&&sharedPending)void playRouteShared(viewportRef.value?.firstElementChild)}).catch(()=>{});
+  }
   if (r.name === 'browse') ensureBrowse();
   if (r.name === 'instance') { versionDirty.value = false; updatesList.value = []; incompatibleList.value = []; missingDeps.value = []; instTab.value = r.tab || 'content'; const ri = instById(r.id); if (instTab.value === 'content') { refreshContent(); scanInstalled(ri); checkUpdates(ri); checkMissingDeps(ri); } if (instTab.value === 'worlds') loadWorldsAndShots(ri); }
-  if (r.name !== 'browse') browsePill.value.visible = false;
-  nextTick(() => {
-    if (viewportRef.value) viewportRef.value.scrollTop = 0;
-    if (r.name === 'browse') updateBrowsePill(false);
-  });
+  nextTick(()=>{if(ticket===routeTicket){restorePendingViewport();if(apertureRouteTicket===ticket&&r.name!=='home')revealQuickDestination(launcherShell.value,launcherShell.value?.querySelector('.titlebar'));}});
 }
 
 /* ------------------------------------------------------------------ */
@@ -786,7 +938,8 @@ function saveCurrentLog() {
 }
 
 const toastTimers = new Map();
-function notify(text, type = 'info', replaceKey = null) {
+function notify(text, type = 'info', replaceKey = null, diagnosticAlready = false) {
+  if(type==='error'&&!diagnosticAlready)reportDiagnostic('notification',text,{...diagnosticContext(),operation:'toast'});
   const str = safeLog(text);
   replaceKey ||= type + ':' + str;
   const ttl = type === 'error' ? 9000 : 4500;
@@ -822,12 +975,11 @@ const progressLabel = computed(() =>
   progress.value.stage === 'java' ? t('downloadingJava') : progress.value.stage === 'modpack' ? t('downloadingModpack') : t('downloadingGame'));
 const showProgress = computed(() => progress.value.stage !== 'done' && progress.value.total > 0);
 
-/* Tasks popover */
+/* Session operations, shared by Tasks and its compact activity indicator. */
 const tasks = ref([]);
-const tasksOpen = ref(false);
 const activeTasks = computed(() => tasks.value.filter(x => x.status === 'active'));
-const issueTasks = computed(() => tasks.value.filter(x => x.status === 'error'));
-const doneTasks = computed(() => tasks.value.filter(x => x.status === 'done'));
+const activitySessions = computed(()=>taskSessions(instances.value,launches,progress.value,phaseLabel,progressLabel.value));
+const activitySummary = computed(()=>taskSummary(tasks.value,activitySessions.value));
 const modProgress = ref({});
 const modPct = (key) => {
   const p = modProgress.value[key];
@@ -871,6 +1023,16 @@ function startTask(title, subtitle, iconUrl = '', key = '', cancellable = false,
     _lastTs: 0, _lastBytes: 0, _startedAt: performance.now(), status: 'active', error: '',
   });
   return id;
+}
+async function cancelLocalTask(id){
+  const task=tasks.value.find(t=>t.id===id);
+  if(!task||task.status!=='active'||task.transfer||task.pending||task.cancelled||typeof task.onCancel!=='function')return;
+  task.pending=true;
+  try{
+    const accepted=await task.onCancel();
+    if(accepted!==false&&task.status==='active')task.cancelled=true;
+  }catch(e){notify(e,'error');}
+  finally{task.pending=false;}
 }
 async function controlPack(task, action) {
   if (!task.transfer || task.pending || task.cancelled) return;
@@ -933,35 +1095,47 @@ const specOf = (inst) => (inst.loader === 'vanilla' ? inst.version : `${inst.ver
 const instById = (id) => instances.value.find(i => i.id === id);
 const isRunning = id => Boolean(launches[id]);
 
-const recentInstances = computed(() =>
-  instances.value.filter(i => !i.hidden)
-    .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0) || Number(b.id === selectedId.value) - Number(a.id === selectedId.value) || (b.created || 0) - (a.created || 0))
-    .slice(0, 8));
-
-const libSearch = ref('');
-const libLoader = ref('');
+const libSearch=ref(''),libLoader=ref(''),libVersion=ref('');
+const libraryVersionOptions=computed(()=>libraryVersions(instances.value,lang.value));
 const hiddenInstances = computed(() => instances.value.filter(i => i.hidden));
 function fmtPlaytime(ms) {
   const mins = Math.floor((ms || 0) / 60000);
   if (mins < 60) return t('playtimeMins', { m: mins || '< 1' });
   return t('playtimeHours', { h: Math.floor(mins / 60), m: mins % 60 });
 }
-const libraryList = computed(() => {
-  const q = libSearch.value.trim().toLowerCase();
-  return instances.value.filter(i =>
-    !i.hidden && (!q || i.name.toLowerCase().includes(q)) && (!libLoader.value || i.loader === libLoader.value));
-});
+const libraryList=computed(()=>filterLibraryInstances(instances.value,{query:libSearch.value,loader:libLoader.value,version:libVersion.value,lang:lang.value,loaderLabel:loaderName}));
 
 /* create-instance modal */
 const showCreate = ref(false);
+const createQuickMode=ref(false);let createOpenTicket=0,createApertureOpened=false,createQuickAnchor=null;
 const createStep = ref('menu');
+function enterQuickCreate(el){
+ const root=launcherShell.value,panel=el.querySelector('.pc-create-panel');
+ const target=panel?measureMorphTarget(root,panel,'create'):null;
+ createApertureOpened=!!(createQuickAnchor&&target&&playQuickAperture(root,createQuickAnchor,{target}));
+ if(createApertureOpened)revealQuickDestination(root,panel,{backdrop:true});
+}
+function leaveQuickCreate(el,done){
+ const ticket=createOpenTicket,root=launcherShell.value,panel=el.querySelector('.pc-create-panel');
+ const target=panel?measureMorphTarget(root,panel,'create'):null,reverse=createApertureOpened;
+ createApertureOpened=false;createQuickAnchor=null;
+ const finish=()=>{if(ticket===createOpenTicket&&!showCreate.value)createQuickMode.value=false;done();};
+ cancelQuickAperture(root);
+ if(reverse&&target&&route.value.name==='home'&&!showSettingsModal.value&&!commandOpen.value){
+  const anchor=measureQuickAperture(root,'create');
+  if(anchor&&playQuickAperture(root,anchor,{reverse:true,target})){attachQuickSource(root,prepareQuickSource(el,finish,{position:false}));return;}
+ }
+ finish();
+}
 const createSearch = ref('');
 const createSearchResults = ref([]);
 const createSearchLoading = ref(false);
+const createSearchError = ref(false);
 let createSearchTimer = null;
 let createSearchSeq = 0;
 async function runCreateSearch(q = createSearch.value.trim()) {
   const seq = ++createSearchSeq;
+  createSearchError.value=false;
   if (!q) {
     createSearchResults.value = [];
     createSearchLoading.value = false;
@@ -979,13 +1153,14 @@ async function runCreateSearch(q = createSearch.value.trim()) {
     if (seq !== createSearchSeq) return;
     createSearchResults.value = res?.hits || [];
   } catch {
-    if (seq === createSearchSeq) createSearchResults.value = [];
+    if (seq === createSearchSeq) {createSearchResults.value=[]; createSearchError.value=true;}
   } finally {
     if (seq === createSearchSeq) createSearchLoading.value = false;
   }
 }
 watch(createSearch, (val) => {
   clearTimeout(createSearchTimer);
+  ++createSearchSeq; createSearchError.value=false;
   const q = String(val || '').trim();
   if (!q) {
     createSearchSeq++;
@@ -1006,7 +1181,10 @@ const createFilteredVers = computed(() => {
   const base = releaseVersions.value;
   return q ? base.filter(v => v.toLowerCase().includes(q)) : base;
 });
-async function openCreate() {
+async function openCreate(anchor=null) {
+  if(showCreate.value)return;
+  const ticket=++createOpenTicket,from=route.value,epoch=interactionEpoch;
+  const quick=from.name==='home'&&validAperture(anchor,'create');
   createStep.value = 'menu';
   createSearch.value = '';
   createSearchResults.value = [];
@@ -1014,7 +1192,12 @@ async function openCreate() {
   createVerOpen.value = false;
   createVerQuery.value = '';
   const preset = await randomIconPreset();
+  if(ticket!==createOpenTicket||route.value!==from||showCreate.value||events.signal.aborted||(quick&&(showSettingsModal.value||epoch!==interactionEpoch)))return;
   newInst.value = { name: '', loader: 'fabric', version: releaseVersions.value[0] || '1.21.4', iconUrl: preset.dataUrl };
+  // Quick-origin dialogs use an immediate DOM lifecycle even when motion
+  // is reduced/unsupported; visual completion never owns dialog closure.
+  createQuickMode.value=!!quick;
+  createQuickAnchor=quick?anchor:null;createApertureOpened=false;
   showCreate.value = true;
   await onLoaderChange(newInst.value);
 }
@@ -1024,11 +1207,18 @@ function submitCreateSearch() {
   query.value = q;
   openBrowse(null, 'modpack');
 }
+async function confirmExternalPack(){
+ if(settings.value.warnThirdParty===false)return true;
+ return confirmAction(lang.value==='ru'
+   ?'Сторонняя сборка может содержать моды, которые выполняют код при запуске Minecraft. Устанавливайте только файлы из источников, которым доверяете. Продолжить импорт?'
+   :'An external modpack can contain mods that execute code when Minecraft starts. Install only files from sources you trust. Continue importing?',t('importBtn'));
+}
 async function onLocalMrpack(e) {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
   if (file.size > 256 * 1024 ** 2) return notify(t('packLarge'), 'error');
+  if(!await confirmExternalPack()||events.signal.aborted||!diskReady)return;
   showCreate.value = false;
   const title = file.name.replace(/\.mrpack$/i, '');
   const id = newId();
@@ -1043,12 +1233,9 @@ async function onLocalMrpack(e) {
   targetId.value = id;
   go('instance', { id, tab: 'content' });
   try {
-    const buf = await file.arrayBuffer();
-    const res = await installWithPresence(() => invoke('install_modpack_bytes', {
-      taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
-      bytes: Array.from(new Uint8Array(buf)),
-      instanceId: id,
-    }));
+    const res = await installWithPresence(() => uploadLocalFile(invoke,file,{
+      taskId,concurrency:downloadLimit(settings.value.maxConcurrentDownloads),instanceId:id,
+    },lang.value==='ru'));
     const inst = instById(id);
     if (inst) {
       inst.name = res.name || title;
@@ -1066,7 +1253,19 @@ async function onLocalMrpack(e) {
     if (route.value.name === 'instance' && route.value.id === id) go('home');
   }
 }
+const createValidation=computed(()=>{
+  const value=newInst.value,ru=lang.value==='ru';
+  if(value.name.length>80 || /[\r\n\t]/.test(value.name)) return ru?'Название должно быть в одну строку, до 80 символов.':'Use one line of up to 80 characters for the name.';
+  if(!value.version || !value.loader) return ru?'Выберите версию игры и загрузчик.':'Choose a game version and loader.';
+  return '';
+});
+function createFromName(e){
+  if(!canSubmitCreateName(e,versionPickerState()))return;
+  e.preventDefault();createInstance();
+}
 function createInstance() {
+  if(!showCreate.value||createStep.value!=='custom'||!diskReady)return;
+  if(createValidation.value){notify(createValidation.value,'error');return;}
   const id = newId();
   instances.value.push({
     id,
@@ -1092,7 +1291,7 @@ async function resolveProjectTypes(slugs) {
   for (let i = 0; i < list.length; i += 100) {
     const chunk = list.slice(i, i + 100);
     try {
-      const r = await fetch(`https://api.modrinth.com/v2/projects?ids=${encodeURIComponent(JSON.stringify(chunk))}`);
+      const r = await fetch(`https://api.modrinth.com/v2/projects?ids=${encodeURIComponent(JSON.stringify(chunk))}`,{signal:AbortSignal.timeout?.(8000)});
       if (!r.ok) continue;
       const items = await r.json();
       if (Array.isArray(items)) {
@@ -1118,40 +1317,52 @@ const liveApplyCount = ref(0);
 const discardLiveChanges = ref(null);
 const SHARE_CODE = /^MCL2:([a-f0-9]{32}):([a-f0-9]{48})$/;
 
-function liveAccount() {
-  const endpoint = new URL(settings.value.friendsServer);
-  endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
-  return { endpoint: endpoint.origin, login: settings.value.pcLogin.toLowerCase(), token: settings.value.pcToken };
+let liveConnection=null;
+function liveAccount() { return boundLiveIdentity(settings.value); }
+function sameLiveSession(account, socket=fws) {
+  try{return !!socket && liveConnection?.socketRef===socket && socket.readyState===1 &&
+    sameLiveIdentity(liveConnection,account) && sameLiveIdentity(account,liveAccount());}catch{return false;}
 }
-
-function liveReady(inst) {
-  if (friendsStatus.value !== 'online' || !settings.value.pcLogin || !settings.value.pcToken) return false;
-  try {
-    const { endpoint, login } = liveAccount();
-    return !inst?.livePack || (inst.livePack.endpoint === endpoint && inst.livePack.login === login);
-  } catch {
-    return false;
-  }
+function liveUnavailable(inst) {
+  let account;
+  try{account=liveAccount();}catch(e){return liveFailureCode(e)||'LIVE_ENDPOINT_INVALID';}
+  if(friendsStatus.value==='auth_required')return 'LIVE_AUTH_REQUIRED';
+  if(inst?.livePack&&!validLivePackId(inst.livePack.id))return 'LIVE_INVALID_ID';
+  if(inst?.livePack&&!liveLinkMatch(inst.livePack,account))return 'LIVE_ACCOUNT_MISMATCH';
+  if(friendsStatus.value!=='online'||!sameLiveSession(account))return 'LIVE_TRANSFER_NETWORK';
+  return '';
 }
-
+function liveReady(inst) {return !liveUnavailable(inst);}
+function requireLiveSession(inst) {const error=liveUnavailable(inst);if(error)throw Error(error);return liveAccount();}
+function invalidateLiveConnection(reason='LIVE_TRANSFER_NETWORK') {
+  liveConnection=null;liveViews.value={};
+  legacyPending.clear();legacyAttempted.clear();
+  for(const [request,pending] of liveRequests){clearTimeout(pending.timeout);liveRequests.delete(request);pending.reject(reason);}
+}
 function liveRequest(type, args = {}) {
-  if (!liveReady()) return Promise.reject(t('liveSignIn'));
-  const request = newId();
+  let account;try{account=requireLiveSession();}catch(e){return Promise.reject(e);}
+  const socket=fws,request = newId();
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       liveRequests.delete(request);
-      reject(t('liveTimeout'));
+      reject('LIVE_REQUEST_TIMEOUT');
     }, 10000);
-    liveRequests.set(request, { resolve, reject, timeout });
-    friendsSend({ t: type, request, ...args });
+    liveRequests.set(request, { resolve, reject, timeout, socket, account, expectedId:args.id });
+    try{if(!sameLiveSession(account,socket))throw Error('LIVE_TRANSFER_NETWORK');socket.send(JSON.stringify({ t: type, request, ...args }));}
+    catch{clearTimeout(timeout);liveRequests.delete(request);reject('LIVE_TRANSFER_NETWORK');}
   });
 }
 
 function recordLiveView(pack) {
-  if (!pack || !liveReady()) return;
+  if (!validLivePack(pack) || !liveReady()) return;
+  const account=liveAccount();
   for (const inst of instances.value) {
     if (inst.livePack?.id === pack.id && liveReady(inst) && pack.revision >= (liveViews.value[pack.id]?.revision || 0)) {
       inst.livePack.role = pack.role;
+      // The exact pack was confirmed by this authenticated secure server.
+      // Only now repair an old http:// alias written by the previous normalizer.
+      if(liveLinkMatch(inst.livePack,account)==='legacy-secure')inst.livePack.endpoint=account.endpoint;
+      if(liveCanResume(liveSyncErrors.value[inst.id],inst.livePack,pack))delete liveSyncErrors.value[inst.id];
     }
   }
   const old = liveViews.value[pack.id];
@@ -1159,13 +1370,31 @@ function recordLiveView(pack) {
 }
 
 function trackLivePack(inst, pack, revision) {
-  const { endpoint, login } = liveAccount();
+  const { endpoint, login } = requireLiveSession();
+  if(!validLivePack(pack))throw Error('LIVE_RESPONSE_INVALID');
   inst.livePack = { id: pack.id, endpoint, login, revision, dirty: 0, role: pack.role };
   recordLiveView(pack);
 }
 
 function liveError(error) {
-  const message = String(error);
+  const message = String(error?.message || error);
+  const local=(ru,en)=>lang.value==='ru'?ru:en;
+  if(message==='LIVE_AUTH_REQUIRED')return local('Войдите в аккаунт Planet Craft. Сборка не удалена.','Sign in to Planet Craft. Your instance has not been deleted.');
+  if(message==='LIVE_ACCOUNT_MISMATCH')return local('Сборка привязана к другому аккаунту или серверу. Проверьте профиль; локальная копия сохранена.','This instance belongs to a different account or server. Check your profile; the local copy is preserved.');
+  if(message==='LIVE_ENDPOINT_INVALID')return local('Некорректный адрес сервера друзей.','Invalid Friends server address.');
+  if(message==='LIVE_HTTPS_REQUIRED')return local('Для общих сборок нужен HTTPS/WSS либо локальный сервер.','Shared packs need HTTPS/WSS or a local server.');
+  if(message==='LIVE_STORAGE_UNAVAILABLE')return local('На сервере недоступно постоянное хранилище общих сборок. Публикация остановлена, локальная копия сохранена. Доступные снимки можно читать.','Persistent shared-pack storage is unavailable. Publishing is stopped; your local copy is preserved. Available snapshots can still be read.');
+  if(message==='LIVE_TRANSFER_NETWORK')return local('Нет связи с сервером общих сборок. Проверьте соединение и повторите.','The shared-pack server is unreachable. Check the connection and retry.');
+  if(message==='LIVE_REQUEST_TIMEOUT')return t('liveTimeout');
+  if(message==='LIVE_INVALID_ID')return local('Некорректный идентификатор общей сборки. Локальная копия сохранена.','Invalid shared-pack identifier. The local copy is preserved.');
+  if(message==='LIVE_RESPONSE_INVALID'||message==='LIVE_INVALID_RESPONSE')return local('Сервер вернул некорректные данные общей сборки.','The server returned invalid shared-pack data.');
+  if(message==='LIVE_PACK_MISSING'||message==='Shared pack not found')return t('livePackMissing')+' '+local('Проверьте сервер и наличие его сохранённого хранилища. Если есть локальная копия, она не удалена.','Check the server and its saved storage. Any local copy has not been deleted.');
+  if(message==='LIVE_LEGACY_CODE_INVALID')return t('shareBadCode');
+  if(message==='LIVE_LEGACY_PROFILE_MISMATCH')return local('Версия или загрузчик общей сборки отличаются. Синхронизация остановлена; старые файлы сохранены.','The shared version or loader differs. Sync was stopped; existing files are preserved.');
+  if(message==='LIVE_LEGACY_PARTIAL')return local('Не все файлы обновлены. Старые файлы сохранены, запрос синхронизации не удалён.','Not all files could be updated. Existing files are preserved; the sync request was retained.');
+  if(message==='LIVE_REVISION_REGRESSED')return local('Сохранённая версия сервера старее локальной. Синхронизация остановлена; локальная копия сохранена.','The stored server revision is older than the local one. Sync stopped; the local copy is preserved.');
+  if(message==='LIVE_INVITE_UNAVAILABLE')return local('Сервер не вернул действительный код приглашения.','The server did not return a valid invitation.');
+  if(message==='LIVE_BUSY')return t('liveBusy');
   if (message === 'LIVE_TOO_LARGE') return t('liveTooLarge');
   if (message === 'LIVE_SERVER_LIMIT') return t('liveServerLimit');
   if (message === 'LIVE_CONFLICT') return t('liveConflict');
@@ -1180,15 +1409,16 @@ function liveError(error) {
     LIVE_SERVER_ERROR: 'liveServerError',
   }[message];
   if (code) return t(code);
-  return message;
+  return safeLog(message).slice(0,320);
 }
 
 function liveTransferArgs(inst, revision) {
-  return { ...liveAccount(), packId: inst.livePack.id, instanceId: inst.id, revision };
+  const {endpoint,login,token}=requireLiveSession(inst);
+  return { endpoint,login,token, packId: inst.livePack.id, instanceId: inst.id, revision };
 }
 
 function queueLiveSync(inst) {
-  if (!inst?.livePack || !liveReady(inst)) return;
+  if (!inst?.livePack || !liveReady(inst)||liveAutoPaused(liveSyncErrors.value[inst.id],inst.livePack)) return;
   clearTimeout(liveTimers.get(inst.id));
   liveTimers.set(inst.id, setTimeout(() => {
     liveTimers.delete(inst.id);
@@ -1197,31 +1427,46 @@ function queueLiveSync(inst) {
 }
 
 function reportLiveSyncError(inst, error, phase, discard) {
-  const details = liveError(error);
-  liveSyncErrors.value[inst.id] = { phase, details, discard };
-  notify(details, 'error', 'live-' + inst.id);
+  const details=liveError(error),code=liveFailureCode(error),packId=inst.livePack?.id;
+  const previous=liveSyncErrors.value[inst.id],next={phase,details,discard,code,packId};
+  if(previous?.details===details&&previous.phase===phase&&previous.packId===packId&&previous.code===code)return;
+  // Terminal status remains visible while transient attempts fail. Do not
+  // clear the diagnosis merely because a different operation became idle.
+  liveSyncErrors.value[inst.id]=mergeLiveFailure(previous,next,inst.livePack);
+  if(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID'].includes(code)&&packId)delete liveViews.value[packId];
+  reportDiagnostic('network',error,{operation:phase==='livePhaseUpload'?'publish_live_pack':phase==='livePhaseDownload'?'apply_live_pack':'live-request',route:route.value.name});
+  notify(details,'error','live-'+inst.id,true);
 }
 
 async function syncLivePack(inst, discard = false, manual = false) {
+  inst=instById(inst?.id);
+  if(!inst)return;
   const link = inst.livePack;
-  if (!link || liveTransfers.has(inst.id) || !instById(inst.id)) return;
-  if (!liveReady(inst) || isRunning(inst.id) || busyCount.value > 0) {
-    if (manual) reportLiveSyncError(inst, t(!liveReady(inst) ? 'liveSignIn' : 'liveBusy'), 'livePhaseStatus', discard);
+  if (!link || !instById(inst.id)||(!manual&&liveAutoPaused(liveSyncErrors.value[inst.id],link))) return;
+  const unavailable=liveUnavailable(inst);
+  if (unavailable || liveTransfers.has(inst.id) || liveCreating.has(inst.id) || isRunning(inst.id) || busyCount.value > 0) {
+    if (manual) reportLiveSyncError(inst, unavailable||'LIVE_BUSY', 'livePhaseStatus', discard);
     return;
   }
+  const account=requireLiveSession(inst);
+  const current=()=>sameLiveSession(account)&&instById(inst.id)===inst&&inst.livePack===link;
   liveTransfers.add(inst.id);
-  delete liveSyncErrors.value[inst.id];
   let phase = 'livePhaseStatus';
   try {
     let remote = liveViews.value[link.id];
     if (!remote || discard || manual) {
       remote = await liveRequest('live_status', { id: link.id });
+      if(!current())throw Error('LIVE_TRANSFER_NETWORK');
       recordLiveView(remote);
       if (busyCount.value || isRunning(inst.id)) {
         if (manual) reportLiveSyncError(inst, t('liveBusy'), phase, discard);
         return;
       }
     }
+    if(remote.revision<link.revision)throw Error('LIVE_REVISION_REGRESSED');
+    if(remote.revision>0&&remote.snapshotAvailable===false)throw Error('LIVE_SNAPSHOT_MISSING');
+    if(!discard&&link.dirty&&!['owner','editor'].includes(remote.role))throw Error('LIVE_FORBIDDEN');
+    if(!discard&&link.dirty&&remote.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
     if (!discard && link.dirty && ['owner', 'editor'].includes(remote.role)) {
       if (remote.revision !== link.revision) {
         throw 'LIVE_CONFLICT';
@@ -1231,23 +1476,28 @@ async function syncLivePack(inst, discard = false, manual = false) {
       const published = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, link.revision) });
       link.revision = published.revision;
       if (link.dirty === generation) link.dirty = 0;
-      recordLiveView(published);
-      if (link.dirty) queueLiveSync(inst);
-      if (manual) notify(t('liveSynced'), 'success', 'live-' + inst.id);
+      if(current()){delete liveSyncErrors.value[inst.id];recordLiveView(published);if (link.dirty) queueLiveSync(inst);
+      if (manual) notify(t('liveSynced'), 'success', 'live-' + inst.id);}
       return;
     }
     if (remote.revision > link.revision || discard) {
       phase = 'livePhaseDownload';
       await applyLiveRevision(inst, remote);
-      if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);
-    } else if (manual) {
-      notify(t('liveSynced'), 'success', 'live-' + inst.id);
+      if(current()){delete liveSyncErrors.value[inst.id];if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);}
+    } else if(current()) {
+      delete liveSyncErrors.value[inst.id];
+      if(manual)notify(t('liveSynced'), 'success', 'live-' + inst.id);
     }
   } catch (e) {
-    reportLiveSyncError(inst, e, phase, discard);
-    if (String(e) === 'LIVE_CONFLICT') {
-      liveRequest('live_status', { id: link.id }).then(recordLiveView).catch(() => {});
+    const code=String(e?.message||e);
+    // A snapshot HTTP 403 can mean metadata disappeared after the cached
+    // status. Resolve the real authenticated metadata status once; never
+    // retry writes or recreate a missing pack automatically.
+    if(current() && ['LIVE_FORBIDDEN','LIVE_SNAPSHOT_MISSING','LIVE_CONFLICT'].includes(code)){
+      try{recordLiveView(await liveRequest('live_status',{id:link.id}));}
+      catch(statusError){if(['LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_INVALID_ID','LIVE_AUTH_REQUIRED'].includes(String(statusError?.message||statusError)))e=statusError;}
     }
+    if(instById(inst.id)===inst && inst.livePack===link)reportLiveSyncError(inst,e,phase,discard);
   } finally {
     liveTransfers.delete(inst.id);
   }
@@ -1294,9 +1544,20 @@ async function rollbackLiveHistory() {
   }
 }
 
+const postWriteReads = createPostWriteReads();
+const metadataWait = promise => boundedRead(promise, lang.value==='ru'?'Истекло время ожидания данных каталога':'Catalog metadata request timed out');
+function refreshWrittenMetadata(inst, current, rescan) {
+  const spec = specOf(inst), revision = inst.livePack?.revision;
+  const valid = () => current() && !events.signal.aborted && instById(inst.id) === inst && specOf(inst)===spec && inst.livePack?.revision===revision;
+  if (!valid()) return;
+  const report = e => { if (valid()) notify((lang.value==='ru'?'Не удалось обновить сведения: ':'Could not refresh metadata: ') + safeLog(e?.message||e), 'error', 'metadata-'+inst.id); };
+  const jobs = rescan ? [scanInstalled(inst,false,true,valid,report)] : [];
+  if (routeInstance.value?.id===inst.id) jobs.push(refreshContent(false),refreshModSnapshot(inst,valid),checkUpdates(inst,false,valid,report),checkMissingDeps(inst,valid,report));
+  return Promise.all(jobs);
+}
 async function applyLiveRevision(inst, remote) {
   liveApplyCount.value++;
-  try {
+  return postWriteReads.run(inst, async () => {
     const snapshot = await invoke('apply_live_pack', { transfer: liveTransferArgs(inst, remote.revision) });
     if (snapshot) inst.livePack.localSnapshot = snapshot;
     inst.livePack.revision = remote.revision;
@@ -1305,33 +1566,37 @@ async function applyLiveRevision(inst, remote) {
     inst.loader = remote.loader;
     invalidateUpdatesCache(inst.id);
     scannedInstances.delete(inst.id);
-    await scanInstalled(inst, false, true);
-    if (routeInstance.value?.id === inst.id) {
-      await refreshContent();
-      await refreshModSnapshot(inst);
-      checkUpdates(inst);
-      checkMissingDeps(inst);
-    }
     notify(t('liveApplied'), 'success', 'live-' + inst.id);
-  } finally {
-    liveApplyCount.value--;
-  }
+  }, () => { liveApplyCount.value--; }, valid=>refreshWrittenMetadata(inst,valid,true), e=>notify(e,'error'));
 }
 
 async function resumeLivePacks() {
+  const session=liveConnection;
   for (const inst of instances.value) {
+    if(!sameLiveSession(session)||events.signal.aborted)return;
     if (!inst.livePack || !liveReady(inst)) continue;
+    const link=inst.livePack;
     try {
-      recordLiveView(await liveRequest('live_status', { id: inst.livePack.id }));
-      queueLiveSync(inst);
-    } catch { /* The manual sync action can retry. */ }
+      const pack=await liveRequest('live_status',{id:link.id});
+      if(!sameLiveSession(session)||instById(inst.id)!==inst||inst.livePack!==link)continue;
+      recordLiveView(pack);
+      if(link.dirty&&pack.storageWritable===false)reportLiveSyncError(inst,'LIVE_STORAGE_UNAVAILABLE','livePhaseStatus',false);
+      else queueLiveSync(inst);
+    } catch(e) {
+      if(sameLiveSession(session)&&instById(inst.id)===inst&&inst.livePack===link)
+        reportLiveSyncError(inst,e,'livePhaseStatus',false);
+    }
+    // A reconnect may have many linked packs; stay below the server's
+    // per-socket burst limit and never send a batch on a replacement socket.
+    await new Promise(resolve=>setTimeout(resolve,350));
   }
 }
 
 async function ensureLiveCode(inst) {
-  if (!liveReady(inst)) throw new Error(t('liveSignIn'));
+  requireLiveSession(inst);
   const pending = liveCreating.get(inst.id);
   if (pending) return pending;
+  if(liveTransfers.has(inst.id))throw Error('LIVE_BUSY');
   const publication = publishLiveCode(inst);
   liveCreating.set(inst.id, publication);
   try {
@@ -1342,20 +1607,32 @@ async function ensureLiveCode(inst) {
 }
 
 async function publishLiveCode(inst) {
+  inst=instById(inst?.id);
+  if(!inst)throw Error('LIVE_BUSY');
+  const account=requireLiveSession(inst);
+  const current=()=>sameLiveSession(account)&&instById(inst.id)===inst;
   if (!inst.livePack) {
     const pack = await liveRequest('live_create', {
       name: inst.name, version: inst.version, loader: inst.loader,
     });
+    if(!current())throw Error('LIVE_TRANSFER_NETWORK');
     trackLivePack(inst, pack, 0);
   }
   const link = inst.livePack;
   let pack = await liveRequest('live_status', { id: link.id });
+  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+  recordLiveView(pack);
   if (pack.role !== 'owner') throw new Error(t('liveOwnerOnly'));
+  if(pack.revision<link.revision)throw Error('LIVE_REVISION_REGRESSED');
+  if(pack.revision>0&&pack.snapshotAvailable===false)throw Error('LIVE_SNAPSHOT_MISSING');
+  if(pack.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
   if (!pack.revision) {
     pack = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, 0) });
     link.revision = pack.revision;
   }
+  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
   recordLiveView(pack);
+  if(!validLivePack(pack,link.id)||!validLiveInvite(pack.invite)||pack.revision===0)throw Error('LIVE_INVITE_UNAVAILABLE');
   return `MCL2:${pack.id}:${pack.invite}`;
 }
 
@@ -1365,7 +1642,9 @@ async function importLiveCode(code) {
   if (!match) { notify(t('shareBadCode'), 'error'); return false; }
   shareBusy.value = true;
   try {
+    const account=requireLiveSession();
     const pack = await liveRequest('live_join', { id: match[1], invite: match[2] });
+    if(!sameLiveSession(account))throw Error('LIVE_TRANSFER_NETWORK');
     const existing = instances.value.find(inst => inst.livePack?.id === pack.id && liveReady(inst));
     recordLiveView(pack);
     if (existing) {
@@ -1406,14 +1685,18 @@ async function changeLiveRole(inst, login, role) {
 const keyForShare = (value) => String(value || '').trim().toLowerCase();
 
 const legacySyncTimers = new Map();
+const legacyPending=new Map(),legacyAttempted=new Set();
+let legacyDraining=false;
 
 function pushBuildSync(inst) {
   if (!inst?.livePack) {
     if (!inst?.syncId || !inst.syncedTo?.length || friendsStatus.value !== 'online') return;
+    const session=liveConnection;
+    if(!session||!sameLiveSession(session))return;
     clearTimeout(legacySyncTimers.get(inst.id));
     legacySyncTimers.set(inst.id, setTimeout(() => {
       legacySyncTimers.delete(inst.id);
-      if (inst.livePack || !instById(inst.id)) return;
+      if (inst.livePack || !instById(inst.id) || !sameLiveSession(session)) return;
       const data = {
         v: 1, sid: inst.syncId, n: inst.name, g: inst.version, l: inst.loader,
         m: Object.keys(inst.installedFiles || {}), types: inst.installedTypes || {},
@@ -1428,45 +1711,83 @@ function pushBuildSync(inst) {
   inst.livePack.dirty = (inst.livePack.dirty || 0) + 1;
   queueLiveSync(inst);
 }
-async function syncExistingInstance(inst, data, fromName = '') {
-  if (!inst || !Array.isArray(data?.m)) return;
-  const curSlugs = Object.keys(inst.installedFiles || {});
-  const targetSet = new Set(data.m);
-  const toAdd = data.m.filter(s => !inst.installedFiles?.[s]);
-  const toRemove = curSlugs.filter(s => !targetSet.has(s));
-
-  const resolvedTypes = toAdd.length ? { ...(data.types || {}), ...(await resolveProjectTypes(toAdd)) } : (data.types || {});
-  let added = 0;
-  for (const slug of toAdd) {
-    await installProject(slug, resolvedTypes[slug] || 'mod', slug, '', inst, { silent: true, skipSync: true });
-    if (inst.installedFiles?.[slug]) added++;
-  }
-  for (const slug of toRemove) {
-    const file = inst.installedFiles?.[slug];
-    if (!file) continue;
-    const folder = folderFor(inst.installedTypes?.[slug] || 'mod', inst) || `instances/${inst.id}/mods`;
-    try { await invoke('remove_content', { folder, fileName: file }); }
-    catch (e) { notify(t('errDelete', { e }), 'error'); return; }
-    const copy = { ...(inst.installedFiles || {}) };
-    delete copy[slug];
-    inst.installedFiles = copy;
-  }
-  try {
-    const res = await invoke('check_content_updates', { instanceId: inst.id, spec: specOf(inst) });
-    const list = Array.isArray(res) ? res : (res?.updates || []);
-    for (const u of list) {
-      if (targetSet.has(u.slug)) await applyUpdate(u, inst, true, true);
+async function syncExistingInstance(inst,data,fromName='',current=()=>true){
+  inst=instById(inst?.id);
+  if(!inst||shareBusy.value||isBusy.value||inst.installing||!current())return false;
+  shareBusy.value=true;
+  const valid=()=>instById(inst.id)===inst&&inst.version===data.g&&inst.loader===data.l&&!isRunning(inst.id)&&current();
+  let locked=false,added=0;
+  try{
+    const plan=legacyPlan(inst,data);
+    const resolvedTypes=plan.add.length?{...data.types,...await resolveProjectTypes(plan.add)}:data.types;
+    if(!valid()||isBusy.value)throw Error('LIVE_BUSY');
+    liveApplyCount.value++;locked=true;
+    // Do not remove any existing files until every desired addition was
+    // actually installed. The remote inbox remains the retry source.
+    for(const slug of plan.add){
+      if(!valid())throw Error('LIVE_TRANSFER_NETWORK');
+      const ok=await installProject(slug,resolvedTypes[slug]||'mod',slug,'',inst,{silent:true,skipSync:true});
+      if(ok&&Object.prototype.hasOwnProperty.call(inst.installedFiles||{},slug))added++;
     }
-  } catch { /* ignore */ }
-
-  if (route.value.name === 'instance' && route.value.id === inst.id) refreshContent();
-  if (fromName) {
-    notify(added > 0
-      ? t('syncUpdatedToast', { name: inst.name, from: fromName, added })
-      : t('syncRemovedToast', { name: inst.name, from: fromName }), 'success');
-  } else {
-    notify(t('shareDone', { failed: Math.max(0, toAdd.length - added) }), 'success', 'share-import');
+    if(added!==plan.add.length)throw Error('LIVE_LEGACY_PARTIAL');
+    if(!valid())throw Error('LIVE_TRANSFER_NETWORK');
+    const res=await boundedRead(invoke('check_content_updates',{instanceId:inst.id,spec:specOf(inst)}),t('liveTimeout'));
+    const updates=Array.isArray(res)?res:(res?.updates||[]);
+    for(const u of updates){
+      if(!valid())throw Error('LIVE_TRANSFER_NETWORK');
+      if(plan.want.has(u.slug)&&!await applyUpdate(u,inst,true,true))throw Error('LIVE_LEGACY_PARTIAL');
+    }
+    for(const slug of plan.remove){
+      if(!valid())throw Error('LIVE_TRANSFER_NETWORK');
+      const file=inst.installedFiles?.[slug];
+      if(!file)continue;
+      const folder=folderFor(inst.installedTypes?.[slug]||'mod',inst);
+      if(!folder)throw Error('LIVE_LEGACY_PROFILE_MISMATCH');
+      await invoke('remove_content',{folder,fileName:file});
+      const copy={...(inst.installedFiles||{})};delete copy[slug];inst.installedFiles=copy;
+      if(inst.installedTypes){const types={...inst.installedTypes};delete types[slug];inst.installedTypes=types;}
+    }
+    invalidateUpdatesCache(inst.id);
+    if(fromName)notify(added>0?t('syncUpdatedToast',{name:inst.name,from:fromName,added}):t('syncRemovedToast',{name:inst.name,from:fromName}),'success');
+    else notify(t('shareDone',{failed:0}),'success','share-import');
+    return true;
+  }catch(e){notify(liveError(e),'error','share-import');return false;}
+  finally{
+    if(locked)liveApplyCount.value--;
+    shareBusy.value=false;
+    if(routeInstance.value?.id===inst.id)void refreshContent();
   }
+}
+function queueLegacyInbox(syncs){
+  const session=liveConnection;if(!session||!sameLiveSession(session))return;
+  for(const entry of syncs){
+    if(typeof entry?.id!=='string'||typeof entry.sid!=='string'||typeof entry.from!=='string'||legacyAttempted.has(entry.id))continue;
+    const inst=instances.value.find(i=>legacyTarget(i,entry.from,entry.sid));
+    if(!inst)continue; // Retain the server record if no authorized local target.
+    try{
+      const data=parseLegacyShare(entry.code);
+      if(data.sid!==entry.sid)continue;
+      legacyPending.set(inst.id,{entry,data,inst,session});
+    }catch{reportDiagnostic('network','LIVE_LEGACY_CODE_INVALID',{route:'friends'});}
+  }
+  void drainLegacyInbox();
+}
+async function drainLegacyInbox(){
+  if(legacyDraining||shareBusy.value||isBusy.value)return;
+  legacyDraining=true;
+  try{
+    while(legacyPending.size&&!shareBusy.value&&!isBusy.value){
+      const [id,job]=legacyPending.entries().next().value;legacyPending.delete(id);
+      const {entry,data,inst,session}=job;
+      if(legacyAttempted.has(entry.id))continue;
+      const current=()=>sameLiveSession(session)&&legacyTarget(instById(id),entry.from,entry.sid);
+      if(!current())continue;
+      legacyAttempted.add(entry.id);
+      if(legacyAttempted.size>100)legacyAttempted.delete(legacyAttempted.values().next().value);
+      const applied=await syncExistingInstance(inst,data,friendDisplayName(entry.from),current);
+      if(applied&&current())friendsSend({t:'sync_clear',id:entry.id});
+    }
+  }finally{legacyDraining=false;}
 }
 async function copyShareCode(inst) {
   try {
@@ -1478,26 +1799,18 @@ async function copyShareCode(inst) {
   }
 }
 async function importShareCode(codeArg, fromOwner = '') {
-  const input = (typeof codeArg === 'string' ? codeArg : shareInput.value).trim();
-  if (input.startsWith('MCL2:')) return importLiveCode(input);
+  if(shareBusy.value)return false;
+  const input=(typeof codeArg==='string'?codeArg:shareInput.value).trim();
+  if(input.startsWith('MCL2:'))return importLiveCode(input);
   let data;
-  try {
-    const raw = (typeof codeArg === 'string' ? codeArg : shareInput.value).trim().replace(/^MCL1:/, '');
-    data = JSON.parse(decodeURIComponent(escape(atob(raw))));
-  } catch { notify(t('shareBadCode'), 'error'); return; }
-  // код приходит от другого человека — всё проверяем
-  const slugOk = (x) => typeof x === 'string' && /^[\w!@$()`.+,"'-]{2,64}$/.test(x);
-  if (data?.v !== 1 || typeof data.n !== 'string' || !/^[\w.\-]{1,32}$/.test(data.g || '')
-      || !SHARE_LOADERS.includes(data.l) || !Array.isArray(data.m) || data.m.length > 300 || !data.m.every(slugOk)) {
-    notify(t('shareBadCode'), 'error'); return;
-  }
-  if (data.sid) {
-    const existing = instances.value.find(x => !x.livePack && x.syncFrom?.sid === data.sid);
-    if (existing) {
-      showCreate.value = false;
-      shareInput.value = '';
-      await syncExistingInstance(existing, data, fromOwner);
-      return;
+  try{data=parseLegacyShare(input);}catch(e){notify(liveError(e),'error');return false;}
+  if(data.sid&&fromOwner){
+    const existing=instances.value.find(inst=>legacyTarget(inst,fromOwner,data.sid));
+    if(existing){
+      const session=liveConnection;
+      const applied=await syncExistingInstance(existing,data,fromOwner,()=>sameLiveSession(session)&&legacyTarget(instById(existing.id),fromOwner,data.sid));
+      if(applied){showCreate.value=false;shareInput.value='';}
+      return applied;
     }
   }
   shareBusy.value = true;
@@ -1507,6 +1820,7 @@ async function importShareCode(codeArg, fromOwner = '') {
     id, name: data.n.slice(0, 48) || t('myInstanceDefault'), version: data.g, loader: data.l, iconUrl: '',
     created: Date.now(), lastPlayed: null, memoryMb: 0, javaPath: '', installedFiles: {},
     syncFrom: data.sid ? { sid: data.sid, owner: fromOwner || '' } : undefined,
+    installing:true,
   };
   instances.value.push(inst);
   selectedId.value = id;
@@ -1532,6 +1846,7 @@ async function importShareCode(codeArg, fromOwner = '') {
   let failed = 0;
   notify(t('shareImporting', { i: 0, n: total }), 'info', 'share-import');
 
+  try {
   const resolvedTypes = { ...(data.types || {}), ...(await resolveProjectTypes(data.m)) };
   const workerCount = Math.min(4, Math.max(1, total));
   await Promise.all(Array.from({ length: workerCount }, async () => {
@@ -1539,8 +1854,10 @@ async function importShareCode(codeArg, fromOwner = '') {
       const i = nextIdx++;
       if (i >= total) break;
       const slug = data.m[i];
-      await installProject(slug, resolvedTypes[slug] || 'mod', slug, '', instances.value.find(x => x.id === id), { silent: true });
-      if (!instances.value.find(x => x.id === id)?.installedFiles?.[slug]) failed++;
+      const target=instById(id);
+      if(!target){failed++;cancelled=true;break;}
+      const ok=await installProject(slug,resolvedTypes[slug]||'mod',slug,'',target,{silent:true,skipSync:true});
+      if(!ok||!Object.prototype.hasOwnProperty.call(target.installedFiles||{},slug))failed++;
       doneCount++;
       if (tkObj) {
         tkObj.done = doneCount;
@@ -1550,7 +1867,8 @@ async function importShareCode(codeArg, fromOwner = '') {
     }
   }));
 
-  shareBusy.value = false;
+  }catch(e){failed=Math.max(1,failed);reportDiagnostic('network',e,{operation:'install_mod',route:route.value.name});}
+  finally{shareBusy.value=false;const target=instById(id);if(target)target.installing=false;}
   if (cancelled) {
     finishTask(shareTaskId, false, t('shareCancelled'));
     if (tauri) {
@@ -1563,17 +1881,22 @@ async function importShareCode(codeArg, fromOwner = '') {
     if (targetId.value === id) targetId.value = selectedId.value;
     if (route.value.name === 'instance' && route.value.id === id) go('library');
     notify(t('shareCancelled'), 'info', 'share-import');
-    return;
+    return false;
   }
-  finishTask(shareTaskId, true);
+  finishTask(shareTaskId, failed===0, failed?t('shareDone',{failed}):undefined);
   if (route.value.name === 'instance' && route.value.id === id) refreshContent();
   notify(t('shareDone', { failed }), failed ? 'error' : 'success', 'share-import');
+  return failed===0;
 }
 
 /* ---- друзья: присутствие и обмен сборками через небольшой WebSocket-сервер ---- */
-const savedFriendsCache = load('mcl.friends', []);
+const savedFriendsCache=load('mcl.friendsScoped',null);
+function currentFriendsCacheOwner(){try{const {socket,login}=liveAccount();return {socket,login};}catch{return null;}}
+let friendsViewOwner=sameFriendsCacheOwner(savedFriendsCache?.owner,currentFriendsCacheOwner())?savedFriendsCache.owner:null;
 const friendsState = ref({
-  friends: Array.isArray(savedFriendsCache) ? savedFriendsCache.map(f => ({ ...f, online: false, playing: null })) : [],
+  // Legacy unscoped cache remains on disk; don't display or restore it
+  // under an unverifiable/new account. The server is authoritative on login.
+  friends: friendsViewOwner&&Array.isArray(savedFriendsCache?.friends) ? savedFriendsCache.friends.map(f=>({...f,online:false,playing:null})) : [],
   requests: [],
   inbox: [],
 });
@@ -1611,8 +1934,8 @@ function selfFriendAvatar() {
 }
 function removeCachedFriend(name) {
   const k = String(name || '').toLowerCase();
-  const cur = load('mcl.friends', []);
-  if (Array.isArray(cur)) save('mcl.friends', cur.filter(x => String(x?.name || '').toLowerCase() !== k));
+  const cache=load('mcl.friendsScoped',null);
+  if(sameFriendsCacheOwner(cache?.owner,currentFriendsCacheOwner())&&Array.isArray(cache.friends))save('mcl.friendsScoped',{owner:cache.owner,friends:cache.friends.filter(x=>String(x?.name||'').toLowerCase()!==k)});
   friendsState.value.friends = friendsState.value.friends.filter(x => String(x?.name || '').toLowerCase() !== k);
 }
 let fws = null;
@@ -1621,8 +1944,8 @@ let fFirstState = true;
 let fRestoredSent = false;
 let fHelloAcked = false;
 const pcAuthForm = ref({ mode: 'login', login: '', password: '', loading: false, error: '' });
-let pendingPcAuthPayload = null;
-const friendsSend = (o) => { if (fws?.readyState === 1) fws.send(JSON.stringify(o)); };
+let pendingPcAuthPayload = null,fAuthEndpoint='',fHandshakeAccount=null,fHandshakeTimer=null;
+const friendsSend = (o) => { if(!liveConnection||!sameLiveSession(liveConnection))return false;try{fws.send(JSON.stringify(o));return true;}catch{return false;} };
 function sendPresence() {
   const name = runningIds.value.length ? instById(runningIds.value[0])?.name : null;
   const sharePlaying = settings.value.sharePlaying;
@@ -1630,234 +1953,227 @@ function sendPresence() {
 }
 let authDeadline;
 let reconnectAttempt = 0;
-function failAuth() {
+const clearFriendsHandshake=()=>{clearTimeout(fHandshakeTimer);fHandshakeTimer=null;fHandshakeAccount=null;};
+function disconnectFriendsSocket(){
+  clearFriendsHandshake();invalidateLiveConnection();friendsOnlineCount.value=0;
+  const ws=fws;fws=null;if(ws){ws.onclose=null;try{ws.close()}catch{}}
+}
+function scheduleFriendsReconnect(){
+  clearTimeout(fTimer);
+  if(events.signal.aborted||!diskReady||!settings.value.onboarded||pcAuthForm.value.loading||!hasBoundLiveAccount(settings.value))return;
+  fTimer=setTimeout(friendsConnect,Math.min(30000,2000*2**Math.min(4,reconnectAttempt++))+Math.random()*500);
+}
+function failAuth(message=t('authTimeoutMsg')) {
   clearTimeout(authDeadline);
-  pendingPcAuthPayload = null;
+  pendingPcAuthPayload=null;fAuthEndpoint='';
   if (!pcAuthForm.value.loading) return;
-  pcAuthForm.value.loading = false;
-  pcAuthForm.value.error = t('authTimeoutMsg');
-  pcAuthForm.value.password = '';
-  if (fws) { fws.onclose = null; fws.close(); fws = null; }
-  friendsStatus.value = 'error';
+  pcAuthForm.value.loading=false;pcAuthForm.value.error=message;pcAuthForm.value.password='';
+  disconnectFriendsSocket();
+  friendsStatus.value=hasBoundLiveAccount(settings.value)?'error':'auth_required';
+  scheduleFriendsReconnect();
 }
 function submitPcAuth() {
   if (pcAuthForm.value.loading) return;
-  const login = (pcAuthForm.value.login || '').trim().replace(/^@+/, '');
-  const password = pcAuthForm.value.password || '';
-  if (!/^[a-zA-Z0-9_.\-]{3,24}$/.test(login)) {
-    pcAuthForm.value.error = lang.value === 'ru' ? 'Логин: 3–24 символа (латиница, цифры, _ . -)' : 'Login: 3–24 chars (a-z, 0-9, _ . -)';
-    return;
+  const login=(pcAuthForm.value.login||'').trim().replace(/^@+/,'');
+  const password=pcAuthForm.value.password||'';
+  if(!/^[a-zA-Z0-9_.-]{3,24}$/.test(login)){
+    pcAuthForm.value.error=lang.value==='ru'?'Логин: 3–24 символа (латиница, цифры, _ . -)':'Login: 3–24 chars (a-z, 0-9, _ . -)';return;
   }
-  if (password.length < 4) {
-    pcAuthForm.value.error = lang.value === 'ru' ? 'Пароль минимум 4 символа' : 'Password must be at least 4 chars';
-    return;
+  if(password.length<4||password.length>64){
+    pcAuthForm.value.error=lang.value==='ru'?'Пароль: от 4 до 64 символов':'Password: 4–64 characters';return;
   }
-  pcAuthForm.value.error = '';
-  pcAuthForm.value.loading = true;
-  clearTimeout(fDebounce);
-  authDeadline = setTimeout(failAuth, 15000);
-  pendingPcAuthPayload = {
-    sharePlaying: settings.value.sharePlaying,
-    t: pcAuthForm.value.mode === 'register' ? 'register' : 'login',
-    login,
-    password,
-    nick: activeUsername.value,
-    avatar: selfFriendAvatar(),
-    accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
-    bio: settings.value.friendBio || '',
+  let address;try{address=secureFriendsEndpoint(settings.value.friendsServer)}catch(e){pcAuthForm.value.error=liveError(liveFailureCode(e)||'LIVE_ENDPOINT_INVALID');return}
+  pcAuthForm.value.error='';pcAuthForm.value.loading=true;
+  clearTimeout(fDebounce);clearTimeout(authDeadline);
+  fAuthEndpoint=address.socket;
+  // A free Render service may take about one minute to wake. Separate
+  // connection and protocol deadlines; never automatically resend a password.
+  authDeadline=setTimeout(failAuth,90000);
+  pendingPcAuthPayload={
+    sharePlaying:settings.value.sharePlaying,t:pcAuthForm.value.mode==='register'?'register':'login',
+    login,password,nick:activeUsername.value,avatar:selfFriendAvatar(),
+    accountType:settings.value.accountType==='elyby'?'elyby':'offline',bio:settings.value.friendBio||'',
   };
   friendsConnect();
 }
 function logoutPcAccount() {
-  clearTimeout(authDeadline);
-  pendingPcAuthPayload = null;
-  pcAuthForm.value.loading = false;
-  settings.value.pcLogin = '';
-  settings.value.pcToken = '';
-  pcAuthForm.value.password = '';
-  pcAuthForm.value.error = '';
-  persistToDisk(true);
-  friendsConnect();
+  clearTimeout(authDeadline);clearTimeout(fTimer);
+  pendingPcAuthPayload=null;fAuthEndpoint='';
+  pcAuthForm.value.loading=false;
+  settings.value.pcLogin='';settings.value.pcToken='';settings.value.pcAccountEndpoint='';
+  pcAuthForm.value.password='';pcAuthForm.value.error='';
+  persistToDisk(true);friendsConnect();
 }
 function friendsConnect() {
-  clearTimeout(fTimer);
-  if (fws) { fws.onclose = null; fws.close(); fws = null; }
-  if (!diskReady || !settings.value.onboarded) return;
-  if (!pendingPcAuthPayload && (!settings.value.pcLogin || !settings.value.pcToken)) {
-    friendsStatus.value = 'auth_required';
-    friendsState.value = { friends: [], requests: [], inbox: [] };
+  clearTimeout(fTimer);disconnectFriendsSocket();
+  if(!sameFriendsCacheOwner(friendsViewOwner,currentFriendsCacheOwner())){
+    friendsViewOwner=null;friendsState.value={friends:[],requests:[],inbox:[]};friendProfileName.value=null;
+  }
+  if(!diskReady||!settings.value.onboarded||events.signal.aborted)return;
+  let address;
+  try{address=secureFriendsEndpoint(settings.value.friendsServer)}
+  catch(e){
+    const code=liveFailureCode(e)||'LIVE_ENDPOINT_INVALID';
+    friendsStatus.value='off';
+    if(pcAuthForm.value.loading)failAuth(liveError(code));
+    reportDiagnostic('network',code,{operation:'friends-connect',route:route.value.name});
     return;
   }
-  const url = (settings.value.friendsServer || '').trim().replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
-  if (!/^wss?:\/\//i.test(url)) {
-    friendsStatus.value = 'off';
-    friendsState.value = { friends: [], requests: [], inbox: [] };
-    return;
+  if(!pendingPcAuthPayload&&!hasBoundLiveAccount(settings.value)){
+    friendsStatus.value='auth_required';friendsState.value={friends:[],requests:[],inbox:[]};return;
   }
-  if (!settings.value.friendsToken) settings.value.friendsToken = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, '');
-  friendsStatus.value = 'connecting';
+  if(pendingPcAuthPayload&&fAuthEndpoint!==address.socket){failAuth(liveError('LIVE_ACCOUNT_MISMATCH'));return}
+  friendsStatus.value='connecting';
   let ws;
-  try { ws = new WebSocket(url); } catch { friendsStatus.value = 'error'; return; }
-  fws = ws;
-  const sendHello = (nameStr) => {
-    if (settings.value.pcLogin && settings.value.pcToken) {
-      ws.send(JSON.stringify({
-        t: 'auth_token', sharePlaying: settings.value.sharePlaying,
-        login: settings.value.pcLogin,
-        token: settings.value.pcToken,
-        nick: activeUsername.value,
-        avatar: selfFriendAvatar(),
-        accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
-        bio: settings.value.friendBio || '',
-      }));
-      return;
-    }
-    ws.send(JSON.stringify({
-      t: 'hello',
-      name: nameStr,
-      nick: activeUsername.value,
-      token: settings.value.friendsToken,
-      avatar: selfFriendAvatar(),
-      accountType: settings.value.accountType === 'elyby' ? 'elyby' : 'offline',
-      bio: settings.value.friendBio || '',
-    }));
+  try{ws=new WebSocket(address.socket)}catch{
+    if(pcAuthForm.value.loading)failAuth();else{friendsStatus.value='error';scheduleFriendsReconnect()}
+    return;
+  }
+  fws=ws;
+  let wsAccount=null,authAttempt=null;
+  const addressCurrent=()=>{try{return secureFriendsEndpoint(settings.value.friendsServer).socket===address.socket}catch{return false}};
+  const identityCurrent=()=>{try{return sameLiveIdentity(wsAccount,liveAccount())}catch{return false}};
+  const disconnected=(code='LIVE_TRANSFER_NETWORK')=>{
+    if(fws!==ws)return;
+    reportDiagnostic('network',code,{operation:'friends-connect',route:route.value.name,severity:'warning'});
+    if(pcAuthForm.value.loading){failAuth();return}
+    disconnectFriendsSocket();friendsStatus.value=hasBoundLiveAccount(settings.value)?'error':'auth_required';scheduleFriendsReconnect();
   };
-  ws.onopen = () => {
-    if (fws !== ws) return;
-    fFirstState = true;
-    fRestoredSent = false;
-    fHelloAcked = false;
-    if (pendingPcAuthPayload) {
-      ws.send(JSON.stringify(pendingPcAuthPayload));
-      pendingPcAuthPayload = null;
-    } else {
-      sendHello(friendHandle.value);
-    }
-  };
-  ws.onmessage = (e) => {
-    if (fws !== ws) return;
-    let m;
-    try { m = JSON.parse(e.data); } catch { return; }
-    if (m.t === 'stats') {
-      if (Number.isFinite(m.onlineCount)) friendsOnlineCount.value = m.onlineCount;
-      return;
-    }
-    if (m.t === 'auth_ok') {
-      clearTimeout(authDeadline);
-      reconnectAttempt = 0;
-      pcAuthForm.value.loading = false;
-      pcAuthForm.value.error = '';
-      pcAuthForm.value.password = '';
-      settings.value.pcLogin = m.login || '';
-      settings.value.pcToken = m.token || '';
-      persistToDisk(true);
-      notify(t('pcAuthSuccess', { login: settings.value.pcLogin }), 'success');
-      return;
-    }
-    if (m.t === 'auth_unavailable') {
-      friendsStatus.value = 'error';
-      if (!reconnectAttempt) notify('Сервер не нашёл данные аккаунтов. Повторим подключение позже.', 'error');
-      ws.close();
-      return;
-    }
-    if (m.t === 'auth_expired') {
-      clearTimeout(authDeadline);
-      pcAuthForm.value.loading = false;
-      if (settings.value.pcLogin && !pcAuthForm.value.login) {
-        pcAuthForm.value.login = settings.value.pcLogin;
+  function armHandshake(ms){
+    clearTimeout(fHandshakeTimer);
+    fHandshakeTimer=setTimeout(()=>disconnected('FRIENDS_CONNECT_TIMEOUT'),ms);
+  }
+  armHandshake(75000);
+  ws.onopen=()=>{
+    if(fws!==ws)return;
+    fFirstState=true;fRestoredSent=false;fHelloAcked=false;
+    if(!addressCurrent()){disconnected();return}
+    armHandshake(15000);
+    try{
+      if(pendingPcAuthPayload){
+        if(!pcAuthForm.value.loading||fAuthEndpoint!==address.socket){failAuth(liveError('LIVE_ACCOUNT_MISMATCH'));return}
+        authAttempt=normalizeLogin(pendingPcAuthPayload.login);
+        const payload=pendingPcAuthPayload;pendingPcAuthPayload=null;
+        ws.send(JSON.stringify(payload));
+      }else{
+        wsAccount=liveAccount();fHandshakeAccount={...wsAccount,socketRef:ws};
+        ws.send(JSON.stringify({t:'auth_token',sharePlaying:settings.value.sharePlaying,login:settings.value.pcLogin,token:settings.value.pcToken,
+          nick:activeUsername.value,avatar:selfFriendAvatar(),accountType:settings.value.accountType==='elyby'?'elyby':'offline',bio:settings.value.friendBio||''}));
       }
-      settings.value.pcLogin = '';
-      settings.value.pcToken = '';
-      friendsStatus.value = 'auth_required';
-      pcAuthForm.value.error = m.msg || '';
-      persistToDisk(true);
-      notify(m.msg || 'Session expired', 'error');
+    }catch{disconnected()}
+  };
+  ws.onmessage=e=>{
+    if(fws!==ws)return;
+    if(!addressCurrent()||(fHelloAcked&&!identityCurrent())){disconnected();return}
+    let m;try{m=JSON.parse(e.data)}catch{return}
+    if(!m||typeof m.t!=='string')return;
+    if(m.t==='stats'){
+      if(fHelloAcked&&Number.isFinite(m.onlineCount))friendsOnlineCount.value=m.onlineCount;
       return;
     }
-    if (m.t === 'live_response') {
-      const pending = liveRequests.get(m.request);
-      if (!pending) return;
-      clearTimeout(pending.timeout);
-      liveRequests.delete(m.request);
-      if (m.error) pending.reject(m.error);
-      else pending.resolve(m.pack);
+    if(m.t==='auth_ok'){
+      if(!authAttempt||!pcAuthForm.value.loading||normalizeLogin(m.login)!==authAttempt||fAuthEndpoint!==address.socket){disconnected();return}
+      try{wsAccount=boundLiveIdentity({friendsServer:address.socket,pcAccountEndpoint:address.socket,pcLogin:m.login,pcToken:m.token})}
+      catch{disconnected('FRIENDS_RESPONSE_INVALID');return}
+      // A token is only reusable with this authenticated socket endpoint.
+      // Set the pending identity before the reactive credentials watcher.
+      fHandshakeAccount={...wsAccount,socketRef:ws};
+      authAttempt=null;fAuthEndpoint='';clearTimeout(authDeadline);
+      pcAuthForm.value.loading=false;pcAuthForm.value.error='';pcAuthForm.value.password='';
+      settings.value.pcLogin=m.login;settings.value.pcToken=wsAccount.token;settings.value.pcAccountEndpoint=wsAccount.socket;
+      persistToDisk(true);notify(t('pcAuthSuccess',{login:settings.value.pcLogin}),'success');
       return;
     }
-    if (m.t === 'live_changed') {
+    if(m.t==='auth_unavailable'){
+      if(!reconnectAttempt)notify(lang.value==='ru'?'Сервер не нашёл данные аккаунтов. Повторим подключение позже.':'Account storage is unavailable; reconnecting later.','error');
+      disconnected();return;
+    }
+    if(m.t==='auth_expired'){
+      if(!identityCurrent()){disconnected();return}
+      clearTimeout(authDeadline);pcAuthForm.value.loading=false;pcAuthForm.value.password='';
+      if(settings.value.pcLogin&&!pcAuthForm.value.login)pcAuthForm.value.login=settings.value.pcLogin;
+      settings.value.pcLogin='';settings.value.pcToken='';settings.value.pcAccountEndpoint='';
+      disconnectFriendsSocket();friendsStatus.value='auth_required';
+      pcAuthForm.value.error=lang.value==='ru'?'Сессия аккаунта истекла, войдите снова.':'Session expired. Sign in again.';
+      persistToDisk(true);notify(pcAuthForm.value.error,'error');return;
+    }
+    if(m.t==='live_response'){
+      const pending=liveRequests.get(m.request);
+      if(!pending||pending.socket!==ws)return;
+      clearTimeout(pending.timeout);liveRequests.delete(m.request);
+      if(!sameLiveSession(pending.account,ws))pending.reject('LIVE_TRANSFER_NETWORK');
+      else if(typeof m.error==='string'&&m.error)pending.reject(m.error);
+      else if(validLivePack(m.pack,pending.expectedId))pending.resolve(m.pack);
+      else pending.reject('LIVE_RESPONSE_INVALID');
+      return;
+    }
+    if(m.t==='live_changed'){
+      if(!fHelloAcked||!validLivePack(m.pack)||!liveReady())return;
       recordLiveView(m.pack);
-      for (const inst of instances.value) {
-        if (inst.livePack?.id === m.pack?.id && inst.livePack.revision < m.pack.revision) queueLiveSync(inst);
-      }
+      for(const inst of instances.value)if(inst.livePack?.id===m.pack?.id&&(inst.livePack.dirty||inst.livePack.revision<m.pack.revision))queueLiveSync(inst);
       return;
     }
-    if (m.t === 'state') {
-      if (!fHelloAcked) {
-        fHelloAcked = true;
-        friendsStatus.value = 'online';
-        liveViews.value = {};
-        sendPresence();
-        resumeLivePacks();
+    if(m.t==='state'){
+      if(!identityCurrent()){disconnected();return}
+      m=validFriendsState(m);
+      if(!m){reportDiagnostic('network','FRIENDS_RESPONSE_INVALID',{operation:'friends-connect',route:route.value.name});return}
+      if(!fHelloAcked){
+        clearFriendsHandshake();reconnectAttempt=0;liveConnection={...wsAccount,socketRef:ws};
+        fHelloAcked=true;friendsStatus.value='online';liveViews.value={};sendPresence();void resumeLivePacks();
       }
-      if (Number.isFinite(m.onlineCount)) friendsOnlineCount.value = m.onlineCount;
-      const prev = friendsState.value;
-      const seenF = new Set();
-      const dedupFriends = (m.friends || []).filter((f) => {
-        const k = String(f?.name || '').toLowerCase();
-        if (!k || seenF.has(k)) return false;
-        seenF.add(k);
-        return true;
-      });
-      friendsState.value = { friends: dedupFriends, requests: m.requests, inbox: m.inbox };
-      const cached = load('mcl.friends', []);
-      const serverKeys = new Set((m.friends || []).map(f => String(f.name || '').toLowerCase()));
-      const missing = Array.isArray(cached) ? cached.filter(c => c?.name && !serverKeys.has(String(c.name).toLowerCase())) : [];
-      if (!fRestoredSent && missing.length) {
-        fRestoredSent = true;
-        friendsSend({ t: 'restore_friends', items: missing });
-      } else {
-        save('mcl.friends', (m.friends || []).map(f => ({
-          name: f.name, nick: f.nick || friendDisplayName(f), avatar: f.avatar || '',
-          accountType: f.accountType || 'offline', bio: f.bio || '', lastSeen: f.lastSeen || null,
-        })));
+      if(Number.isFinite(m.onlineCount))friendsOnlineCount.value=m.onlineCount;
+      const prev=friendsState.value,dedupFriends=m.friends;
+      friendsState.value={friends:dedupFriends,requests:m.requests,inbox:m.inbox};
+      friendsViewOwner={socket:wsAccount.socket,login:wsAccount.login};
+      const saved=load('mcl.friendsScoped',null);
+      const cached=sameFriendsCacheOwner(saved?.owner,friendsViewOwner)?saved.friends:[];
+      const serverKeys=new Set(m.friends.map(f=>String(f.name).toLowerCase()));
+      const missing=Array.isArray(cached)?cached.filter(c=>c?.name&&!serverKeys.has(String(c.name).toLowerCase())):[];
+      if(!fRestoredSent&&missing.length){fRestoredSent=true;friendsSend({t:'restore_friends',items:missing})}
+      else save('mcl.friendsScoped',{owner:friendsViewOwner,friends:dedupFriends.map(f=>({
+        name:f.name,nick:f.nick||friendDisplayName(f),avatar:f.avatar||'',accountType:f.accountType||'offline',bio:f.bio||'',lastSeen:f.lastSeen||null,
+      }))});
+      if(!fFirstState){
+        if(m.requests.length>prev.requests.length)notify(t('friendRequestNew'),'info');
+        if(m.inbox.length>prev.inbox.length)notify(t('friendShareNew',{name:friendDisplayName(m.inbox[m.inbox.length-1].from)}),'info');
       }
-      if (!fFirstState) {
-        if (m.requests.length > prev.requests.length) notify(t('friendRequestNew'), 'info');
-        if (m.inbox.length > prev.inbox.length) notify(t('friendShareNew', { name: friendDisplayName(m.inbox[m.inbox.length - 1].from) }), 'info');
-      }
-      fFirstState = false;
-      if (Array.isArray(m.syncs) && m.syncs.length) {
-        for (const s of m.syncs) {
-          friendsSend({ t: 'sync_clear', id: s.id });
-          const targetInst = instances.value.find(x => !x.livePack && x.syncFrom?.sid === s.sid && keyForShare(x.syncFrom.owner) === keyForShare(s.from));
-          if (targetInst) {
-            try {
-              const raw = String(s.code || '').trim().replace(/^MCL1:/, '');
-              const data = JSON.parse(decodeURIComponent(escape(atob(raw))));
-              if (data?.v === 1 && Array.isArray(data.m)) syncExistingInstance(targetInst, data, friendDisplayName(s.from));
-            } catch { /* ignore */ }
-          }
-        }
-      }
-    } else if (m.t === 'error') {
-      if (pcAuthForm.value.loading) {
-        clearTimeout(authDeadline);
-        pcAuthForm.value.loading = false;
-        pcAuthForm.value.error = m.msg || '';
-      }
-      notify(m.msg, 'error');
+      fFirstState=false;if(Array.isArray(m.syncs)&&m.syncs.length)queueLegacyInbox(m.syncs);
+    }else if(m.t==='error'){
+      const message=typeof m.msg==='string'?safeLog(m.msg).slice(0,320):liveError('LIVE_SERVER_ERROR');
+      if(pcAuthForm.value.loading){failAuth(message);return}
+      notify(message,'error');
     }
   };
-  ws.onclose = () => {
-    if (fws !== ws) return;
-    friendsStatus.value = 'error';
-    if (pcAuthForm.value.loading) { failAuth(); return; }
-    fTimer = setTimeout(friendsConnect, Math.min(30000, 2000 * 2 ** reconnectAttempt++) + Math.random() * 500);
-  };
+  ws.onclose=()=>disconnected();
+  ws.onerror=()=>disconnected();
 }
 let fDebounce = null;
-watch(() => [settings.value.friendsServer, friendHandle.value, settings.value.pcToken, settings.value.onboarded], () => {
+watch(() => [settings.value.friendsServer, friendHandle.value, settings.value.pcToken, settings.value.pcAccountEndpoint,settings.value.onboarded], () => {
   clearTimeout(fDebounce);
-  fDebounce = setTimeout(friendsConnect, 600);
+  if(pcAuthForm.value.loading){
+    let target='';try{target=secureFriendsEndpoint(settings.value.friendsServer).socket}catch{}
+    if(!settings.value.onboarded||fAuthEndpoint!==target){failAuth(liveError('LIVE_ACCOUNT_MISMATCH'));return}
+  }
+  // The token may have arrived just before the authenticated state. Preserve
+  // this exact pending socket, without letting it send social operations yet.
+  if(liveConnection&&sameLiveSession(liveConnection)&&settings.value.onboarded)return;
+  try{if(fHandshakeAccount?.socketRef===fws&&fws?.readyState===1&&sameLiveIdentity(fHandshakeAccount,liveAccount())&&settings.value.onboarded)return}catch{}
+  if(friendsViewOwner&&!sameFriendsCacheOwner(friendsViewOwner,currentFriendsCacheOwner())){
+    friendsViewOwner=null;friendsState.value={friends:[],requests:[],inbox:[]};friendProfileName.value=null;
+  }
+  const previous=liveConnection;
+  if(previous){
+    let next=null;try{next=liveAccount();}catch{}
+    if(!next||previous.socket!==next.socket||previous.login!==next.login){
+      friendsState.value={friends:[],requests:[],inbox:[]};friendProfileName.value=null;
+    }
+    friendsStatus.value=hasBoundLiveAccount(settings.value)?'connecting':'auth_required';
+  }
+  invalidateLiveConnection();
+  fDebounce = setTimeout(()=>{
+    if(liveConnection&&sameLiveSession(liveConnection)&&settings.value.onboarded)return;
+    friendsConnect();
+  }, 600);
 }, { immediate: true });
 watch(() => [settings.value.accountType, settings.value.elyby?.username, settings.value.offlineAvatar, settings.value.customAvatar], () => {
   if (friendsStatus.value === 'online') {
@@ -1870,6 +2186,7 @@ watch(() => [settings.value.accountType, settings.value.elyby?.username, setting
   }
 });
 watch([runningIds, () => settings.value.sharePlaying], sendPresence, { deep: true });
+watch([shareBusy,activeIds,busyCount,liveApplyCount],()=>{if(!shareBusy.value&&!isBusy.value)void drainLegacyInbox();},{deep:true});
 watch([activeIds, busyCount], () => {
   if (busyCount.value) return;
   for (const inst of instances.value) {
@@ -1878,6 +2195,13 @@ watch([activeIds, busyCount], () => {
     }
   }
 }, { deep: true });
+// Social mutations are never queued during reconnect; continue showing cached profiles read-only.
+function sendSocialAction(message) {
+  if(friendsStatus.value==='online' && fws?.readyState===1) {
+    if(friendsSend(message))return true;
+  }
+  notify(t('friendsStatus_error'),'error');return false;
+}
 function addFriend() {
   const n = friendInput.value.trim().replace(/^@+/, '');
   if (!n) return;
@@ -1890,24 +2214,29 @@ function addFriend() {
     notify(t('cantAddSelf'), 'error');
     return;
   }
-  friendsSend({ t: 'add', to: n });
+  if(!sendSocialAction({ t: 'add', to: n }))return;
   friendInput.value = '';
 }
 async function sendBuildToFriend(f, instOverride = null) {
   const inst = instOverride || activeInstance.value;
   if (!inst) return;
   try {
+    const channel=fws;
+    if(friendsStatus.value!=='online'||channel?.readyState!==1){notify(t('friendsStatus_error'),'error');return;}
     const code = await ensureLiveCode(inst);
-    friendsSend({
+    if(channel!==fws){notify(t('friendsStatus_error'),'error');return;}
+    const queued=sendSocialAction({
       t: 'share', to: f.name, code, instName: inst.name, mcVersion: inst.version,
       loader: inst.loader, modsCount: Object.keys(inst.installedFiles || {}).length,
     });
-    notify(t('friendSent', { name: f.name, inst: inst.name }), 'success');
+    if(queued)notify(lang.value==='ru' ? `Запрос на отправку «${inst.name}» для ${f.name} передан серверу` : `Share request for ${inst.name} with ${f.name} sent to server`, 'info');
   } catch (e) { notify(liveError(e), 'error', 'live-transfer'); }
 }
 async function importFromInbox(item) {
-  const applied = await importShareCode(item.code, item.from);
-  if (applied || !item.code.startsWith('MCL2:')) friendsSend({ t: 'inbox_clear', id: item.id });
+  const session=liveConnection;
+  if(!session||!sameLiveSession(session)||shareBusy.value)return;
+  const applied=await importShareCode(item.code,item.from);
+  if(applied&&sameLiveSession(session))friendsSend({t:'inbox_clear',id:item.id});
 }
 
 /* delete confirm */
@@ -1990,23 +2319,33 @@ async function duplicateCurrentInstance(inst) {
     go('instance', { id: nid, tab: 'content' });
   } catch (e) { notify(e, 'error'); }
 }
+const exportingMrpack=ref(false);
 async function exportCurrentMrpack(inst) {
-  if (!inst) return;
+  if (!inst || inst.installing || !diskReady || isBusy.value || exportingMrpack.value) return;
+  exportingMrpack.value=true;
   try {
-    const bytes = await withBusy(() => invoke('export_mrpack', {
+    // Native Save As streams directly into a temporary file next to the chosen
+    // destination. Never materialize the archive in WebView memory.
+    const receipt = await withBusy(() => invoke('export_mrpack', {
       instanceId: inst.id, name: inst.name, version: inst.version, loader: inst.loader,
     }));
-    const blob = new Blob([new Uint8Array(bytes)], { type: 'application/x-modrinth-modpack+zip' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    const cleanName = inst.name.trim().replace(/[\\/:*?"<>|]/g, '_');
-    a.download = `${cleanName || 'modpack'}.mrpack`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    notify(t('exportedMrpackMsg', { name: inst.name }), 'success');
-  } catch (e) { notify(e, 'error'); }
+    if(receipt===null)return; // user cancelled the picker
+    if(!receipt||typeof receipt.fileName!=='string'||!receipt.fileName||!Number.isFinite(receipt.size)||receipt.size<=0)throw new Error('EXPORT_FAILED');
+    notify(t('exportedMrpackMsg', { name: receipt.fileName }), 'success');
+  } catch (e) {
+    const code=String(e?.message||e).match(/^EXPORT_[A-Z_]+/)?.[0];
+    const messages={
+      EXPORT_BUSY:['Дождитесь завершения операции над сборкой и повторите экспорт.','Wait for the instance operation to finish, then try exporting again.'],
+      EXPORT_TARGET_EXISTS:['Файл уже существует. Выберите другое имя, чтобы его не перезаписывать.','This file already exists. Choose another name so it is not overwritten.'],
+      EXPORT_UNSAFE_TARGET:['Выберите другую безопасную папку для сохранения.','Choose a different safe folder for the export.'],
+      EXPORT_INVALID_SOURCE:['Файлы сборки не прошли проверку путей. Проверьте содержимое сборки.','The instance files did not pass path validation. Check the instance contents.'],
+      EXPORT_TOO_LARGE:['Сборка превышает допустимый размер архива. Уменьшите объём содержимого.','The instance exceeds the supported archive size. Reduce its contents.'],
+      EXPORT_LOADER_VERSION_UNAVAILABLE:['Не удалось определить точную версию загрузчика. Подключитесь к сети или проверьте установку сборки.','The exact loader version is unavailable. Reconnect or check the installed instance.'],
+      EXPORT_UNSUPPORTED_LOADER:['Этот загрузчик не поддерживается форматом Modrinth .mrpack.','This loader is not supported by the Modrinth .mrpack format.'],
+      EXPORT_FAILED:['Не удалось сохранить модпак. Проверьте свободное место и доступ к папке.','Could not save the modpack. Check available disk space and folder access.']
+    };
+    notify(messages[code]?.[lang.value==='ru'?0:1]||e,'error',null,!!code);
+  } finally { exportingMrpack.value=false; }
 }
 const importDirPath = ref('');
 async function openImportStep() {
@@ -2034,7 +2373,7 @@ async function runImportInstance() {
   } catch (e) { notify(e, 'error'); }
 }
 async function deleteInstance(inst) {
-  if (isBusy.value || !await persistToDisk(true)) return;
+  if (!inst||inst.installing||liveCreating.has(inst.id)||liveTransfers.has(inst.id)||isBusy.value||!await persistToDisk(true)) return;
   try { await invoke('delete_instance_dir', { instanceId: inst.id }); }
   catch (e) { notify(e, 'error'); return; }
   notify(t('recoverDone'), 'success');
@@ -2055,27 +2394,38 @@ const preLaunchInstalling = ref(false);
 async function installPreLaunchDepsAndPlay() {
   const modal = preLaunchDepsModal.value;
   if (!modal || preLaunchInstalling.value) return;
+  const inst=modal.inst,spec=specOf(inst),issuedRoute=routeTicket;
+  const sameTarget=()=>!events.signal.aborted&&instById(inst.id)===inst&&specOf(inst)===spec&&!isRunning(inst.id)&&!inst.installing;
+  const current=()=>sameTarget()&&preLaunchDepsModal.value===modal&&routeTicket===issuedRoute;
   preLaunchInstalling.value = true;
-  let allOk = true;
+  let allOk = true,changed=false;
   try {
     for (const d of modal.deps) {
-      const ok = await installProject(d.slug, 'mod', d.title, d.icon_url || '', modal.inst, { silent: false, force: true, skipSync: true });
-      if (!ok) allOk = false;
+      if(!current()){allOk=false;break;}
+      const ok = await installProject(d.slug, 'mod', d.title, d.icon_url || '', inst, { silent: false, force: true, skipSync: true });
+      if(ok)changed=true;else allOk=false;
     }
-    pushBuildSync(modal.inst);
-    if (allOk) {
+    if(changed&&sameTarget())pushBuildSync(inst);
+    if(!current())return;
+    try{
+      // The dependency dialog may be opened from Command or Library;
+      // verify this exact instance directly, never the active instance's list.
+      const deps=await metadataWait(invoke('check_missing_deps',{instanceId:inst.id,spec}));
+      if(!Array.isArray(deps))throw Error('invalid dependency response');
+      if(!current())return;
+      if(deps.length){preLaunchDepsModal.value={...modal,deps};return;}
+      if(!allOk){preLaunchDepsModal.value=null;notify(lang.value==='ru'?'Установка зависимостей не подтверждена. Повторите запуск.':'Dependency installation was not confirmed. Retry launching.','error');return;}
       preLaunchDepsModal.value = null;
-      play(modal.inst, modal.serverOverride, true);
-    } else {
-      await checkMissingDeps(modal.inst);
-      preLaunchDepsModal.value = missingDeps.value.length ? { ...modal, deps: missingDeps.value } : null;
-    }
+      if(sameTarget()&&routeTicket===issuedRoute)play(inst, modal.serverOverride, true);
+    }catch(e){if(current())notify(lang.value==='ru'?'Не удалось проверить зависимости. Повторите попытку.':'Could not verify dependencies. Try again.','error');}
   } finally {
+    if(preLaunchDepsModal.value===modal&&!current())preLaunchDepsModal.value=null;
     preLaunchInstalling.value = false;
   }
 }
+function launchInputsBlocked(){return bootPending.value || !homeDataReady.value || !diskReady || savingVersion.value || !!backingUpWorld.value || !!modOperation.value || liveApplyCount.value>0}
 async function play(inst, serverOverride = '', skipDepCheck = false, confirmVersion = null) {
-  if (!inst || inst.installing || savingVersion.value || backingUpWorld.value || !diskReady || isRunning(inst.id) || modOperation.value || liveApplyCount.value) return;
+  if (!inst || inst.installing || launchInputsBlocked() || isRunning(inst.id)) return;
   const id = inst.id;
   const operation = newId();
   launches[id] = { operation, rpcGame: { name: inst.name, version: inst.version, loader: inst.loader }, phase: 'checking', sent: false, stopped: false, spawned: false };
@@ -2086,10 +2436,8 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
       let deps;
       try {
         // The metadata request is read-only. Stop waiting immediately and ignore late results.
-        deps = await Promise.race([
-          invoke('check_missing_deps', { instanceId: id, spec: specOf(inst) }),
-          new Promise(resolve => { launch.stopChecking = resolve; }),
-        ]);
+        deps = await readLaunchDependencies(launch,()=>invoke('check_missing_deps',{instanceId:id,spec:specOf(inst)}),
+          lang.value==='ru'?'Истекло время проверки зависимостей (timeout).':'Dependency check timed out.',45000);
       } catch (e) {
         if (launch.stopped || !await confirmAction(t('checkSkipped') + ' ' + safeLog(e), t('play'))) return;
       }
@@ -2158,18 +2506,16 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
   }
 }
 async function requestStop(id, launch) {
+  const ticket=stopAttempt(launch);
   try {
     await invoke('stop_instance', { instanceId: id, operation: launch.operation });
   } catch (e) {
-    launch.stopped = false;
-    notify(e, 'error');
+    if(launches[id]?.operation===launch.operation&&restoreStopFailure(launch,ticket))notify(e,'error');
   }
 }
 function stop(inst) {
   const launch = launches[inst?.id];
-  if (!launch || launch.stopped) return;
-  launch.stopped = true;
-  launch.phase = 'stopping';
+  if (!beginStop(launch)) return;
   if (launch.sent) requestStop(inst.id, launch);
   else launch.stopChecking?.();
 }
@@ -2306,69 +2652,8 @@ const PROJECT_TYPES = computed(() => [
   { id: 'minecraft_java_server', label: t('typeServer'), folder: null },
 ]);
 const projectType = ref('mod');
-const browsePillsRef = ref(null);
-const browsePillBtnRefs = {};
-const browsePill = ref({ left: 0, top: 0, width: 0, height: 0, visible: false, ready: false });
-let browsePillTimer = null;
-let browsePillRaf = 0;
-function setBrowsePillBtnRef(id, el) {
-  if (el) {
-    browsePillBtnRefs[id] = el;
-    if (id === projectType.value && !browsePill.value.visible) {
-      nextTick(() => updateBrowsePill(false));
-    }
-  } else {
-    delete browsePillBtnRefs[id];
-  }
-}
-watch(browsePillsRef, (el) => {
-  if (el) nextTick(() => updateBrowsePill(false));
-});
-function updateBrowsePill(animate = false, prevId = null) {
-  clearTimeout(browsePillTimer);
-  cancelAnimationFrame(browsePillRaf);
-  const nextEl = browsePillBtnRefs[projectType.value];
-  if (!nextEl) return;
-  const target = {
-    left: nextEl.offsetLeft,
-    top: nextEl.offsetTop,
-    width: nextEl.offsetWidth,
-    height: nextEl.offsetHeight,
-  };
-  const prevEl = prevId ? browsePillBtnRefs[prevId] : null;
-  if (animate && prevEl && prevEl !== nextEl && prevEl.offsetTop === nextEl.offsetTop) {
-    const minLeft = Math.min(prevEl.offsetLeft, target.left);
-    const maxRight = Math.max(prevEl.offsetLeft + prevEl.offsetWidth, target.left + target.width);
-    browsePill.value = {
-      left: minLeft,
-      top: target.top,
-      width: maxRight - minLeft,
-      height: target.height,
-      visible: true,
-      ready: true,
-    };
-    browsePillTimer = setTimeout(() => {
-      const el = browsePillBtnRefs[projectType.value];
-      if (!el) return;
-      browsePill.value = {
-        left: el.offsetLeft,
-        top: el.offsetTop,
-        width: el.offsetWidth,
-        height: el.offsetHeight,
-        visible: true,
-        ready: true,
-      };
-    }, 110);
-    return;
-  }
-  browsePill.value = { ...target, visible: true, ready: false };
-  browsePillRaf = requestAnimationFrame(() => {
-    browsePill.value.ready = true;
-  });
-}
 watch(lang, () => {
   if (route.value.name === 'browse') {
-    nextTick(() => updateBrowsePill(false));
     if (projectType.value === 'minecraft_java_server') refilter();
   }
 });
@@ -2718,16 +3003,19 @@ function buildFacets() {
 }
 
 let searchTimer = null;
+const browseLoadError = ref('');
 let searchSeq = 0;
 function scheduleSearch() {
   clearTimeout(searchTimer);
+  ++searchSeq; loadingHits.value=true; browseLoadError.value='';
   searchTimer = setTimeout(() => { page.value = 0; searchMods(); }, 280);
 }
 let cisServerCache = null;
 let cisServerCacheKey = '';
 async function searchMods() {
   const seq = ++searchSeq;
-  loadingHits.value = true;
+  browseLoadError.value=''; loadingHits.value = true;
+  hits.value=[]; totalHits.value=0;
   try {
     const isSrv = projectType.value === 'minecraft_java_server';
     const facets = buildFacets();
@@ -2806,7 +3094,7 @@ async function searchMods() {
     totalHits.value = outTotal;
     if (isSrv) loadServerMeta(outHits);
   } catch (e) {
-    if (seq === searchSeq) notify(t('errSearch', { e }), 'error');
+    if (seq === searchSeq) {browseLoadError.value=safeLog(t('errSearch',{e}));hits.value=[];totalHits.value=0;notify(browseLoadError.value,'error');}
   } finally {
     if (seq === searchSeq) loadingHits.value = false;
   }
@@ -2828,14 +3116,17 @@ function resetFilters() {
   fEnv.value = { client: false, server: false };
   refilter();
 }
+function installCatalogHit(hit) {
+  if (loadingHits.value || !hits.value.some(h => h.slug===hit?.slug) || (hit.project_type && hit.project_type!==projectType.value)) return;
+  if (projectType.value==='modpack') return openModpackInstall(hit.slug,hit.title,null,hit.icon_url||'');
+  if (canInstallHere.value) return onInstallClick(hit.slug,projectType.value,hit.title,hit.icon_url||'');
+}
 function setType(id) {
   if (projectType.value === id) return;
-  const prevId = projectType.value;
   projectType.value = id;
   fCategories.value = []; fLoaders.value = [];
   applyInstanceFilters();
   refilter();
-  nextTick(() => updateBrowsePill(true, prevId));
 }
 function applyInstanceFilters() {
   const inst = targetInstance.value;
@@ -2850,12 +3141,15 @@ function applyInstanceFilters() {
 }
 const scanning = ref(false);
 const scannedInstances = new Set();
-async function scanInstalled(inst = targetInstance.value, showToast = false, force = false) {
-  if (!inst || scanning.value || !tauri) return;
+const scanRequests = new Map();
+async function scanInstalled(inst = targetInstance.value, showToast = false, force = false, valid = null, report = null) {
+  if (!inst || !tauri || (!force && scanRequests.has(inst.id))) return;
   if (!force && !showToast && scannedInstances.has(inst.id)) return;
-  scanning.value = true;
+  const request = Symbol(), fresh = valid || postWriteReads.guard(inst), original = JSON.stringify(inst.installedFiles || {});
+  scanRequests.set(inst.id,request); scanning.value = true;
   try {
-    const res = await invoke('scan_installed_content', { instanceId: inst.id });
+    const res = await metadataWait(invoke('scan_installed_content', { instanceId: inst.id }));
+    if (!fresh() || instById(inst.id)!==inst || scanRequests.get(inst.id)!==request || JSON.stringify(inst.installedFiles||{})!==original) return;
     const existing = new Set((res.existing_files || []).map(f => f.toLowerCase()));
     const kept = {};
     for (const [slug, file] of Object.entries(inst.installedFiles || {})) {
@@ -2865,9 +3159,10 @@ async function scanInstalled(inst = targetInstance.value, showToast = false, for
     scannedInstances.add(inst.id);
     if (showToast) notify(t('scanDone', { n: Object.keys(res.detected || {}).length }), 'success');
   } catch (e) {
-    if (showToast) notify(e, 'error');
+    if (fresh() && scanRequests.get(inst.id)===request) { if (report) report(e); else if (showToast) notify(e, 'error'); }
   } finally {
-    scanning.value = false;
+    if (scanRequests.get(inst.id)===request) scanRequests.delete(inst.id);
+    scanning.value = scanRequests.size>0;
   }
 }
 
@@ -2880,13 +3175,13 @@ async function ensureBrowse() {
     searchMods();
   }
 }
-function openBrowse(instId = null, type = null, sort = null) {
+function openBrowse(instId = null, type = null, sort = null, aperture = null) {
   if (instId) { targetId.value = instId; browseReady = false; }
   if (type) { projectType.value = type; fCategories.value = []; fLoaders.value = []; browseReady = false; }
   if (sort) { sortBy.value = sort; browseReady = false; }
-  go('browse');
+  go('browse',{},aperture);
 }
-watch(targetId, () => { if (browseReady) { applyInstanceFilters(); scanInstalled(targetInstance.value); refilter(); } });
+watch(targetId, () => { hits.value=[]; totalHits.value=0; if (browseReady) { applyInstanceFilters(); scanInstalled(targetInstance.value); refilter(); } });
 watch([sortBy, limit], () => { if (browseReady) refilter(); });
 
 /* install */
@@ -3079,6 +3374,39 @@ const confirmUninstall = ref(null);
 const installModal = ref(null);
 const installVerOpen = ref(false);
 const installVerQuery = ref('');
+// Version menus are attached to a particular live form, not to an old modal
+// flag. Escape/outside/Back cannot leave an invisible dropdown consuming keys.
+let restoringVersionFocus=null;
+const versionPickerState=()=>({createOpen:showCreate.value,createStep:createStep.value,installMode:installModal.value?.mode});
+const versionFlag=kind=>kind==='create'?createVerOpen:installVerOpen;
+const versionQuery=kind=>kind==='create'?createVerQuery:installVerQuery;
+const versionSelector=kind=>'[data-version-picker="'+kind+'"]';
+function openVersionPicker(kind){if(restoringVersionFocus!==kind&&versionPickerOwned(kind,versionPickerState()))versionFlag(kind).value=true;}
+function closeVersionPicker(kind,restore=false,resetQuery=false){
+  const flag=versionFlag(kind),wasOpen=flag.value;flag.value=false;
+  if(resetQuery)versionQuery(kind).value='';
+  if(wasOpen&&restore)nextTick(()=>{
+    if(!versionPickerOwned(kind,versionPickerState())||versionFlag(kind).value)return;
+    const input=document.querySelector(versionSelector(kind)+' input');
+    if(!input?.getClientRects().length||input.closest('[inert],.modal-leave-active'))return;
+    restoringVersionFocus=kind;try{input.focus({preventScroll:true})}finally{restoringVersionFocus=null}
+  });
+}
+function toggleVersionPicker(kind){versionFlag(kind).value?closeVersionPicker(kind):openVersionPicker(kind)}
+function outsideVersionPickers(e){for(const kind of ['create','install'])if(versionFlag(kind).value&&!e.target?.closest?.(versionSelector(kind)))closeVersionPicker(kind);}
+function closeVisibleVersionPicker(){
+  const top=[...document.querySelectorAll('.modal-back:not(.modal-leave-active):not([inert])')].filter(n=>n.getClientRects().length).at(-1);
+  for(const kind of ['create','install'])if(versionFlag(kind).value){
+    const list=document.querySelector(versionSelector(kind)+' .ver-dropdown-list');
+    if(versionPickerOwned(kind,versionPickerState())&&list?.getClientRects().length&&list.closest('.modal-back')===top){closeVersionPicker(kind,true);return true;}
+    closeVersionPicker(kind,false,true);
+  }
+  return false;
+}
+watch([showCreate,createStep],()=>{if(!versionPickerOwned('create',versionPickerState()))closeVersionPicker('create',false,true)},{flush:'sync'});
+watch([installModal,()=>installModal.value?.mode],([modal,mode],[prior])=>{if(!modal||modal!==prior||mode!=='new')closeVersionPicker('install',false,true)},{flush:'sync'});
+watch(()=>newInst.value.loader,()=>closeVersionPicker('create',false,true));
+watch(()=>installModal.value?.loader,()=>closeVersionPicker('install',false,true));
 const installFilteredVers = computed(() => {
   const m = installModal.value;
   if (!m) return [];
@@ -3149,7 +3477,10 @@ async function confirmInstallModal() {
     instances.value.push(created);
     selectedId.value = id;
     targetId.value = id;
-    await installProject(m.slug, m.type, m.title, m.iconUrl, created);
+    // The array exposes the reactive instance proxy. Mutating the raw object
+    // after an asynchronous native install would bypass persistence/watchers.
+    const committed=instById(id);
+    if(committed)await installProject(m.slug, m.type, m.title, m.iconUrl, committed);
   }
 }
 function onInstallClick(slug, type, title, iconUrl = '') {
@@ -3183,23 +3514,28 @@ async function doUninstall() {
 
 async function installVersion(ver) {
   const inst = targetInstance.value;
-  if (!inst || !project.value) return;
+  if (!inst || !project.value || projectLoading.value || route.value.name!=='project' || projectInstallBusy.value)return;
+  const actual=projectVersions.value.find(v=>v.id===ver?.id);
+  if(!actual||!compatVersions.value.some(v=>v.id===actual.id))return;
+  ver=actual; // respect the explicit "all versions" choice; never use an obsolete row.
+  const {slug, project_type:type, title, icon_url:icon}=project.value;
   const file = ver.files.find(f => f.primary) || ver.files[0];
-  const folder = folderFor(project.value.project_type, inst);
+  const folder = folderFor(type, inst);
   if (!file || !folder) { notify(t('errCantInstallVer'), 'error'); return; }
   const key = ver.id;
-  if (installing.value.includes(key) || inst.installedFiles?.[project.value.slug] === file.filename) return;
+  if (installing.value.includes(key) || inst.installedFiles?.[slug] === file.filename) return;
   installing.value.push(key);
-  const taskId = startTask(project.value.title, ver.version_number || t('downloadingContent'), project.value.icon_url || '', key);
-  customStatus.value = t('downloadingMod', { title: project.value.title });
+  const taskId = startTask(title, ver.version_number || t('downloadingContent'), icon || '', key);
+  customStatus.value = t('downloadingMod', { title: title });
   try {
     const res = await withBusy(() => invoke('install_mod_file', {
       url: file.url, filename: file.filename, sha1: file.hashes.sha1, folder,
-      title: project.value.title,
+      title: title,
       dependencies: (ver.dependencies || []).filter(d => d.dependency_type === 'required' && d.project_id).map(d => d.project_id),
-      spec: specOf(inst), useLoader: project.value.project_type === 'mod', taskKey: key,
+      spec: specOf(inst), useLoader: type === 'mod', taskKey: key,
     }));
-    inst.installedFiles = { ...(inst.installedFiles || {}), [project.value.slug]: res.file };
+    inst.installedFiles = { ...(inst.installedFiles || {}), [slug]: res.file };
+    inst.installedTypes = { ...(inst.installedTypes || {}), [slug]:type };
     pushBuildSync(inst);
     finishTask(taskId, true);
     notify(res.message, 'success');
@@ -3221,6 +3557,7 @@ async function installVersion(ver) {
 const project = ref(null);
 const projectVersions = ref([]);
 const projectDeps = ref([]);
+const projectDepsLoading=ref(false),projectDepsFailed=ref(0),projectDepsTotal=ref(0);
 const projectTab = ref('desc');
 const projectLoading = ref(false);
 const onlyCompatible = ref(true);
@@ -3241,19 +3578,9 @@ async function loadProject(slug) {
       invoke('get_project_versions', { slug }),
     ]));
     if (!valid()) return;
+    if(!detail?.slug||!Array.isArray(vers))throw Error(t('errLoadProject',{e:'invalid response'}));
     project.value = detail;
     projectVersions.value = vers;
-    projectDeps.value = [];
-    const firstVer = compatVersions.value[0] || vers[0];
-    const depList = (firstVer?.dependencies || []).filter(d => d.project_id).slice(0, 10);
-    if (depList.length) {
-      Promise.all(depList.map(async (d) => {
-        try {
-          const p = await invoke('get_project_detail', { slug: d.project_id });
-          return { ...p, depType: d.dependency_type };
-        } catch { return null; }
-      })).then(items => { if (valid()) projectDeps.value = items.filter(Boolean); });
-    }
   } catch (e) {
     if (valid()) notify(t('errLoadProject', { e }), 'error');
   } finally {
@@ -3265,13 +3592,34 @@ const isVersionInstalled = (v) => {
   return !!f && targetInstance.value?.installedFiles?.[project.value?.slug] === f.filename;
 };
 const openProject = (slug) => go('project', { slug });
-const compatVersions = computed(() => {
-  const inst = targetInstance.value;
-  if (!onlyCompatible.value || !inst || project.value?.project_type === 'modpack') return projectVersions.value;
-  return projectVersions.value.filter(v =>
-    v.game_versions.includes(inst.version) &&
-    (inst.loader === 'vanilla' || v.loaders.includes(inst.loader) || (inst.loader === 'quilt' && v.loaders.includes('fabric'))));
-});
+const compatVersions = computed(() => compatibleProjectVersions(projectVersions.value,targetInstance.value,project.value?.project_type,onlyCompatible.value));
+const projectInstallBusy=computed(()=>projectHasInstall(installing.value,project.value?.slug,projectVersions.value));
+const depsVersion=computed(()=>compatVersions.value[0]||null);
+const depsKey=computed(()=>route.value.name==='project'&&project.value&&!projectLoading.value
+  ?JSON.stringify([route.value.slug,project.value.slug,depsVersion.value?.id||'']):'');
+const nextDepsRequest=generation();
+async function loadProjectDependencies(){
+  const key=depsKey.value,current=nextDepsRequest(),version=depsVersion.value;
+  projectDeps.value=[];projectDepsLoading.value=false;projectDepsFailed.value=0;projectDepsTotal.value=0;
+  if(!key||!version)return;
+  const {entries,total}=projectDependencyReferences(version);
+  projectDepsTotal.value=total;
+  if(!entries.length)return;
+  projectDepsLoading.value=true;
+  const valid=()=>current()&&depsKey.value===key;
+  try{
+    const rows=await Promise.all(entries.map(async ref=>{
+      if(!ref.projectId)return ref;
+      try{
+        const detail=await metadataWait(invoke('get_project_detail',{slug:ref.projectId}));
+        if(!detail?.slug)throw Error('invalid project detail');
+        return {...ref,...detail,key:ref.key,depType:ref.depType};
+      }catch{return {...ref,failed:true};}
+    }));
+    if(valid()){projectDeps.value=rows;projectDepsFailed.value=rows.filter(d=>d.failed).length;}
+  }finally{if(valid())projectDepsLoading.value=false;}
+}
+watch(depsKey,loadProjectDependencies,{immediate:true});
 const shownGameVersions = computed(() => {
   const list = [...(project.value?.game_versions || [])].reverse();
   return showAllGv.value ? list : list.slice(0, 12);
@@ -3324,7 +3672,10 @@ const routeInstance = computed(() => route.value.name === 'instance' ? instById(
 const instTab = ref('content');
 const contentKind = ref('mods');
 const contentList = ref([]);
-const contentLoading = ref(false);
+const contentLoading = ref(false),contentError=ref(false),contentOwner=ref('');
+const currentContentKey=computed(()=>routeInstance.value?JSON.stringify([routeInstance.value.id,contentKind.value]):'');
+const contentReady=computed(()=>!!currentContentKey.value&&contentOwner.value===currentContentKey.value&&!contentLoading.value&&!contentError.value);
+function contentTableCurrent(view){return !!routeInstance.value&&contentReady.value&&instTab.value==='content'&&view==='files:'+routeInstance.value.id+':'+contentKind.value;}
 const contentSearch = ref('');
 const CONTENT_KINDS = computed(() => [
   { id: 'mods', label: t('kindMods'), type: 'mod' },
@@ -3393,50 +3744,72 @@ const updateForFile = (fileName) =>
 const incompatForFile = (fileName) =>
   tabIncompatible.value.find(x => x.file_name === fileName);
 
-const projectIconCache = ref({});
-let iconResolveInFlight = new Set();
+// Shared read-only public catalogue metadata: Library previews and the
+// existing file table use one bounded cache/queue. Never send local paths or
+// instance information to the provider.
+const projectMetaCache=reactive(new Map()),catalogMetaQueue=new Set(),catalogMetaInFlight=new Set(),catalogMetaRetry=new Map();
+let drainingCatalogMeta=false;
+function titleForSlug(slug){return projectMetaCache.get(slug)?.title||'';}
+function rememberProjectMeta(key,record){
+  if(!catalogMetadataKey(key))return;
+  const old=projectMetaCache.get(key);
+  const title=typeof record.title==='string'?record.title.trim().slice(0,256):'';
+  const icon=typeof record.icon==='string'&&record.icon.startsWith('https://')?record.icon:'';
+  projectMetaCache.delete(key);
+  projectMetaCache.set(key,{title:title||old?.title||'',icon:icon||old?.icon||'',resolved:!!(record.resolved||old?.resolved)});
+  while(projectMetaCache.size>4096)projectMetaCache.delete(projectMetaCache.keys().next().value);
+}
 function iconForFile(fileName) {
   if (!fileName) return '';
-  const clean = fileName.replace(/\.disabled$/, '');
-  const u = updateForFile(fileName) || updateForFile(clean);
-  if (u?.icon_url) return u.icon_url;
-  const inc = incompatForFile(fileName) || incompatForFile(clean);
-  if (inc?.icon_url) return inc.icon_url;
-  const slug = slugForFile(fileName);
-  return slug ? (projectIconCache.value[slug] || '') : '';
+  const clean=fileName.replace(/\.disabled$/,'');
+  const u=updateForFile(fileName)||updateForFile(clean);
+  if(u?.icon_url)return u.icon_url;
+  const inc=incompatForFile(fileName)||incompatForFile(clean);
+  if(inc?.icon_url)return inc.icon_url;
+  return projectMetaCache.get(slugForFile(fileName))?.icon||'';
 }
-async function resolveContentIcons() {
-  const slugs = new Set();
-  for (const c of contentList.value) {
-    const s = slugForFile(c.file_name);
-    if (s && !(s in projectIconCache.value) && !iconResolveInFlight.has(s)) slugs.add(s);
+function titleForFile(fileName){
+  const clean=String(fileName||'').replace(/\.disabled$/,'');
+  return (updateForFile(fileName)||updateForFile(clean))?.title||
+    (incompatForFile(fileName)||incompatForFile(clean))?.title||titleForSlug(slugForFile(fileName));
+}
+function resolveContentMetadata(slugs){
+  const now=Date.now();
+  for(const [id,until] of catalogMetaRetry)if(until<=now)catalogMetaRetry.delete(id);
+  for(const raw of Array.isArray(slugs)?slugs:[]){
+    const id=catalogMetadataKey(raw);
+    if(!id||projectMetaCache.get(id)?.resolved||catalogMetaInFlight.has(id)||catalogMetaRetry.has(id))continue;
+    if(catalogMetaQueue.size>=2048)break;
+    catalogMetaQueue.add(id);
   }
-  for (const u of updatesList.value) {
-    if (u.slug && u.icon_url && !(u.slug in projectIconCache.value)) {
-      projectIconCache.value = { ...projectIconCache.value, [u.slug]: u.icon_url };
+  if(!drainingCatalogMeta&&catalogMetaQueue.size)void drainCatalogMetadata();
+}
+async function drainCatalogMetadata(){
+  drainingCatalogMeta=true;
+  try{
+    while(catalogMetaQueue.size&&!events.signal.aborted){
+      const ids=[...catalogMetaQueue].slice(0,60);
+      for(const id of ids){catalogMetaQueue.delete(id);catalogMetaInFlight.add(id);}
+      try{
+        const timeout=AbortSignal.timeout?.(8000);
+        const signal=timeout&&AbortSignal.any?AbortSignal.any([events.signal,timeout]):timeout||events.signal;
+        const response=await fetch('https://api.modrinth.com/v2/projects?ids='+encodeURIComponent(JSON.stringify(ids)),{signal});
+        if(!response.ok)throw Error('catalog metadata unavailable');
+        const records=await response.json();
+        if(!Array.isArray(records))throw Error('invalid metadata response');
+        if(!events.signal.aborted)for(const [id,record] of catalogMetadataPatch(ids,records))rememberProjectMeta(id,record);
+      }catch{
+        const until=Date.now()+30000;
+        for(const id of ids){if(catalogMetaRetry.size>=2048)catalogMetaRetry.delete(catalogMetaRetry.keys().next().value);catalogMetaRetry.set(id,until);}
+      }finally{for(const id of ids)catalogMetaInFlight.delete(id);}
     }
+  }finally{drainingCatalogMeta=false;if(events.signal.aborted)catalogMetaQueue.clear();}
+}
+function resolveContentIcons(){
+  for(const u of [...updatesList.value,...incompatibleList.value]){
+    if(u?.slug&&(u.title||u.icon_url))rememberProjectMeta(u.slug,{title:u.title,icon:u.icon_url});
   }
-  const list = [...slugs];
-  if (!list.length) return;
-  for (const s of list) iconResolveInFlight.add(s);
-  try {
-    for (let i = 0; i < list.length; i += 60) {
-      const chunk = list.slice(i, i + 60);
-      const r = await fetch(`https://api.modrinth.com/v2/projects?ids=${encodeURIComponent(JSON.stringify(chunk))}`);
-      if (!r.ok) continue;
-      const arr = await r.json();
-      const patch = {};
-      for (const s of chunk) patch[s] = '';
-      for (const p of (arr || [])) {
-        if (p?.slug) patch[p.slug] = p.icon_url || '';
-        if (p?.id) patch[p.id] = p.icon_url || '';
-      }
-      projectIconCache.value = { ...projectIconCache.value, ...patch };
-    }
-  } catch {
-  } finally {
-    for (const s of list) iconResolveInFlight.delete(s);
-  }
+  resolveContentMetadata(contentList.value.map(c=>slugForFile(c.file_name)));
 }
 watch([contentList, () => routeInstance.value?.installedFiles], () => {
   if (route.value.name === 'instance' && instTab.value === 'content') {
@@ -3448,10 +3821,8 @@ function slugForFile(fileName) {
   const inst = routeInstance.value;
   if (!inst || !fileName) return '';
   const clean = fileName.replace(/\.disabled$/, '');
-  const lower = clean.toLowerCase();
-  for (const [slug, f] of Object.entries(inst.installedFiles || {})) {
-    if (String(f).replace(/\.disabled$/, '').toLowerCase() === lower) return slug;
-  }
+  const known=catalogSlugForFile(inst,contentKind.value,fileName,folderFor);
+  if(known)return known;
   const u = updateForFile(fileName) || updateForFile(clean);
   if (u?.slug) return u.slug;
   const inc = incompatForFile(fileName) || incompatForFile(clean);
@@ -3489,6 +3860,7 @@ async function pickLocalContent(event) {
 }
 async function importContentFiles(inst, files) {
   if (!files.length) return;
+  const destination = contentKind.value;
   let added = 0;
   for (const file of files) {
     const low = file.name.toLowerCase();
@@ -3499,13 +3871,13 @@ async function importContentFiles(inst, files) {
           notify(t('liveImportPackSeparately'), 'error');
           continue;
         }
-        const buf = await file.arrayBuffer();
+        if(!await confirmExternalPack())continue;
+        if(events.signal.aborted||instById(inst.id)!==inst||inst.installing||isRunning(inst.id)||inst.livePack)return;
         const taskId = startTask(file.name, t('downloadingContent'));
         try {
-          const res = await installWithPresence(() => invoke('install_modpack_bytes', {
-            taskId, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
-            bytes: Array.from(new Uint8Array(buf)), instanceId: inst.id,
-          }));
+          const res = await installWithPresence(() => uploadLocalFile(invoke,file,{
+            taskId,concurrency:downloadLimit(settings.value.maxConcurrentDownloads),instanceId:inst.id,
+          },lang.value==='ru'));
           if (res.skipped_count && !res.files_count && !res.overrides_count) {
             finishTask(taskId);
             reportPackInstall(res, file.name);
@@ -3517,22 +3889,9 @@ async function importContentFiles(inst, files) {
           finishTask(taskId);
         } catch (e) { packIssue(taskId, e); continue; }
         added++;
-      } else if (low.endsWith('.jar')) {
-        const buf = await file.arrayBuffer();
-        await invoke('save_dropped_file', {
-          folder: `instances/${inst.id}/mods`,
-          fileName: file.name,
-          bytes: Array.from(new Uint8Array(buf)),
-        });
-        added++;
-      } else if (low.endsWith('.zip')) {
-        const sub = contentKind.value === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks';
-        const buf = await file.arrayBuffer();
-        await invoke('save_dropped_file', {
-          folder: `instances/${inst.id}/${sub}`,
-          fileName: file.name,
-          bytes: Array.from(new Uint8Array(buf)),
-        });
+      } else if (low.endsWith('.jar') || low.endsWith('.zip')) {
+        const folder = low.endsWith('.jar')?'mods':destination==='shaderpacks'?'shaderpacks':'resourcepacks';
+        await withBusy(()=>uploadLocalFile(invoke,file,{instanceId:inst.id,folder},lang.value==='ru'));
         added++;
       } else {
         notify(t('droppedUnsupportedMsg', { name: file.name }), 'error');
@@ -3581,9 +3940,9 @@ function invalidateUpdatesCache(instId) {
     if (k.startsWith(`${instId}:`)) updatesCache.delete(k);
   }
 }
-async function checkUpdates(inst = routeInstance.value, showToast = false) {
+async function checkUpdates(inst = routeInstance.value, showToast = false, valid = null, report = null) {
   if (!inst || !tauri) return;
-  const reqId = ++updatesReqSeq;
+  const fresh = valid || postWriteReads.guard(inst), reqId = ++updatesReqSeq;
   const targetId = inst.id;
   const spec = specOf(inst);
   const cacheKey = targetId + ':' + spec;
@@ -3598,37 +3957,43 @@ async function checkUpdates(inst = routeInstance.value, showToast = false) {
   }
   checkingUpdates.value = true;
   try {
-    const res = await invoke('check_content_updates', { instanceId: targetId, spec: specOf(inst) });
+    const res = await metadataWait(invoke('check_content_updates', { instanceId: targetId, spec }));
     const list = Array.isArray(res) ? res : (res.updates || []);
     const incompat = Array.isArray(res) ? [] : (res.incompatible || []);
-    if (reqId !== updatesReqSeq || routeInstance.value?.id !== targetId || specOf(inst) !== spec) return;
+    if (!fresh() || reqId !== updatesReqSeq || routeInstance.value?.id !== targetId || specOf(inst) !== spec) return;
     updatesCache.set(cacheKey, { ts: Date.now(), list, incompat });
     updatesList.value = list;
     incompatibleList.value = incompat;
     if (showToast && !list.length && !incompat.length) notify(t('noUpdatesFound'), 'info');
   } catch (e) {
-    if (showToast && reqId === updatesReqSeq) notify(e, 'error');
+    if (fresh() && reqId === updatesReqSeq && routeInstance.value?.id===targetId) { if(report) report(e); else if(showToast) notify(e,'error'); }
   } finally {
     if (reqId === updatesReqSeq) checkingUpdates.value = false;
   }
 }
 
+const disablingIncompatible = ref(false);
 async function disableAllIncompatible(inst = routeInstance.value) {
-  if (!inst) return;
-  const targets = incompatibleList.value.filter(x => x.enabled);
+  if (!inst || disablingIncompatible.value || isBusy.value || isRunning(inst.id)) return;
+  const targets = [...tabEnabledIncompatible.value];
   if (!targets.length) return;
   let count = 0;
-  for (const item of targets) {
-    try {
-      await invoke('toggle_content', { folder: `instances/${inst.id}/${item.folder}`, fileName: item.file_name });
-      item.enabled = false;
-      if (!item.file_name.endsWith('.disabled')) item.file_name += '.disabled';
-      count++;
-    } catch { /* ignore */ }
-  }
-  invalidateUpdatesCache(inst.id);
-  await refreshContent();
-  notify(t('disabledIncompatible', { n: count }), 'success');
+  disablingIncompatible.value = true;
+  try {
+    await withBusy(async () => {
+      for (const item of targets) {
+        try {
+          await invoke('toggle_content', {folder:'instances/'+inst.id+'/'+item.folder, fileName:item.file_name});
+          item.enabled=false; if (!item.file_name.endsWith('.disabled')) item.file_name+='.disabled';
+          count++;
+        } catch { /* Report the failed count after attempting this selection. */ }
+      }
+    });
+    invalidateUpdatesCache(inst.id);
+    if (routeInstance.value?.id===inst.id) await refreshContent();
+    const failures=targets.length-count;
+    notify(t('disabledIncompatible',{n:count})+(failures?(' · '+(lang.value==='ru'?'Ошибок: ':'Failed: ')+failures):''), failures?'error':'success');
+  } finally { disablingIncompatible.value=false; }
 }
 
 async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSync = false) {
@@ -3672,11 +4037,11 @@ const modOperation = ref(false);
 const rollbackTarget = ref(null);
 const modSnapshotId = ref(null);
 
-async function refreshModSnapshot(inst) {
+async function refreshModSnapshot(inst, valid = () => true) {
   if (!inst || !tauri) return;
   try {
     const available = await invoke('has_mod_snapshot', { instanceId: inst.id });
-    if (routeInstance.value?.id === inst.id) modSnapshotId.value = available ? inst.id : null;
+    if (valid() && routeInstance.value?.id === inst.id) modSnapshotId.value = available ? inst.id : null;
   } catch (e) {
     notify(e, 'error');
   }
@@ -3689,7 +4054,7 @@ watch(() => routeInstance.value?.id, () => {
 
 async function applySelectedMods(inst, updates) {
   modOperation.value = true;
-  try {
+  try { await postWriteReads.run(inst,async()=>{
     const files = await withBusy(() => invoke('apply_mod_batch', { instanceId: inst.id, updates }));
     inst.modRollbackFiles = Object.fromEntries(
       updates.map(u => [u.slug, u.old_file.replace(/\.disabled$/, '')]),
@@ -3700,16 +4065,11 @@ async function applySelectedMods(inst, updates) {
     };
     notify(t('updatedAllDone', { n: files.length }), 'success');
     pushBuildSync(inst);
-    await refreshModSnapshot(inst);
     invalidateUpdatesCache(inst.id);
-    await refreshContent();
-    await checkUpdates(inst);
-    await checkMissingDeps(inst);
+  }, ()=>{ modOperation.value=false; }, valid=>refreshWrittenMetadata(inst,valid,false), e=>notify(e,'error'));
   } catch (e) {
     notify(t('errInstall', { e }), 'error');
-    await refreshModSnapshot(inst);
-  } finally {
-    modOperation.value = false;
+    void refreshModSnapshot(inst);
   }
 }
 
@@ -3718,23 +4078,15 @@ async function restoreMods() {
   if (!inst || modOperation.value || isRunning(inst.id)) return;
   rollbackTarget.value = null;
   modOperation.value = true;
-  try {
+  try { await postWriteReads.run(inst,async()=>{
     await withBusy(() => invoke('restore_mod_snapshot', { instanceId: inst.id }));
     inst.installedFiles = { ...inst.installedFiles, ...inst.modRollbackFiles };
     delete inst.modRollbackFiles;
     pushBuildSync(inst);
     notify(t('modsRestored'), 'success');
-    await refreshModSnapshot(inst);
     invalidateUpdatesCache(inst.id);
-    await scanInstalled(inst, false, true);
-    await refreshContent();
-    await checkUpdates(inst);
-    await checkMissingDeps(inst);
-  } catch (e) {
-    notify(e, 'error');
-  } finally {
-    modOperation.value = false;
-  }
+  }, ()=>{ modOperation.value=false; }, valid=>refreshWrittenMetadata(inst,valid,true), e=>notify(e,'error'));
+  } catch (e) { notify(e,'error'); }
 }
 
 const updatePreviewModal = ref(null);
@@ -3782,67 +4134,81 @@ async function runUpdateForNewVersion(inst) {
 }
 
 const filteredContent = computed(() => {
-  const q = contentSearch.value.trim().toLowerCase();
-  return contentList.value.filter(c => !q || c.file_name.toLowerCase().includes(q));
+  const words=contentSearch.value.trim().toLocaleLowerCase(lang.value).split(/\s+/).filter(Boolean);
+  return contentList.value.filter(c=>{
+    const hay=[c.file_name,titleForFile(c.file_name),slugForFile(c.file_name)].filter(Boolean).join(' ').toLocaleLowerCase(lang.value);
+    return words.every(word=>hay.includes(word));
+  });
 });
 const newContentRequest = generation();
-async function refreshContent() {
+async function refreshContent(scan = true) {
   const inst = routeInstance.value;
   const kind = contentKind.value;
   if (!inst) return;
-  const current = newContentRequest();
-  const valid = () => current() && routeInstance.value?.id === inst.id && kind === contentKind.value;
-  if (!contentList.value.length) contentLoading.value = true;
+  const current = newContentRequest(),key=JSON.stringify([inst.id,kind]);
+  const valid = () => current() && currentContentKey.value===key;
+  if(contentOwner.value!==key)contentList.value=[];
+  contentOwner.value='';contentError.value=false;contentLoading.value=true;
   try {
-    const list = await invoke('list_content', { folder: 'instances/' + inst.id + '/' + kind });
+    const list=await metadataWait(invoke('list_content',{folder:'instances/'+inst.id+'/'+kind}));
     if (!valid()) return;
-    contentList.value = list;
-    scanInstalled(inst);
+    if(!Array.isArray(list))throw Error('invalid content list');
+    contentList.value=list;contentOwner.value=key;
+    if (scan) scanInstalled(inst);
   } catch (e) {
     if (!valid()) return;
-    contentList.value = [];
+    contentList.value=[];contentError.value=true;
     notify(e, 'error');
   } finally {
     if (current()) contentLoading.value = false;
   }
 }
+const contentMutations=new Set();
+function currentContentView(inst,kind){return contentViewMatches(routeInstance.value?.id,contentKind.value,instTab.value,inst.id,kind);}
 async function toggleContent(c) {
-  const inst = routeInstance.value;
-  try {
-    await invoke('toggle_content', { folder: `instances/${inst.id}/${contentKind.value}`, fileName: c.file_name });
-    const nextEnabled = !c.enabled;
-    const nextName = nextEnabled ? c.file_name.replace(/\.disabled$/, '') : `${c.file_name}.disabled`;
-    incompatibleList.value = incompatibleList.value.map(x =>
-      x.folder === contentKind.value && x.file_name === c.file_name ? { ...x, enabled: nextEnabled, file_name: nextName } : x
-    );
-    updatesList.value = updatesList.value.map(u =>
-      u.folder === contentKind.value && u.old_file === c.file_name ? { ...u, enabled: nextEnabled, old_file: nextName } : u
-    );
-    invalidateUpdatesCache(inst.id);
-    pushBuildSync(inst);
-    await refreshContent();
-  } catch (e) { notify(e, 'error'); }
+  const inst=routeInstance.value,kind=contentKind.value,file=c?.file_name;
+  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value)return;
+  const key=contentMutationKey(inst.id,kind,file);if(contentMutations.has(key))return;
+  contentMutations.add(key);
+  try{
+    await withBusy(()=>invoke('toggle_content',{folder:'instances/'+inst.id+'/'+kind,fileName:file}));
+    const nextEnabled=!c.enabled,nextName=nextEnabled?file.replace(/\.disabled$/,''):file+'.disabled';
+    invalidateUpdatesCache(inst.id);pushBuildSync(inst);
+    if(currentContentView(inst,kind)){
+      incompatibleList.value=incompatibleList.value.map(x=>x.folder===kind&&x.file_name===file?{...x,enabled:nextEnabled,file_name:nextName}:x);
+      updatesList.value=updatesList.value.map(u=>u.folder===kind&&u.old_file===file?{...u,enabled:nextEnabled,old_file:nextName}:u);
+      await refreshContent();
+    }
+  }catch(e){notify(e,'error');}
+  finally{contentMutations.delete(key);}
 }
 async function removeContent(c) {
-  const inst = routeInstance.value;
-  if (!inst || isRunning(inst.id)) return;
-  const kind = contentKind.value;
-  if (!settings.value.skipMinorConfirm &&
-      !await confirmAction(t('uninstallModalTitle', { title: c.file_name }) + ' ' + t('recoverContent'), t('recoverMove'))) return;
-  if (routeInstance.value?.id !== inst.id || contentKind.value !== kind) return;
-  try {
-    await invoke('remove_content', { folder: `instances/${inst.id}/${contentKind.value}`, fileName: c.file_name });
-    const base = c.file_name.replace(/\.disabled$/, '');
-    inst.installedFiles = Object.fromEntries(Object.entries(inst.installedFiles || {}).filter(([, f]) => f !== base));
-    incompatibleList.value = incompatibleList.value.filter(x => !(x.folder === contentKind.value && x.file_name === c.file_name));
-    updatesList.value = updatesList.value.filter(u => !(u.folder === contentKind.value && u.old_file === c.file_name));
-    invalidateUpdatesCache(inst.id);
-    pushBuildSync(inst);
-    await refreshContent();
-  } catch (e) { notify(e, 'error'); }
+  const inst=routeInstance.value,kind=contentKind.value,file=c?.file_name;
+  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value)return;
+  const key=contentMutationKey(inst.id,kind,file);if(contentMutations.has(key))return;
+  contentMutations.add(key);
+  try{
+    if(!settings.value.skipMinorConfirm&&!await confirmAction(t('uninstallModalTitle',{title:file})+' '+t('recoverContent'),t('recoverMove')))return;
+    if(!contentReady.value||!currentContentView(inst,kind)||instById(inst.id)!==inst||isRunning(inst.id)||isBusy.value)return;
+    await withBusy(()=>invoke('remove_content',{folder:'instances/'+inst.id+'/'+kind,fileName:file}));
+    const {files,types}=removeCatalogFile(inst,kind,file,folderFor);
+    inst.installedFiles=files;inst.installedTypes=types;
+    invalidateUpdatesCache(inst.id);pushBuildSync(inst);
+    if(currentContentView(inst,kind)){
+      incompatibleList.value=incompatibleList.value.filter(x=>!(x.folder===kind&&x.file_name===file));
+      updatesList.value=updatesList.value.filter(u=>!(u.folder===kind&&u.old_file===file));
+      await refreshContent();
+    }
+  }catch(e){notify(e,'error');}
+  finally{contentMutations.delete(key);}
 }
 function setContentKind(k) { contentKind.value = k; refreshContent(); }
 function setInstTab(tabName) {
+  if(route.value.name==='instance' && instTab.value!==tabName) {
+    if(viewportRef.value) viewPositions.set(viewKey(route.value),viewportRef.value.scrollTop);
+    route.value.tab=tabName; hist.value[histIdx.value].tab=tabName;
+    nextTick(restoreViewport);
+  }
   instTab.value = tabName;
   if (tabName === 'content') { refreshContent(); scanInstalled(routeInstance.value); checkUpdates(routeInstance.value); checkMissingDeps(routeInstance.value); }
   if (tabName === 'worlds' && routeInstance.value) loadWorldsAndShots(routeInstance.value);
@@ -3853,42 +4219,58 @@ function setInstTab(tabName) {
 const missingDeps = ref([]);
 const checkingDeps = ref(false);
 const installingDeps = ref(false);
+const depsOwner=ref(''),depsError=ref(false);
+const depsOwnerOf=inst=>inst?JSON.stringify([inst.id,specOf(inst)]):'';
+const ownDependencyView=computed(()=>!!routeInstance.value&&depsOwner.value===depsOwnerOf(routeInstance.value));
+const depsReadFailed=computed(()=>ownDependencyView.value&&depsError.value);
 let depsReqSeq = 0;
-async function checkMissingDeps(inst = routeInstance.value) {
-  if (!inst || !tauri) return;
-  const reqId = ++depsReqSeq;
-  const targetId = inst.id;
+async function checkMissingDeps(inst = routeInstance.value, valid = null, report = null) {
+  if (!inst || !tauri || routeInstance.value!==inst) return false;
+  const fresh = valid || postWriteReads.guard(inst), reqId = ++depsReqSeq;
+  const targetId = inst.id,spec=specOf(inst),owner=depsOwnerOf(inst);
+  const current=()=>!events.signal.aborted&&fresh()&&reqId===depsReqSeq&&routeInstance.value===inst&&instById(targetId)===inst&&specOf(inst)===spec;
+  if(depsOwner.value!==owner){depsOwner.value=owner;missingDeps.value=[];}
+  depsError.value=false;
   if (inst.loader === 'vanilla') {
-    checkingDeps.value = false;
-    if (routeInstance.value?.id === targetId) missingDeps.value = [];
-    return;
+    checkingDeps.value = false; missingDeps.value = [];
+    return current();
   }
-  const spec = specOf(inst);
   checkingDeps.value = true;
   try {
-    const deps = await invoke('check_missing_deps', { instanceId: targetId, spec: specOf(inst) });
-    if (reqId === depsReqSeq && routeInstance.value?.id === targetId && specOf(inst) === spec) {
-      missingDeps.value = deps;
+    const deps = await metadataWait(invoke('check_missing_deps', { instanceId: targetId, spec }));
+    if(!Array.isArray(deps))throw Error('invalid dependency response');
+    if (!current()) return false;
+    missingDeps.value = deps;
+    return true;
+  } catch (e) {
+    if (current()) {
+      // A failed read is not evidence that the missing list is empty.
+      // Keep same-owner known rows read-only until an explicit retry succeeds.
+      depsError.value=true;
+      if(report)report(e);
     }
-  } catch {
-    if (reqId === depsReqSeq && routeInstance.value?.id === targetId && specOf(inst) === spec) {
-      missingDeps.value = [];
-    }
+    return false;
   } finally {
     if (reqId === depsReqSeq) checkingDeps.value = false;
   }
 }
 async function installAllMissingDeps(inst = routeInstance.value) {
-  if (!inst || !missingDeps.value.length || installingDeps.value) return;
+  if (!inst || inst!==routeInstance.value || contentKind.value!=='mods'|| !ownDependencyView.value || depsReadFailed.value || checkingDeps.value || !missingDeps.value.length || installingDeps.value ||isBusy.value||isRunning(inst.id)||inst.installing) return;
   installingDeps.value = true;
+  const spec=specOf(inst),owner=depsOwnerOf(inst);
+  const stillTarget=()=>!events.signal.aborted&&instById(inst.id)===inst&&specOf(inst)===spec&&!isRunning(inst.id)&&!inst.installing;
+  let allOk=true,changed=false;
   try {
     for (const d of [...missingDeps.value]) {
-      await installProject(d.slug, 'mod', d.title, d.icon_url || '', inst, { force: true, skipSync: true });
+      if(!stillTarget()){allOk=false;break;}
+      const ok=await installProject(d.slug, 'mod', d.title, d.icon_url || '', inst, { force: true, skipSync: true });
+      if(ok)changed=true;else allOk=false;
     }
-    pushBuildSync(inst);
+    if(changed&&stillTarget())pushBuildSync(inst);
+    if(!stillTarget()||routeInstance.value!==inst||depsOwner.value!==owner||contentKind.value!=='mods')return;
     await refreshContent();
-    await checkMissingDeps(inst);
-    if (!missingDeps.value.length) notify(t('allDepsInstalled'), 'success');
+    const verified=await checkMissingDeps(inst);
+    if (allOk&&verified&&stillTarget()&&routeInstance.value===inst&&depsOwner.value===owner&&!missingDeps.value.length) notify(t('allDepsInstalled'), 'success');
   } finally {
     installingDeps.value = false;
   }
@@ -3896,27 +4278,27 @@ async function installAllMissingDeps(inst = routeInstance.value) {
 
 /* Worlds & Screenshots */
 const worldsList = ref([]);
-const worldsLoading = ref(false);
+const worldsLoading = ref(false),worldsError=ref(false);
 const backingUpWorld = ref('');
 const screenshotsList = ref([]);
-const screenshotsLoading = ref(false);
+const screenshotsLoading = ref(false),screenshotsError=ref(false);
 const lightboxShot = ref(null);
 const newWorldRequest = generation();
 async function loadWorldsAndShots(inst = routeInstance.value) {
-  if (!inst || !tauri) return;
-  const sharedData = settings.value.sharedData !== false;
-  const current = newWorldRequest();
-  const loadList = async (command, list, loading) => {
-    loading.value = true;
-    list.value = [];
-    try {
-      const result = await invoke(command, { instanceId: inst.id, sharedData });
-      if (current() && routeInstance.value?.id === inst.id && settings.value.sharedData === sharedData) list.value = result;
-    } catch (e) {
-      if (current() && routeInstance.value?.id === inst.id) notify(e, 'error');
-    } finally { if (current()) loading.value = false; }
+  if(!inst)return;
+  const sharedData=settings.value.sharedData!==false,current=newWorldRequest();
+  const valid=()=>current()&&routeInstance.value?.id===inst.id&&(settings.value.sharedData!==false)===sharedData;
+  const loadList=async(command,list,loading,error)=>{
+    loading.value=true;list.value=[];error.value=false;
+    try{
+      const result=await metadataWait(invoke(command,{instanceId:inst.id,sharedData}));
+      if(!valid())return;
+      if(!Array.isArray(result))throw Error('invalid local list');
+      list.value=result;
+    }catch(e){if(valid()){error.value=true;notify(e,'error');}}
+    finally{if(current())loading.value=false;}
   };
-  await Promise.all([loadList('list_worlds', worldsList, worldsLoading), loadList('list_screenshots', screenshotsList, screenshotsLoading)]);
+  await Promise.all([loadList('list_worlds',worldsList,worldsLoading,worldsError),loadList('list_screenshots',screenshotsList,screenshotsLoading,screenshotsError)]);
 }
 watch(() => settings.value.sharedData, () => {
   if (routeInstance.value && instTab.value === 'worlds') loadWorldsAndShots();
@@ -3970,6 +4352,7 @@ function removeServer(inst, idx) {
 }
 
 /* App auto-updater */
+const aboutOpen=ref(false);
 const appUpdate = ref(null);
 const checkingAppUpdate = ref(false);
 const installingAppUpdate = ref(false);
@@ -3979,7 +4362,7 @@ async function checkAppUpdate(manual = false) {
   try {
     const info = await invoke('check_app_update', { english: lang.value === 'en' });
     appUpdate.value = info || null;
-    if (manual && !info) notify(t('appUpdateLatest'), 'info');
+    if(manual){if(info)aboutOpen.value=true;else notify(t('appUpdateLatest'),'info')}
   } catch (e) {
     if (manual) notify(t('appUpdateErr', { e }), 'error');
   } finally {
@@ -4187,23 +4570,163 @@ const memLabel = (mb) => `${(mb / 1024).toFixed(1).replace('.0', '')} ${lang.val
 /* ------------------------------------------------------------------ */
 /* Home                                                                */
 /* ------------------------------------------------------------------ */
-const popular = ref([]);
-const newMods = ref([]);
-const popularModpacks = ref([]);
-const popularShaders = ref([]);
-const shelfLoading = reactive({});
-async function loadPopular(only = '') {
-  const shelves = [['mod', 'downloads', popular], ['mod', 'newest', newMods],
-    ['modpack', 'downloads', popularModpacks], ['shader', 'downloads', popularShaders]];
-  await Promise.allSettled(shelves.map(async ([type, index, list]) => {
-    const key = type + index;
-    if ((only && key !== only) || shelfLoading[key]) return;
-    shelfLoading[key] = true;
-    try {
-      const result = await invoke('search_mods', { query: '', facets: JSON.stringify([['project_type:' + type]]), index, limit: 12, offset: 0 });
-      list.value = result.hits || [];
-    } finally { shelfLoading[key] = false; }
-  }));
+const commandOpen = ref(false);
+const compactSurface = computed(()=>!showSettingsModal.value&&['home','library','friends','tasks'].includes(route.value.name));
+const compactWindowLabel = computed(()=>compactSurface.value ? (lang.value==='ru'?'Открыть рабочую область':'Open workspace') : (lang.value==='ru'?'Компактный командный центр':'Compact Command Center'));
+function toggleWindowSize(){
+ if(appWin?.label!=='main')return;
+ if(!compactSurface.value){go('home');return}
+ if(selectedId.value && instById(selectedId.value)){go('instance',{id:selectedId.value,tab:'content'});return}
+ openBrowse();
+}
+const familyKey=name=>['friends','tasks'].includes(name)?'utility':windowFamily(name);
+const requestFamily=familyRequests(key=>invoke('set_main_window_mode',{mode:key==='utility'?'command':key,home:key==='command',animated:effectiveMotion()}),e=>notify(e,'error'));
+const activeFamily=computed(()=>showSettingsModal.value?'settings':familyKey(route.value.name));
+watch(activeFamily,key=>{if(appWin?.label==='main')requestFamily(key)});
+let contentHeight=null,fitTicket=0;
+function effectiveMotion(){return document.documentElement.dataset.motion==='full' && document.documentElement.dataset.paused!=='true' && !document.hidden && !reducedMotion.matches}
+async function fitCommandContent(height,animate=effectiveMotion()){
+ if(appWin?.label!=='main'||route.value.name!=='home'||showSettingsModal.value||settingsGeometryPending.value||!Number.isFinite(height))return;
+ contentHeight=height;
+ const ticket=++fitTicket,entry=route.value;
+ await requestFamily('command');
+ if(events.signal.aborted||route.value!==entry||ticket!==fitTicket||showSettingsModal.value||settingsGeometryPending.value)return;
+ try{await invoke('set_command_content_height',{height,animated:!!animate&&effectiveMotion()});}
+ catch(e){reportDiagnostic('motion',e,{...diagnosticContext(),operation:'set_command_content_height',severity:'warning'});}
+}
+function endHeightMotion(){if(route.value.name==='home'&&contentHeight!=null&&!effectiveMotion())void fitCommandContent(contentHeight,false)}
+watch(()=>settings.value.motion,endHeightMotion,{flush:'post'});
+reducedMotion.addEventListener('change',endHeightMotion,{signal:events.signal});
+slowDisplay.addEventListener('change',endHeightMotion,{signal:events.signal});
+watch(()=>route.value,()=>{++fitTicket;contentHeight=null});
+const homeSurface = ref(null), navMenu = ref(false), navTrigger = ref(null);
+const visualStage = computed(() => showSettingsModal.value || ['home','library','friends','tasks'].includes(route.value.name));
+const workStage = computed(()=>!showSettingsModal.value && ['instance','browse','project'].includes(route.value.name));
+const desktopShell = computed(()=>visualStage.value || workStage.value);
+let lastMaterialRequest=null;
+const setMaterialMode=mode=>{if(!events.signal.aborted)document.documentElement.dataset.material=mode};
+const enqueueMaterial=materialQueue((enabled,dark,theme)=>tauri?invoke('set_window_material',{enabled,dark,theme}):Promise.resolve('opaque'),setMaterialMode);
+async function syncMaterial(force=false){
+ const p=appearance.value,enabled=desktopShell.value&&p.nativeMaterial;
+ if(!homeDataReady.value){setMaterialMode('opaque');return;}
+ const key=p.theme+':'+String(enabled)+':'+String(p.dark)+':'+String(appearanceMedia.forcedColors);
+ if(!force&&key===lastMaterialRequest)return;
+ if(key!==lastMaterialRequest)setMaterialMode('opaque');
+ lastMaterialRequest=key;
+ return enqueueMaterial(enabled,p.dark,p.theme);
+}
+watch([desktopShell,()=>appearance.value.signature,()=>appearanceMedia.forcedColors,homeDataReady],()=>syncMaterial(),{immediate:true,flush:'post'});
+window.addEventListener('focus',()=>syncMaterial(true),{signal:events.signal});
+watch(()=>route.value,()=>{navMenu.value=false});
+function closeNav(restore=false){navMenu.value=false;if(restore)nextTick(()=>navTrigger.value?.focus())}
+function onAppMenuKey(e){if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return;const buttons=[...e.currentTarget.querySelectorAll('button:not(:disabled)')];if(!buttons.length)return;e.preventDefault();const i=buttons.indexOf(document.activeElement);buttons[(e.key==='Home'?0:e.key==='End'?buttons.length-1:i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus()}
+function toggleNav(){navMenu.value=!navMenu.value;if(navMenu.value)nextTick(()=>document.querySelector('.pc-shell .navbar .nav-btn')?.focus())}
+const contextPanelOpen = ref(false);
+function openPalette() {
+  if (document.querySelector('.modal-back:not(.modal-leave-active)') || safety.value || !settings.value.onboarded) return;
+  closeNav(); if(route.value.name==='home'&&!showSettingsModal.value&&homeSurface.value){ homeSurface.value.focusSearch(true); return; } commandOpen.value = true;
+}
+function toggleContextPanel() {
+  if(!['browse','project'].includes(route.value.name)){showFriends();return;}
+  contextPanelOpen.value = !contextPanelOpen.value;
+}
+function showFriends() {go('friends')}
+watch(() => settings.value.hideSidebar, hidden => { if (hidden) contextPanelOpen.value = false; });
+const savedStars = load('mcl.favoriteInstances', []);
+const favorites = ref(Array.isArray(savedStars) ? savedStars.filter(x=>typeof x==='string') : []);
+function toggleFavorite(id) {
+  if (!instById(id)) return;
+  favorites.value = favorites.value.includes(id) ? favorites.value.filter(x=>x!==id) : [...favorites.value,id];
+  if (!save('mcl.favoriteInstances',favorites.value)) notify(t('saveFailed',{error:''}), 'error');
+}
+function commandBuild(i){
+  const launch=launches[i.id], running=isRunning(i.id), launchPhase=launch?.stopped?'stopping':launch?.phase||'idle';
+  return {id:i.id,name:i.name,icon:i.iconUrl,color:colorFor(i.id),favorite:favorites.value.includes(i.id),running,
+    disabled:launchActionBlocked({installing:i.installing,running,stopped:launch?.stopped,launchPhase},launchInputsBlocked()),
+    meta:[loaderName(i.loader),i.version].filter(Boolean).join(' · '),phase:phaseLabel(i.id),launchPhase,launchOperation:launch?.operation||'',spawned:!!launch?.spawned,lastPlayed:i.lastPlayed,relative:i.lastPlayed?fmtRel(i.lastPlayed):'',created:i.created};
+}
+const quickBuilds = computed(() => instances.value.filter(i=>!i.hidden).map(commandBuild));
+const centerCommands = computed(() => {
+ const ru=lang.value==='ru',tr=(a,b)=>ru?a:b;
+ return [
+  ['library',t('navLibrary')],['catalog',tr('Поиск контента','Search content')],['create',t('createInstanceBtn')],['settings',t('navSettings')],
+  ['friends',t('friendsTitle')],['operations',tr('Задачи','Tasks')],['home',tr('Главная','Home')],['import',t('importBtn')],['account',tr('Игровая учётная запись','Game account')],['workspace',tr('Открыть рабочую область','Open workspace')],
+  ['about',tr('О Planet Craft','About Planet Craft')],['check-update',tr('Проверить обновления','Check for updates')],['data-folder',tr('Открыть папку данных','Open data folder')],['maximize',t('maximizeWindow')],
+  ...pinnedServers.value.map(s=>['server:'+s.id,s.title+' · '+s.address])
+ ].map(([id,title])=>({id,title,alias:id==='operations'?'операции задачи operations tasks':id==='catalog'?'каталог моды каталог контента browse catalog':id==='workspace'?'workspace рабочая область':id}));
+});
+function runCenterCommand(code,anchor=null) {
+ if(route.value.name==='home'&&!showSettingsModal.value&&!showCreate.value&&!commandOpen.value&&validAperture(anchor,code)){
+  if(code==='library'){go('library',{},anchor);return;}
+  if(code==='catalog'){openBrowse(null,null,null,anchor);return;}
+  if(code==='settings'){void openSettings('appearance',null,anchor);return;}
+  if(code==='create'){void openCreate(anchor);return;}
+ }
+ if(code?.startsWith('server:')){const server=pinnedServers.value.find(s=>'server:'+s.id===code);if(server)openPinnedServer(server);return;}
+ const actions={create:openCreate,library:()=>go('library'),catalog:()=>openBrowse(),settings:()=>openSettings(),friends:showFriends,operations:()=>go('tasks'),
+ home:()=>go('home'),import:()=>{showCreate.value=true;openImportStep()},account:()=>{showAccountModal.value=true},workspace:()=>{if(activeInstance.value)go('instance',{id:activeInstance.value.id,tab:'content'});else openBrowse()},
+ about:()=>{aboutOpen.value=true},'check-update':()=>checkAppUpdate(true),'data-folder':()=>openFolder(''),maximize:toggleMax};
+ actions[code]?.();
+}
+const searchItems = computed(() => {
+  if (!commandOpen.value && route.value.name!=='home') return [];
+  const ru=lang.value==='ru', list=[], group=ru?'Сборки':'Instances';
+  const builds=new Map(quickBuilds.value.map(b=>[b.id,b]));
+  for(const i of instances.value.filter(i=>!i.hidden)) {
+    const b=builds.get(i.id);
+    if(b) list.push({id:'i:'+i.id,group,title:i.name,detail:b.meta,alias:i.loader,suggested:false,kind:'instance',target:i.id,b});
+  }
+  for(const c of centerCommands.value) list.push({...c,id:'c:'+c.id,target:c.id,kind:'command',group:ru?'Команды':'Commands',suggested:true});
+  for(const [tab,keys] of Object.entries(settingGroups)) for(const key of keys.split(' ')){
+    const alias=settingSearchTerms(key,settings.value);
+    if(alias!==null)list.push({id:'s:'+key,group:t('navSettings'),title:t(key),alias,kind:'setting',key,tab});
+  }
+  for(const i of instances.value.filter(i=>!i.hidden)) for(const [slug,file] of Object.entries(i.installedFiles||{})) {
+    if(typeof file!=='string') continue;
+    list.push({id:'f:'+i.id+':'+slug,group:ru?'Установленный контент':'Installed content',title:slug,detail:i.name+' · '+file,kind:'file',target:i.id,file,type:i.installedTypes?.[slug]||null});
+  }
+  return list;
+});
+async function searchRemote(q) {
+  const result=await boundedRead(invoke('search_mods',{query:q,facets:JSON.stringify([['project_type:mod','project_type:modpack','project_type:resourcepack','project_type:shader','project_type:datapack']]),index:'relevance',limit:7,offset:0}),'Remote search timeout',12000).catch(e=>{if(e?.message==='Remote search timeout')reportDiagnostic('network',e,{...diagnosticContext(),operation:'search_mods',severity:'warning'});throw e;});
+  return (result?.hits||[]).filter(h=>h.slug).map(h=>({id:'p:'+h.slug,group:'Modrinth',kind:'project',title:h.title,detail:h.author||h.slug,target:h.slug}));
+}
+let searchJump=0;
+async function chooseSearch(row) {
+  const ticket=++searchJump, origin=route.value, beforeTab=origin.tab;
+  commandOpen.value=false;
+  await nextTick();
+  if(ticket!==searchJump || events.signal.aborted)return;
+  if(row.kind==='command') runCenterCommand(row.target);
+  if(row.kind==='instance') { selectedId.value=row.target;go('instance',{id:row.target,tab:'content'}); }
+  if(row.kind==='file') {
+    const instance=instById(row.target);
+    if(!instance)return;
+    const input=new AbortController();
+    // Discard a delayed lookup if the user starts a new interaction or leaves this view.
+    const cancel=()=>input.abort();
+    for(const name of ['keydown','pointerdown','input'])window.addEventListener(name,cancel,{capture:true,once:true,signal:input.signal});
+    window.addEventListener('blur',cancel,{once:true,signal:input.signal});
+    try{
+      const answer=await resolveContentFolder(row,CONTENT_KINDS.value,folder=>boundedRead(invoke('list_content',{folder:'instances/'+instance.id+'/'+folder}),'File lookup timed out',8000));
+      if(input.signal.aborted || events.signal.aborted || ticket!==searchJump || route.value!==origin || origin.tab!==beforeTab || commandOpen.value || instById(row.target)!==instance)return;
+      if(answer.status!=='found'){
+        const ru=lang.value==='ru';
+        const explanation={ambiguous:ru?'Файл с таким именем есть в нескольких папках сборки.':'This filename appears in several instance folders.',missing:ru?'Файл больше не найден в сборке.':'This file is no longer in the instance.',unavailable:ru?'Не удалось проверить все папки сборки.':'Could not check every instance folder.'};
+        notify(explanation[answer.status],'error');return;
+      }
+      const sameInstance=route.value.name==='instance'&&route.value.id===row.target;
+      if(sameInstance&&showSettingsModal.value){
+        await closeSettings();
+        if(input.signal.aborted||events.signal.aborted||ticket!==searchJump||route.value!==origin||origin.tab!==beforeTab||showSettingsModal.value||instById(row.target)!==instance)return;
+      }
+      selectedId.value=row.target;contentSearch.value=answer.file;contentKind.value=answer.folder;
+      if(sameInstance)setInstTab('content');
+      else go('instance',{id:row.target,tab:'content'});
+    }finally{input.abort();}
+  }
+  if(row.kind==='project') openProject(row.target);
+  if(row.kind==='setting')await openSettings(row.tab,row.key);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4212,9 +4735,9 @@ async function loadPopular(only = '') {
 const crumbs = computed(() => {
   const r = route.value;
   switch (r.name) {
-    case 'home': return [{ label: t('navHome'), route: 'home' }];
+    case 'home': return [{ label: lang.value==='ru'?'Командный центр':'Command Center', route:'home' }];
     case 'library': return [{ label: t('navLibrary'), route: 'library' }];
-    case 'settings': return [{ label: t('navSettings'), route: 'settings' }];
+    case 'settings': return [{ label: lang.value==='ru'?'Центр управления':'Control Center', route:'settings' }];
     case 'browse': return [{ label: t('navBrowse'), route: 'browse' }];
     case 'project': return [{ label: t('navBrowse'), route: 'browse' }, { label: project.value?.title || t('crumbProjectLoading') }];
     case 'instance': return [{ label: t('navLibrary'), route: 'library' }, { label: routeInstance.value?.name || t('crumbProjectLoading') }];
@@ -4229,13 +4752,14 @@ const navActive = computed(() => {
 });
 const sidebarMode = computed(() => {
   const n = route.value.name;
-  return n === 'browse' ? 'filters' : n === 'project' ? 'project' : 'general';
+  return n==='browse'?'filters':n==='project'?'project':null;
 });
 const hidden = ref(document.hidden);
 const effectsPaused = computed(() => hidden.value || runningIds.value.length > 0);
-const glassEnabled = computed(() => settings.value.theme === 'liquid-glass' && !settings.value.glassReduceTransparency && !effectsPaused.value);
-watch([effectsPaused, glassEnabled], () => {
-  document.documentElement.dataset.paused = String(effectsPaused.value);
+const glassEnabled=computed(()=>appearance.value.opticalGlass&&!effectsPaused.value);
+watch([hidden, effectsPaused, glassEnabled], () => {
+  document.documentElement.dataset.paused = String(hidden.value);
+  document.documentElement.dataset.effectsPaused = String(effectsPaused.value);
   document.documentElement.dataset.glass = glassEnabled.value ? 'full' : 'low';
 }, { immediate: true });
 // Discord uses confirmed mc-state events, independent of friends visibility.
@@ -4309,14 +4833,15 @@ function resetRpc() {
   rpcMode.value = 'live';
 }
 
+const launcherShell=ref(null);
+let releasePointerMotion;
 const shellLaunching = ref(false);
 const shellExpanding = ref(false);
-let expandTimer;
+let expandTimer,splashTimer;
 function animateRestore() {
-  if (document.documentElement.dataset.motion !== 'full' || shellLaunching.value) return;
-  shellExpanding.value = true;
-  clearTimeout(expandTimer);
-  expandTimer = setTimeout(() => { shellExpanding.value = false; }, 340);
+  if(!effectiveMotion()||shellLaunching.value||shellExpanding.value)return;
+  shellExpanding.value=true;
+  expandTimer=setTimeout(()=>{shellExpanding.value=false},200);
 }
 function onTitlebarDblClick(e) {
   if (e.target?.closest?.('button, input, a, .tasks-popover')) return;
@@ -4330,22 +4855,40 @@ async function toggleMax() {
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
-const preventClose = computed(() => bootPending.value || savingVersion.value || isBusy.value || activeTasks.value.length > 0 || shareBusy.value || !!backingUpWorld.value || clearingCache.value || !!deletingVersionId.value || !!deletingOrphanId.value);
-let closing = false;
+const preventClose = computed(() => recoveryBusy.value || bootPending.value || savingVersion.value || isBusy.value || activeTasks.value.length > 0 || shareBusy.value || !!backingUpWorld.value || clearingCache.value || !!deletingVersionId.value || !!deletingOrphanId.value);
+let closing = false, detachClose, closeListenerReady;
+function installCloseGuard() {
+  if (!appWin?.onCloseRequested || events.signal.aborted) return;
+  closeListenerReady=appWin.onCloseRequested(e=>{e.preventDefault();void closeWindow()})
+    .then(off=>{if(events.signal.aborted)return off();detachClose=off})
+    .catch(e=>notify(e,'error'));
+}
 async function closeWindow() {
+  if (closing) return;
   if (preventClose.value) {
     notify(t('busyHint'));
     return appWin?.minimize();
   }
-  if (!hydrationError.value && !await persistToDisk(true) && !await confirmAction(t('unsavedExit'), t('closeLauncher'))) return;
   closing = true;
-  await clearRpc();
-  try { await appWin?.close(); } catch (e) { closing = false; notify(e, 'error'); }
+  try {
+    // The same main writer must finish accepted asynchronous image edits before close.
+    await settleAvatarWork();
+    if (!hydrationError.value && !await persistToDisk(true) && !await confirmAction(t('unsavedExit'), t('closeLauncher'))) {closing=false;return}
+    await clearRpc();
+    // Tauri's high-level onCloseRequested() calls destroy() if its JS callback
+    // permits close. Remove the guard only after authorized save, then use native close.
+    await closeListenerReady;
+    if(detachClose){const off=detachClose;detachClose=null;await off()}
+    await appWin?.close();
+  } catch (e) {closing=false;if(!detachClose)installCloseGuard();notify(e,'error')}
 }
 onBeforeUnmount(() => {
+  releasePointerMotion?.();cancelQuickAperture(launcherShell.value);clearSettingsMorph();sharedPending=null;pendingApertureBack?.source?.stop();pendingApertureBack=null;quickRouteLinks.clear();++createOpenTicket;
+  if(detachClose){const off=detachClose;detachClose=null;void off()}
   clearRpc();
   clearTimeout(iconTimer);
   clearTimeout(expandTimer);
+  clearTimeout(splashTimer);
   clearTimeout(previewTimer);
   clearTimeout(logTimer);
   logBuffer.clear();
@@ -4354,42 +4897,48 @@ onBeforeUnmount(() => {
   clearTimeout(saveDiskTimer);
   clearTimeout(updateCheckTimer);
   clearTimeout(authDeadline);
+  clearFriendsHandshake();
   clearTimeout(fTimer);
   clearTimeout(fDebounce);
   toastTimers.forEach(timer => clearTimeout(timer));
-  for (const timer of [createSearchTimer, searchTimer, browsePillTimer, ...liveTimers.values(), ...legacySyncTimers.values()]) clearTimeout(timer);
-  for (const req of liveRequests.values()) clearTimeout(req.timeout);
-  liveRequests.clear();
+  for (const timer of [createSearchTimer, searchTimer, ...liveTimers.values(), ...legacySyncTimers.values()]) clearTimeout(timer);
+  invalidateLiveConnection();
   if (fws) { fws.onclose = null; fws.close(); fws = null; }
 });
 onMounted(async () => {
+  releasePointerMotion=bindPointerMotion(launcherShell.value);
   const on = (target, type, fn) => target.addEventListener(type, fn, { signal: events.signal });
   on(window, 'planetcraft-error', (e) => {
-    if (e?.detail) notify(String(e.detail), 'error');
+    if (typeof e?.detail==='string') notify(e.detail, 'error', 'diagnostic-'+e.detail,true);
   });
   on(window, 'blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
-  const triggerRepaint = () => {
-    const restored = hidden.value && !document.hidden;
-    hidden.value = document.hidden;
-    if (document.hidden) return;
-    if (restored) animateRestore();
-    requestAnimationFrame(() => {
-      document.documentElement.style.opacity = '0.999';
-      requestAnimationFrame(() => { document.documentElement.style.opacity = ''; });
-    });
+  // WebView2 can remain document-visible and report its previous size while
+  // the actual native HWND is minimized. Prefer the real native read, with a
+  // single bounded, non-overlapping safety poll for missed taskbar events.
+  let nativeCollapsed=false,nativeMinimized=false;
+  const triggerRepaint=()=>{
+    const nowHidden=document.hidden||nativeCollapsed||nativeMinimized;
+    if(hidden.value===nowHidden)return;
+    const restored=hidden.value&&!nowHidden;
+    hidden.value=nowHidden;
+    if(restored)nextTick(()=>{if(!hidden.value&&!events.signal.aborted)animateRestore()});
   };
-  // Windows emits a zero-sized WM_SIZE even when WebView2 stays visible.
-  let minimized = false;
-  listen('tauri://resize', ({ payload }) => {
-    if (!payload) return;
-    const collapsed = payload.width === 0 && payload.height === 0;
-    if (minimized && !collapsed && !document.hidden) animateRestore();
-    minimized = collapsed;
+  const visibilityWatch=appWin?.isMinimized?watchNativeMinimized({query:()=>appWin.isMinimized(),onState:value=>{
+    nativeMinimized=value;if(!value)nativeCollapsed=false;triggerRepaint();
+  },onError:e=>reportDiagnostic('ipc',e,{...diagnosticContext(),operation:'native-visibility',severity:'warning'})}):null;
+  events.signal.addEventListener('abort',()=>visibilityWatch?.dispose(),{once:true});
+  const refreshVisibility=()=>{triggerRepaint();visibilityWatch?.refresh();};
+  listen('tauri://resize',({payload})=>{
+    if(!payload)return;
+    nativeCollapsed=payload.width===0&&payload.height===0;
+    refreshVisibility();
   });
-  on(document, 'visibilitychange', triggerRepaint);
-  on(window, 'focus', triggerRepaint);
-  on(window, 'resize', () => { fitWindow(); if (route.value.name === 'browse') updateBrowsePill(false); });
-  if (route.value.name === 'browse') nextTick(() => updateBrowsePill(false));
+  listen('tauri://focus',refreshVisibility);
+  listen('tauri://blur',refreshVisibility);
+  on(document,'visibilitychange',refreshVisibility);
+  on(window,'focus',refreshVisibility);
+  on(window,'blur',refreshVisibility);
+  on(window, 'resize', fitWindow);
   const hydration = hydrateFromDisk();
   on(window, 'beforeunload', () => { clearRpc(); persistToDisk(true); });
   tagsPromise = loadTags();
@@ -4401,7 +4950,15 @@ onMounted(async () => {
     if (e.button === 3 || e.button === 4) e.preventDefault();
     if (openDropdown.value && !e.target?.closest?.('.cselect')) openDropdown.value = null;
   });
+  document.addEventListener('pointerdown',outsideVersionPickers,{capture:true,signal:events.signal});
+  document.addEventListener('focusin',outsideVersionPickers,{signal:events.signal});
   on(window, 'keydown', async (e) => {
+    if(ignoreCommandKey(e))return;
+    if(showSettingsModal.value&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'&&!document.querySelector('.modal-back')){e.preventDefault();document.querySelector('.cc-search input')?.focus();return;}
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!e.repeat) { if(commandOpen.value) commandOpen.value=false; else openPalette(); } return; }
+    if(e.key==='Escape'&&aboutOpen.value){aboutOpen.value=false;return;}
+    if (e.key==='Escape' && commandOpen.value) {commandOpen.value=false; return;}
+    if (e.key==='Escape' && !showSettingsModal.value && contextPanelOpen.value && !document.querySelector('.modal-back')) {contextPanelOpen.value=false;return;}
     if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
       e.preventDefault();
       if (e.repeat || (e.key !== 'F5' && !import.meta.env.DEV)) return;
@@ -4409,6 +4966,7 @@ onMounted(async () => {
         notify(t('busyHint'));
         return;
       }
+      await settleAvatarWork();
       const saved = hydrationError.value || await persistToDisk(true);
       if (saved && !preventClose.value && !installingAppUpdate.value) window.location.reload();
       return;
@@ -4419,10 +4977,8 @@ onMounted(async () => {
     if (discardLiveChanges.value) { discardLiveChanges.value = null; return; }
     if (rollbackTarget.value) { rollbackTarget.value = null; return; }
     if (lightboxShot.value) { lightboxShot.value = null; return; }
-    if (openDropdown.value || createVerOpen.value || installVerOpen.value) {
-      openDropdown.value = null; createVerOpen.value = false; installVerOpen.value = false; return;
-    }
-    if (tasksOpen.value) { tasksOpen.value = false; return; }
+    if (openDropdown.value) {openDropdown.value=null;return;}
+    if(closeVisibleVersionPicker()){e.preventDefault();return;}
     if (modpackInstallModal.value) { modpackInstallModal.value = null; return; }
     if (updatePreviewModal.value) { updatePreviewModal.value = null; return; }
     if (preLaunchDepsModal.value) { preLaunchDepsModal.value = null; return; }
@@ -4436,11 +4992,11 @@ onMounted(async () => {
     if (installModal.value) { installModal.value = null; return; }
     if (showCreate.value) { showCreate.value = false; return; }
     if (showAccountModal.value) { showAccountModal.value = false; return; }
-    if (showSettingsModal.value) { showSettingsModal.value = false; return; }
+    if (showSettingsModal.value) { void closeSettings(); return; }
   });
   tauri?.app?.getVersion?.().then((v) => { if (v) { appVersion.value = v; if (diskReady) checkPostUpdateChangelog(v); } }).catch(() => {});
   loadMcVersions('vanilla');
-  loadPopular();
+  // Catalog requests run on demand, not on the launch screen.
   listen('launcher-update', ({ payload }) => {
     if (payload?.version) appUpdate.value = payload;
   });
@@ -4490,72 +5046,72 @@ onMounted(async () => {
       updateTaskSpeed(tk, tk.bytesDone);
     }
   });
+  listen('pc-control-navigate',({payload})=>{if(payload&&isTab(payload.tab))void openSettings(payload.tab,payload.settingKey)});
   listen('mc-state', ({ payload: { id, operation, phase } }) => {
     const launch = launches[id];
     if (!launch || launch.operation !== operation) return;
-    if (launch.stopped && ['preparing', 'starting', 'running'].includes(phase)) {
-      requestStop(id, launch);
-      return;
-    }
-    launch.phase = phase;
     if (phase === 'running' && !launch.spawned) {
+      // A child really spawned even when Stop won the renderer-side race.
       launch.rpcStarted = Math.floor(Date.now()/1000);
       launch.spawned = true;
       const inst = instById(id);
       if (inst) inst.lastPlayed = Date.now();
       if (!runningIds.value.includes(id)) runningIds.value.push(id);
-      if (settings.value.minimizeOnLaunch && appWin) appWin.minimize().catch(() => {});
+      if (!launch.stopped && settings.value.minimizeOnLaunch && appWin) appWin.minimize().catch(e=>reportDiagnostic('event',e,{operation:'mc-state',severity:'warning',...diagnosticContext()}));
     }
+    if (launch.stopped && ['preparing', 'starting', 'running'].includes(phase)) {
+      launch.beforeStopPhase=phase;
+      requestStop(id, launch);
+      return;
+    }
+    launch.phase = phase;
   });
-  if (appWin?.onCloseRequested) {
-    appWin.onCloseRequested(e => {
-      if (!closing) { e.preventDefault(); closeWindow(); }
-    }).then(off => events.signal.aborted ? off() : subscriptions.push(off)).catch(e => notify(e, 'error'));
-  }
+  installCloseGuard();
   if (tauri) invoke('physical_memory_mb').then(total => { physicalMb.value = total; }).catch(() => {});
   await hydration;
+  // A WebView refresh does not recreate its HWND. Ask the existing owner to
+  // reconcile the starting Command family (idempotent on a normal launch).
+  if(appWin?.label==='main')try{await invoke('set_main_window_mode',{mode:'command',home:true,animated:false});}catch(e){reportDiagnostic('navigation',e,{operation:'set_main_window_mode',route:'home'});}
+  homeDataReady.value=diskReady;
   rpcReady.value = diskReady;
   await nextTick();
   const sp = document.getElementById('splash');
   if (sp) {
-    const full = document.documentElement.dataset.motion === 'full';
-    const reveal = () => {
-      shellLaunching.value = full;
-      sp.classList.add('hide');
-      setTimeout(() => { sp.remove(); shellLaunching.value = false; }, full ? 460 : 0);
-    };
-    setTimeout(reveal, full ? Math.max(0, 590 - performance.now()) : 0);
+    // Loading is complete. Never leave an invisible input-blocking splash mounted
+    // just to finish a motion sequence; make it inert immediately.
+    const full=effectiveMotion();
+    shellLaunching.value=full;sp.inert=true;sp.classList.add('hide');
+    if(full)splashTimer=setTimeout(()=>{sp.remove();shellLaunching.value=false},180);
+    else sp.remove();
   }
 });
-watch(currentLogText, async () => {
-  if (!followLogs.value || instTab.value !== 'logs') return;
-  await nextTick();
-  const el = document.querySelector('.logs-box');
-  if (el) el.scrollTop = el.scrollHeight;
+
+const controlContext=reactive({
+  ACCENT_PRESETS,activeUsername,appVersion,appearanceInput,appliedScale,applyAppearance,resetCustomAvatar,bootPending,changeAppDir,checkAppUpdate,checkingAppUpdate,cleaningKey,cleanupOptions,clearingCache,commitAccent,copyText,defaults,deleteDownloadedVersion,deleteOrphanedFolders,deletingOrphanId,deletingVersionId,doCleanTargets,downloadLimit,elySkinUrl,excessive,fmtSize,friendsSend,glassMatte,hiddenInstances,isBusy,isPcSignedIn,javaInfo,javaValid,lang,loadStorageStats,logoutPcAccount,memLabel,memory,motions,offlineAvatarUrl,openAppChangelog,openFolder,openUrl,orphanedBytes,orphanedFolders,pcAuthForm,pendingDirectory,physicalMb,pickJava,previewAccent,ramMarks,ramMax,recommended,refreshProfileAvatar,resetRpc,rpcClock,rpcDefaults,rpcIndicator,rpcMode,rpcPreview,safeCleanupBytes,scales,setAccent,settings,settingsTab,showAccountModal,storageError,storageStats,submitPcAuth,t,tauri,testJava,toggleLaunchOnBoot,visualPreferences,onCustomAvatarSelected,
+  syncLaunchOnBoot,effectsPaused,transparencyAllowed,resolvedTheme,avatarBusy,ownerModalOpen:computed(()=>!!(showAccountModal.value||appChangelogModal.value||safety.value)),
+  unhideInstance(id){const instance=hiddenInstances.value.find(row=>row.id===id);if(instance)instance.hidden=false}
 });
+
 </script>
 
 <template>
-  <div class="shell" :class="{ compact: settings.compactMode, 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'modal-blurred': showSettingsModal, 'has-custom-bg': !!settings.customBg }"
-       :style="settings.theme === 'liquid-glass' ? { '--glass-matte': glassOpacity } : null">
+  <div ref="launcherShell" class="shell pc-shell" :class="{ 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'pc-settings-open': showSettingsModal, 'in-control': showSettingsModal, 'in-command': !showSettingsModal && route.name==='home', 'in-library': !showSettingsModal && route.name==='library', 'in-stage': desktopShell, 'in-work': workStage, 'in-utility': !showSettingsModal && ['tasks','friends'].includes(route.name), 'in-compact-surface': compactSurface, 'nav-menu-open': navMenu }"
+>
 
-    <div v-if="settings.customBg" class="custom-bg-layer" aria-hidden="true">
-      <div class="custom-bg-img" :style="customBgStyle"></div>
-      <div class="custom-bg-scrim" :style="customBgScrimStyle"></div>
-    </div>
     <GlassLens v-if="glassEnabled" shared />
-    <SeasonalScene v-if="settings.theme === 'seasonal' && !settings.customBg" class="seasonal-wallpaper"
-                   :animated="!showSettingsModal && !effectsPaused" />
+    <SeasonalScene v-if="resolvedTheme === 'seasonal'" class="seasonal-wallpaper"
+                   :animated="!showSettingsModal && !effectsPaused && effectiveMotionMode==='full'" />
 
     <!-- ============ Title bar ============ -->
     <header class="titlebar" data-tauri-drag-region @dblclick="onTitlebarDblClick">
       <div class="tb-left" data-tauri-drag-region>
-        <div class="tb-logo" data-tauri-drag-region>
-          <img :src="tintedLogoUrl || '/logo.png'" alt="" class="tb-logo-img" data-tauri-drag-region />
+        <button v-if="desktopShell" ref="navTrigger" class="pc-nav-trigger" :aria-expanded="navMenu" aria-controls="pc-main-nav" :aria-label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @click="toggleNav" :title="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'"><img :src="tintedLogoUrl || '/logo.png'" alt=""/><ChevronDown :size="12"/></button>
+        <div v-if="!desktopShell" class="tb-logo" data-tauri-drag-region>
+          <img :src="tintedLogoUrl || '/logo.png'" alt="" class="tb-logo-img" data-tauri-drag-region /><span data-tauri-drag-region>Planet Craft</span>
         </div>
-        <button class="tb-arrow" :disabled="histIdx === 0" @click="back"><ChevronLeft :size="16" /></button>
-        <button class="tb-arrow" :disabled="histIdx >= hist.length - 1" @click="forward"><ChevronRight :size="16" /></button>
-        <div class="crumbs" data-tauri-drag-region>
+        <button v-if="!visualStage || showSettingsModal" class="tb-arrow" :data-settings-back="showSettingsModal?'':undefined" :aria-label="lang==='ru'?'Назад':'Back'" :disabled="!showSettingsModal && histIdx === 0" @click="back"><ChevronLeft :size="16" /></button>
+        <button v-if="!visualStage" class="tb-arrow" :disabled="histIdx >= hist.length - 1" @click="forward"><ChevronRight :size="16" /></button>
+        <div v-if="!visualStage" class="crumbs" data-tauri-drag-region>
           <template v-for="(c, i) in crumbs" :key="i">
             <ChevronRight v-if="i > 0" :size="14" class="secondary" data-tauri-drag-region />
             <button v-if="c.route && i < crumbs.length - 1" class="crumb-link truncate" @click="go(c.route)">{{ c.label }}</button>
@@ -4564,138 +5120,26 @@ watch(currentLogText, async () => {
         </div>
       </div>
       <div class="tb-right" style="position:relative">
-        <Snowflake v-if="settings.theme === 'seasonal'" class="seasonal-title-icon"
+        <Snowflake v-if="resolvedTheme === 'seasonal'" class="seasonal-title-icon"
                    :size="16" aria-hidden="true" />
-        <button v-if="appUpdate" class="tb-update-btn" :disabled="installingAppUpdate || preventClose"
+        <button v-if="!showSettingsModal&&appUpdate" class="tb-update-btn" :disabled="installingAppUpdate || preventClose"
                 :title="`v${appUpdate.version}${appUpdate.body ? ' — ' + appUpdate.body : ''}`" @click="installAppUpdate">
           <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
           <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
         </button>
-        <!-- Split Tasks pill + popover anchored directly under it -->
-        <div class="tb-tasks-anchor">
-        <button v-if="activeTasks.length || issueTasks.length || tasks.length" class="tb-task-pill"
-                :class="{ active: activeTasks.length > 0, issue: !activeTasks.length && issueTasks.length > 0 }"
-                :title="t('tasksTitle')" @click="tasksOpen = !tasksOpen">
-          <template v-if="activeTasks.length">
-            <span class="tb-task-main">
-              <RefreshCw :size="14" class="spin brand-text" />
-              <span class="truncate">{{ activeTasks[0].title }}</span>
-            </span>
-            <span class="tb-task-sep"></span>
-            <span class="tb-task-side">
-              <Download :size="14" />
-              <span v-if="activeTasks[0].bytesTotal > 0">{{ Math.round((activeTasks[0].bytesDone / activeTasks[0].bytesTotal) * 100) }}%</span>
-              <span v-else-if="activeTasks[0].total > 0">{{ Math.round((activeTasks[0].done / activeTasks[0].total) * 100) }}%</span>
-              <span v-else class="task-badge">{{ activeTasks.length }}</span>
-            </span>
-          </template>
-          <template v-else-if="issueTasks.length">
-            <span class="tb-task-main">
-              <AlertCircle :size="14" />
-              <span class="truncate">{{ issueTasks[0].title }}</span>
-            </span>
-            <span class="tb-task-sep"></span>
-            <span class="tb-task-side">
-              <Download :size="14" />
-              <AlertCircle :size="13" />
-            </span>
-          </template>
-          <template v-else>
-            <span class="tb-task-side">
-              <Download :size="14" />
-            </span>
-          </template>
+        <button v-if="workStage" class="tb-arrow" data-open-tasks :title="t('tasksTitle')" :aria-label="t('tasksTitle')+': '+activitySummary.count" @click="go('tasks')">
+          <Download :size="15" aria-hidden="true"/><span v-if="activitySummary.count">{{activitySummary.count}}</span>
         </button>
-
-
-        <Transition name="fade">
-          <div v-if="tasksOpen" class="tasks-popover" @click.stop>
-            <div class="row space-between" style="margin-bottom:0.75rem">
-              <span class="contrast xbold row gap-2">{{ t('tasksTitle') }} <span v-if="activeTasks.length" class="task-badge">{{ activeTasks.length }}</span><span v-if="activeTasks[0]?.speedBps > 0" class="secondary small" style="font-weight:500">{{ fmtSpeed(activeTasks[0].speedBps) }}</span></span>
-              <button class="btn quiet icon sm" @click="tasksOpen = false"><X :size="16" /></button>
-            </div>
-            <div v-if="!tasks.length" class="secondary small" style="padding:1rem 0; text-align:center">{{ t('tasksEmpty') }}</div>
-            <template v-else>
-              <div v-if="activeTasks.length" class="task-sec">
-                <div class="secondary xs bold" style="margin-bottom:0.4rem">{{ t('tasksActive') }}</div>
-                <div v-for="tk in activeTasks" :key="tk.id" class="task-item">
-                  <div class="row gap-2" style="align-items:center">
-                    <img v-if="tk.iconUrl" :src="tk.iconUrl" alt="" class="task-ico" />
-                    <div v-else class="task-ico ph"><Box :size="16" /></div>
-                    <div class="grow" style="min-width:0">
-                      <div class="contrast bold small truncate">{{ tk.title }}</div>
-                      <div class="secondary xs">{{ tk.cancelled ? t('phase_stopping') : tk.paused ? t('packPaused') : tk.subtitle }}</div>
-                    </div>
-                    <div class="row gap-1" style="flex-shrink:0">
-                      <template v-if="tk.transfer">
-                        <button class="btn quiet icon sm task-mini-btn" :disabled="tk.pending || tk.cancelled"
-                                :title="tk.paused ? t('packResume') : t('packPause')" @click.stop="controlPack(tk, tk.paused ? 'running' : 'paused')">
-                          <Play v-if="tk.paused" :size="13" /><Pause v-else :size="13" />
-                        </button>
-                        <button class="btn quiet icon sm task-mini-btn" :disabled="tk.pending || tk.cancelled"
-                                :title="t('cancel')" @click.stop="controlPack(tk, 'cancelled')"><X :size="13" /></button>
-                      </template>
-                      <button v-if="tk.onCancel" class="btn quiet icon sm task-mini-btn" :title="t('cancel')" @click.stop="tk.onCancel()">
-                        <X :size="13" />
-                      </button>
-                    </div>
-                  </div>
-                  <div v-if="tk.bytesTotal > 0 || tk.total > 0" class="bar" style="margin:0.5rem 0 0.25rem"><div class="bar-fill" :style="{ width: (tk.bytesTotal > 0 ? Math.min(100, Math.floor((tk.bytesDone / tk.bytesTotal) * 100)) : tk.total > 0 ? Math.floor((tk.done / tk.total) * 100) : 0) + '%' }"></div></div>
-                  <div class="row space-between secondary xs" v-if="tk.bytesTotal > 0">
-                    <span>{{ fmtBytes(tk.bytesDone) }} / {{ fmtBytes(tk.bytesTotal) }}</span>
-                    <span>{{ Math.min(100, Math.floor((tk.bytesDone / tk.bytesTotal) * 100)) }}%</span>
-                  </div>
-                  <div class="row space-between secondary xs" v-else-if="tk.total > 0">
-                    <span>{{ tk.done }} / {{ tk.total }}</span>
-                    <span>{{ Math.floor((tk.done / tk.total) * 100) }}%</span>
-                  </div>
-                </div>
-              </div>
-              <div v-if="issueTasks.length" class="task-sec">
-                <div class="secondary xs bold" style="margin-bottom:0.4rem">{{ t('tasksIssues') }}</div>
-                <div v-for="tk in issueTasks" :key="tk.id" class="task-item issue">
-                  <div class="row gap-2" style="align-items:center">
-                    <img v-if="tk.iconUrl" :src="tk.iconUrl" alt="" class="task-ico" />
-                    <div v-else class="task-ico ph"><Box :size="16" /></div>
-                    <div class="grow" style="min-width:0">
-                      <div class="contrast bold small truncate">{{ tk.title }}</div>
-                      <div class="xs truncate" style="color:#f5a64b" :title="tk.error">{{ tk.error || t('taskErrorLabel') }}</div>
-                    </div>
-                    <button class="btn quiet icon sm" @click="removeTask(tk.id)"><X :size="14" /></button>
-                  </div>
-                </div>
-              </div>
-              <div v-if="doneTasks.length" class="task-sec">
-                <div class="row space-between" style="margin-bottom:0.4rem">
-                  <span class="secondary xs bold">{{ t('tasksDone') }}</span>
-                  <button class="btn quiet sm" style="height:1.5rem; padding:0 0.4rem; font-size:0.75rem" @click="tasks = tasks.filter(x => x.status !== 'done')">{{ t('tasksClear') }}</button>
-                </div>
-                <div v-for="tk in doneTasks.slice(0, 6)" :key="tk.id" class="task-item done">
-                  <div class="row gap-2 grow" style="min-width:0; align-items:center">
-                    <img v-if="tk.iconUrl" :src="tk.iconUrl" alt="" class="task-ico" />
-                    <div v-else class="task-ico ph"><Box :size="16" /></div>
-                    <div class="grow" style="min-width:0">
-                      <div class="contrast bold small truncate">{{ tk.title }}</div>
-                      <div class="xs" style="color:var(--color-brand)">{{ t('taskDoneLabel') }}</div>
-                    </div>
-                  </div>
-                  <button class="btn quiet icon sm" @click="removeTask(tk.id)"><Trash2 :size="14" /></button>
-                </div>
-              </div>
-            </template>
-          </div>
-        </Transition>
-        </div>
-
         <!-- Separate Running Instance pill -->
-        <button class="status-pill" :class="{ running: activeIds.length > 0 }" :title="statusText"
+        <button v-if="!showSettingsModal&&(!desktopShell || activeIds.length)" class="status-pill" :class="{ running: activeIds.length > 0 }" :title="statusText"
                 @click="activeIds.length ? go('instance', { id: activeIds.at(-1), tab: 'logs' }) : go('library')">
           <span class="dot" :class="{ on: activeIds.length > 0 }"></span>
           <span class="truncate">{{ statusText }}</span>
         </button>
 
-        <button class="tb-arrow" :title="t('hideSidebarTitle')" @click="settings.hideSidebar = !settings.hideSidebar"><PanelRight :size="15" /></button>
-        <div class="win-controls">
+        <button v-if="!visualStage" class="tb-arrow" :aria-label="lang==='ru'?'Поиск и команды':'Search & commands'" title="Ctrl + K" @click="openPalette"><Search :size="16" /></button>
+        <button v-if="!showSettingsModal&&(route.name==='project'||route.name==='browse')" class="tb-arrow" :aria-expanded="contextPanelOpen" :title="sidebarMode==='filters'?t('filters'):sidebarMode==='project'?t('tabContent'):t('friendsTitle')" @click="toggleContextPanel"><PanelRight :size="16" /></button>
+        <div v-if="!compactSurface" class="win-controls">
           <button class="win-btn" :aria-label="t('minimizeWindow')" @click="appWin?.minimize()"><Minus :size="16" /></button>
           <button class="win-btn" :aria-label="t('maximizeWindow')" @click="toggleMax"><Square :size="13" /></button>
           <button class="win-btn close" :aria-label="t('closeLauncher')" @click="closeWindow()"><X :size="17" /></button>
@@ -4704,164 +5148,56 @@ watch(currentLogText, async () => {
     </header>
 
     <!-- ============ Left nav ============ -->
-    <nav class="navbar">
-      <button class="nav-btn" :class="{ active: navActive === 'home' }" :title="t('navHome')" @click="go('home')"><Play :size="22" style="margin-left:2px" /></button>
-      <button class="nav-btn" :class="{ active: navActive === 'browse' }" :title="t('navBrowse')" @click="openBrowse()"><Compass :size="22" /></button>
-      <button class="nav-btn" :class="{ active: navActive === 'library' }" :title="t('navLibrary')" @click="go('library')"><Library :size="22" /></button>
-      <div v-if="instances.length" class="nav-divider"></div>
-      <div class="nav-instances">
-        <button
-          v-for="inst in instances.filter(item => !item.hidden).slice(0, 6)" :key="inst.id" class="nav-inst"
-          :class="{ selected: route.name === 'instance' && route.id === inst.id, running: isRunning(inst.id) }"
-          :style="{ background: inst.iconUrl ? 'transparent' : colorFor(inst.id) }" :title="inst.name"
-          @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })"
-        ><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></button>
-      </div>
-      <button class="nav-btn" :title="t('navCreate')" @click="openCreate"><Plus :size="22" /></button>
-      <Transition name="fade">
-        <div v-if="pinnedServers.length" class="nav-divider"></div>
-      </Transition>
-      <TransitionGroup v-if="pinnedServers.length" name="nav-pop" tag="div" class="nav-instances">
-        <button
-          v-for="srv in pinnedServers.slice(0, 6)" :key="srv.id" class="nav-inst nav-srv"
-          :class="{ selected: activeServerModal?.id === srv.id, running: srv.instanceId && isRunning(srv.instanceId) }"
-          :style="{ background: srv.iconUrl ? 'transparent' : colorFor(srv.id) }" :title="`${srv.title} (${srv.address})${serverMeta[srv.slug]?.online != null ? ' · ' + t('serverOnlineNow', { n: serverMeta[srv.slug].online.toLocaleString('ru-RU') }) : ''}`"
-          @click="openPinnedServer(srv)"
-        >
-          <img v-if="srv.iconUrl" :src="srv.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
-          <template v-else>{{ srv.title.charAt(0).toUpperCase() }}</template>
-          <span class="nav-srv-badge"><Globe :size="9" /></span>
-        </button>
-      </TransitionGroup>
-      <div class="nav-spacer"></div>
-      <button class="nav-btn" :class="{ active: showSettingsModal }" :title="t('navSettings')" @click="openSettings()"><Settings :size="22" /></button>
-      <button class="nav-avatar" :title="activeUsername" @click="showAccountModal = true">
-        <img v-if="settings.customAvatar" :src="settings.customAvatar" alt="" />
-        <div v-else-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
-        <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
-        <span v-if="!settings.customAvatar && !elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
-      </button>
+    <button v-if="desktopShell && navMenu" class="pc-menu-scrim" tabindex="-1" aria-hidden="true" @click="closeNav(true)"></button>
+    <nav id="pc-main-nav" class="navbar pc-app-menu" v-show="navMenu" :aria-label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @keydown="onAppMenuKey" @keydown.esc.stop.prevent="closeNav(true)" @focusout="e=>{if(navMenu && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget!==navTrigger)closeNav()}">
+      <button class="nav-btn" @click="aboutOpen=true;closeNav()"><Info :size="15"/><span>{{lang==='ru'?'О Planet Craft':'About Planet Craft'}}</span></button>
+      <button class="nav-btn" :disabled="!tauri||checkingAppUpdate" @click="closeNav(true);checkAppUpdate(true)"><RefreshCw :size="15"/><span>{{lang==='ru'?'Проверить обновления':'Check for updates'}}</span></button>
+      <button class="nav-btn" :disabled="!tauri" @click="closeNav(true);openFolder('')"><FolderOpen :size="15"/><span>{{lang==='ru'?'Открыть папку данных':'Open data folder'}}</span></button>
+      <button class="nav-btn" :disabled="!appWin" @click="closeNav();appWin.minimize().catch(e=>notify(e,'error'))"><Minus :size="15"/><span>{{t('minimizeWindow')}}</span></button>
+      <button class="nav-btn" :disabled="!appWin" @click="closeNav();closeWindow()"><X :size="15"/><span>{{lang==='ru'?'Выйти':'Quit'}}</span></button>
     </nav>
 
     <!-- ============ Content ============ -->
-    <div class="contents" :class="{ 'hide-sb': settings.hideSidebar }">
-      <main ref="viewportRef" class="viewport" :class="{ 'viewport-home': route.name === 'home' }">
-        <Transition name="page" mode="out-in">
+    <div v-show="!showSettingsModal || settingsHomeVisible" :inert="showSettingsModal" class="contents" :class="{ 'hide-sb': !contextPanelOpen, 'pc-docked': workStage && contextPanelOpen && sidebarMode!=='general' }">
+      <main ref="viewportRef" class="viewport pc-view-switch" :style="{'--pc-page-direction':viewDirection}" :class="{ 'viewport-home': route.name === 'home' }">
+        <Transition :css="false" @enter="enterPage" @leave="leavePage">
           <!-- ---------- HOME ---------- -->
-          <section v-if="route.name === 'home'" key="home" class="page">
-            <div class="home-hero">
-              <GlassLens v-if="glassEnabled" :bezel="32" :strength="66" />
-              <div class="home-hero-text">
-                <h1 class="home-hero-title">{{ t('welcomeBack', { name: activeUsername }) }}</h1>
-                <p class="secondary small" style="margin:0.25rem 0 0">{{ instances.length ? `${t('navLibrary')}: ${instances.length}` : t('noInstancesYet') }}</p>
-              </div>
-              <div class="row gap-2" style="flex-wrap:wrap">
-                <button class="btn" @click="openBrowse()"><Compass :size="16" /> {{ t('navBrowse') }}</button>
-                <button class="btn brand" @click="openCreate"><Plus :size="16" /> {{ t('createInstanceBtn') }}</button>
-              </div>
-            </div>
+          <CommandSurface v-if="route.name==='home'" :resize-label="appWin?compactWindowLabel:''" @resize-window="toggleWindowSize" ref="homeSurface" key="home" :fit-ready="homeDataReady&&settings.onboarded&&!showSettingsModal&&!settingsGeometryPending" @content-height="fitCommandContent" :ru="lang==='ru'" :items="searchItems" :lookup="searchRemote" :logo="tintedLogoUrl" @choose="chooseSearch" :builds="quickBuilds" :commands="centerCommands" :recent="tasks.slice(0,4)"
+            @command="runCenterCommand" @play="id=>play(instById(id))" @stop="id=>stop(instById(id))"
+            @inspect="id=>{selectedId=id;go('instance',{id,tab:'content'})}" @folder="id=>openFolder('instances/'+id)" @favorite="toggleFavorite"><template #tasks><TaskIndicator :summary="activitySummary" :lang="lang" @open="go('tasks')"/></template></CommandSurface>
 
-            <div class="section-head">
-              <h2>{{ t('continuePlaying') }}</h2>
-              <button v-if="instances.length" class="btn quiet sm" @click="go('library')">{{ t('navLibrary') }} <ChevronRight :size="14" /></button>
-            </div>
-            <div v-if="!recentInstances.length" class="empty home-empty">
-              <Box :size="40" class="secondary" />
-              <p>{{ t('noInstancesYet') }}</p>
-              <button class="btn brand" @click="openCreate"><Plus :size="16" /> {{ t('createInstanceBtn') }}</button>
-            </div>
-            <div v-else class="inst-grid" :class="{ 'compact-list': settings.compactLibrary }">
-              <div v-for="(inst, index) in recentInstances" :key="inst.id" class="inst-card" tabindex="0" @keydown.enter.self="go('instance', { id: inst.id, tab: 'content' })" :class="{ featured: index === 0 }" @click="go('instance', { id: inst.id, tab: 'content' })">
-                <div class="inst-icon" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), overflow: 'hidden' }"><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></div>
-                <div class="grow">
-                  <div class="contrast xbold truncate">{{ inst.name }}</div>
-                  <div class="secondary small truncate">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
-                  <div class="secondary xs inst-time">
-                    <span>{{ phaseLabel(inst.id) || (inst.lastPlayed ? fmtRel(inst.lastPlayed) : t('neverPlayed')) }}</span>
-                    <span v-if="settings.showPlaytime && inst.playtimeMs"><Clock aria-hidden="true" :size="12" /> {{ fmtPlaytime(inst.playtimeMs) }}</span>
-                  </div>
-                </div>
-                <button v-if="!isRunning(inst.id)" class="play-fab" :disabled="inst.installing" :aria-label="t('play') + ' · ' + inst.name"  :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
-                <button v-else class="play-fab stop" :disabled="launches[inst.id]?.stopped" :aria-label="t('stop') + ' · ' + inst.name" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
-              </div>
-            </div>
-
-            <div v-for="(sec, index) in [
-              { title: t('popularMods'), items: popular, type: 'mod', sort: 'downloads' },
-              { title: t('newMods'), items: newMods, type: 'mod', sort: 'newest' },
-              { title: t('popularModpacks'), items: popularModpacks, type: 'modpack', sort: 'downloads' },
-              { title: t('popularShaders'), items: popularShaders, type: 'shader', sort: 'downloads' },
-            ]" :key="sec.title">
-              <div class="section-head" style="margin-top:2rem">
-                <h2>{{ sec.title }}</h2>
-                <button class="btn quiet sm" @click="openBrowse(null, sec.type, sec.sort)">{{ t('seeAll') }} <ChevronRight :size="14" /></button>
-              </div>
-              <div v-if="!sec.items.length && !shelfLoading[sec.type + sec.sort]" class="row gap-3 secondary small">
-                {{ t('shelfUnavailable') }}
-                <button class="btn quiet sm" @click="loadPopular(sec.type + sec.sort)"><RefreshCw :size="14" /> {{ t('shelfRetry') }}</button>
-              </div>
-              <div v-else-if="!sec.items.length" class="popular-grid-4">
-                <div v-for="n in 4" :key="n" class="pop-card skeleton" style="height:11.5rem"></div>
-              </div>
-              <div v-else class="pop-shelf" :class="{ 'pop-shelf-right': index % 2 === 1 }" tabindex="0" :aria-label="sec.title">
-                <div class="pop-track">
-                  <button v-for="(h, cardIndex) in [...sec.items, ...sec.items]" :key="cardIndex" type="button"
-                          class="pop-card" :class="{ 'pop-copy': cardIndex >= sec.items.length }"
-                          :aria-hidden="cardIndex >= sec.items.length || undefined"
-                          :tabindex="cardIndex >= sec.items.length ? -1 : undefined" @click="openProject(h.slug)">
-                    <img v-if="h.icon_url" :src="h.icon_url" alt="" loading="lazy" class="pop-icon" />
-                    <div v-else class="pop-icon ph"><Box :size="26" /></div>
-                    <div class="contrast xbold truncate pop-title">{{ h.title }}</div>
-                    <div class="secondary xs truncate" style="width:100%">{{ t('byAuthor', { author: h.author }) }}</div>
-                    <div class="pop-dl"><Download :size="11" /> {{ fmtCount(h.downloads) }}</div>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
+          <!-- ---------- FRIENDS ---------- -->
+          <FriendsSurface v-else-if="route.name==='friends'" key="friends" :state="friendsState" :status="friendsStatus" :server-online="friendsOnlineCount"
+            :lang="lang" :t="t" v-model:draft="friendInput" :username="activeUsername" :handle="friendHandle" :share-busy="shareBusy" :profile-open="!!activeFriendProfile"
+            :display-name="friendDisplayName" :avatar="friendAvatar" :ely-skin="friendElySkin" :relative="fmtRel" :loader-name="loaderName"
+            @back="histIdx>0?back():go('home')" @account="showAccountModal=true" @settings="openSettings('profile')"
+            @profile="name=>friendProfileName=name" @copy="name=>copyText(name)" @add="addFriend"
+            @request="(type,from)=>{if((type==='accept'||type==='decline') && friendsState.requests.includes(from)) sendSocialAction({t:type,from})}"
+            @import="i=>{if(friendsStatus==='online' && !shareBusy && friendsState.inbox.some(x=>x.id===i.id))importFromInbox(i)}"
+            @dismiss-share="id=>sendSocialAction({t:'inbox_clear',id})"/>
 
           <!-- ---------- LIBRARY ---------- -->
-          <section v-else-if="route.name === 'library'" key="library" class="page">
-            <div class="row gap-3" style="margin-bottom:1rem">
-              <div class="input-icon grow"><Search :size="16" /><input v-model="libSearch" class="input" :placeholder="t('searchInstances')" /></div>
-              <select v-model="libLoader" class="input" style="width:11rem">
-                <option value="">{{ t('allLoaders') }}</option>
-                <option value="fabric">Fabric</option>
-                <option value="forge">Forge</option>
-                <option value="neoforge">NeoForge</option>
-                <option value="forgeoptifine">ForgeOptiFine</option>
-                <option value="optifine">OptiFine</option>
-                <option value="quilt">Quilt</option>
-                <option value="vanilla">Vanilla</option>
-              </select>
-              <button class="btn brand" @click="openCreate"><Plus :size="16" /> {{ t('createShort') }}</button>
-            </div>
-            <div v-if="!libraryList.length" class="empty">
-              <Box :size="40" class="secondary" />
-              <p>{{ t('noInstancesFound') }}</p>
-            </div>
-            <div v-else class="inst-grid" :class="{ 'compact-list': settings.compactLibrary }">
-              <div v-for="inst in libraryList" :key="inst.id" class="inst-card" tabindex="0" @keydown.enter.self="go('instance', { id: inst.id, tab: 'content' })" @click="selectedId = inst.id; go('instance', { id: inst.id, tab: 'content' })">
-                <div class="inst-icon" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), overflow: 'hidden' }"><img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template></div>
-                <div class="grow">
-                  <div class="contrast xbold truncate">{{ inst.name }}</div>
-                  <div class="secondary small truncate">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
-                  <div class="secondary xs inst-time">
-                    <span>{{ phaseLabel(inst.id) || (inst.lastPlayed ? fmtRel(inst.lastPlayed) : t('neverPlayed')) }}</span>
-                    <span v-if="settings.showPlaytime && inst.playtimeMs"><Clock aria-hidden="true" :size="12" /> {{ fmtPlaytime(inst.playtimeMs) }}</span>
-                  </div>
-                </div>
-                <button v-if="!isRunning(inst.id)" class="play-fab" :disabled="inst.installing" :aria-label="t('play') + ' · ' + inst.name"  :title="t('play')" @click.stop="play(inst)"><Play :size="18" /></button>
-                <button v-else class="play-fab stop" :disabled="launches[inst.id]?.stopped" :aria-label="t('stop') + ' · ' + inst.name" :title="t('stop')" @click.stop="stop(inst)"><Square :size="14" fill="currentColor" /></button>
-              </div>
-            </div>
+          <section v-else-if="route.name === 'library'" key="library" class="page library-stage">
+            <WorkspaceLibrary :defaults="{memoryMb:settings.memoryMb,javaPath:settings.javaPath}" :sync-view="inst=>({remote:liveViews[inst.livePack?.id]?.revision,error:!!liveSyncErrors[inst.id]})" :items="libraryList" :total="instances.filter(i => !i.hidden).length" :selected-id="selectedId"
+              v-model:query="libSearch" v-model:loader="libLoader" v-model:version-filter="libVersion" :available-versions="libraryVersionOptions" :title-for-slug="titleForSlug" @preview-content="resolveContentMetadata" :lang="lang" :compact="settings.compactLibrary"
+                :launch-locked="bootPending||!diskReady||savingVersion||!!backingUpWorld||!!modOperation||liveApplyCount>0"
+              :show-playtime="settings.showPlaytime" :running="isRunning" :stopping="id => !!launches[id]?.stopped" :launch-operation="id=>launches[id]?.operation||''"
+              :phase="phaseLabel" :fmt-rel="fmtRel" :fmt-playtime="fmtPlaytime" :loader-name="loaderName" :color-for="colorFor" :t="t"
+              @create="openCreate" @import="showCreate = true; openImportStep()"
+              @open="inst => { selectedId = inst.id; go('instance', {id:inst.id,tab:'content'}) }"
+              @back="histIdx > 0 ? back() : go('home')" @launch="play($event)" @stop="stop($event)" />
           </section>
+
+          <!-- ---------- TASKS ---------- -->
+          <TasksSurface v-else-if="route.name==='tasks'" key="tasks" :tasks="tasks" :sessions="activitySessions" :lang="lang" :format-bytes="fmtBytes" :format-speed="fmtSpeed"
+            @transfer="controlPack" @cancel="cancelLocalTask" @dismiss="removeTask" @clear-done="tasks=tasks.filter(x=>x.status!=='done')"
+            @stop="id=>stop(instById(id))" @logs="id=>go('instance',{id,tab:'logs'})" @back="histIdx>0?back():go('home')"/>
 
           <!-- ---------- INSTANCE ---------- -->
           <section
             v-else-if="route.name === 'instance' && routeInstance"
             :key="'inst-' + routeInstance.id"
-            class="page"
+            class="page instance-page"
             @dragenter.prevent="onInstanceDragEnter"
             @dragover.prevent="onInstanceDragOver"
             @dragleave="onInstanceDragLeave"
@@ -4873,14 +5209,14 @@ watch(currentLogText, async () => {
                 <div>{{ t('dropFilesHint') }}</div>
               </div>
             </div>
-            <div class="inst-header">
-              <div class="inst-icon big" :style="{ background: routeInstance.iconUrl ? 'var(--surface-3)' : colorFor(routeInstance.id) }">
+            <header class="inst-header" data-instance-header>
+              <div class="inst-icon big" :data-pc-shared="'instance:'+routeInstance.id+':icon'">
                 <img v-if="routeInstance.iconUrl" :src="routeInstance.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
-                <template v-else>{{ routeInstance.name.charAt(0).toUpperCase() }}</template>
+                <Box v-else :size="19" :stroke-width="1.6" aria-hidden="true" />
               </div>
               <div class="grow">
-                <h1 class="page-title" style="margin:0">{{ routeInstance.name }}</h1>
-                <div class="secondary row gap-2" style="margin-top:0.25rem">
+                <h1 class="page-title" :data-pc-shared="'instance:'+routeInstance.id+':title'" style="margin:0">{{ routeInstance.name }}</h1>
+                <div class="instance-profile">
                   <span v-if="tagIcons[routeInstance.loader]" class="tag-svg" :style="{ color: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }" v-html="tagIcons[routeInstance.loader]"></span>
                   <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }"></span>
                   {{ loaderName(routeInstance.loader) }} {{ routeInstance.version }}
@@ -4889,19 +5225,19 @@ watch(currentLogText, async () => {
                 </div>
               </div>
               <button v-if="routeInstance.installing" class="btn brand lg" disabled><RefreshCw :size="18" class="spin" /> {{ t('installingBtn') }}</button>
-              <button v-else-if="!isRunning(routeInstance.id)" class="btn brand lg" @click="play(routeInstance)"><Play :size="18" /> {{ t('play') }}</button>
+              <button v-else-if="!isRunning(routeInstance.id)" class="btn brand lg pc-chromatic-play" :disabled="bootPending||!diskReady||savingVersion||!!backingUpWorld||!!modOperation||liveApplyCount>0" @click="play(routeInstance)"><Play :size="18" /> {{ t('play') }}</button>
               <button v-else class="btn red lg" :disabled="launches[routeInstance.id]?.stopped" @click="stop(routeInstance)"><Square :size="14" fill="currentColor" /> {{ t('stop') }}</button>
-              <button class="btn icon lg" :title="t('shareCodeBtn')" @click="copyShareCode(routeInstance)"><LinkIcon :size="18" /></button>
-              <button class="btn icon lg" :title="t('openFolder')" @click="openFolder(`instances/${routeInstance.id}`)"><FolderOpen :size="18" /></button>
-            </div>
+              <button class="btn icon lg" :aria-label="t('shareCodeBtn')" :title="t('shareCodeBtn')" @click="copyShareCode(routeInstance)"><LinkIcon :size="18" /></button>
+              <button class="btn icon lg" :aria-label="t('openFolder')" :title="t('openFolder')" @click="openFolder(`instances/${routeInstance.id}`)"><FolderOpen :size="18" /></button>
+            </header>
 
-            <div class="tabs">
-              <button class="tab" :class="{ active: instTab === 'content' }" @click="setInstTab('content')">{{ t('tabContent') }}</button>
-              <button class="tab" :class="{ active: instTab === 'worlds' }" @click="setInstTab('worlds')">{{ t('tabWorlds') }}</button>
-              <button class="tab" :class="{ active: instTab === 'servers' }" @click="setInstTab('servers')">{{ t('tabServers') }}</button>
-              <button class="tab" :class="{ active: instTab === 'logs' }" @click="setInstTab('logs')">{{ t('tabLogs') }}</button>
-              <button class="tab" :class="{ active: instTab === 'options' }" @click="setInstTab('options')">{{ t('tabOptions') }}</button>
-            </div>
+            <nav class="tabs" :aria-label="lang === 'ru' ? 'Разделы сборки' : 'Instance sections'">
+              <button class="tab" :aria-pressed="instTab === 'content'" :class="{ active: instTab === 'content' }" @click="setInstTab('content')">{{ t('tabContent') }}</button>
+              <button class="tab" :aria-pressed="instTab === 'worlds'" :class="{ active: instTab === 'worlds' }" @click="setInstTab('worlds')">{{ t('tabWorlds') }}</button>
+              <button class="tab" :aria-pressed="instTab === 'servers'" :class="{ active: instTab === 'servers' }" @click="setInstTab('servers')">{{ t('tabServers') }}</button>
+              <button class="tab" :aria-pressed="instTab === 'logs'" :class="{ active: instTab === 'logs' }" @click="setInstTab('logs')">{{ t('tabLogs') }}</button>
+              <button class="tab" :aria-pressed="instTab === 'options'" :class="{ active: instTab === 'options' }" @click="setInstTab('options')">{{ t('tabOptions') }}</button>
+            </nav>
 
             <Transition name="fade" mode="out-in">
               <div v-if="instTab === 'content'" key="tab-content">
@@ -4916,11 +5252,11 @@ watch(currentLogText, async () => {
                     <RefreshCw v-if="routeInstance.installing" :size="16" class="spin brand-text" />
                   </div>
                 </div>
-                <div class="row gap-3" style="margin-bottom:1rem; flex-wrap:wrap">
-                  <div class="pill-group">
-                    <button v-for="k in CONTENT_KINDS" :key="k.id" class="pill" :class="{ active: contentKind === k.id }" @click="setContentKind(k.id)">{{ k.label }}</button>
-                  </div>
-                  <div class="input-icon grow" style="min-width:150px"><Search :size="16" /><input v-model="contentSearch" class="input" :placeholder="t('searchContent')" /></div>
+                <div class="row instance-toolbar">
+                  <select class="input instance-kind" :aria-label="lang === 'ru' ? 'Тип контента' : 'Content type'" :value="contentKind" @change="setContentKind($event.target.value)">
+                    <option v-for="k in CONTENT_KINDS" :key="k.id" :value="k.id">{{ k.label }}</option>
+                  </select>
+                  <div class="input-icon grow"><Search :size="16" /><input v-model="contentSearch" type="search" class="input" :aria-label="t('searchContent')" :placeholder="t('searchContent')" /></div>
                   <button class="btn" :title="t('checkUpdates')" :disabled="checkingUpdates" @click="checkUpdates(routeInstance, true)">
                     <ArrowUpCircle :size="16" :class="{ spin: checkingUpdates }" /> {{ t('checkUpdates') }}
                   </button>
@@ -4945,74 +5281,53 @@ watch(currentLogText, async () => {
                 <div v-if="tabEnabledIncompatible.length" class="target-banner incompat-banner">
                   <Info :size="16" class="incompat-icon" />
                   <span class="grow contrast bold">{{ t('incompatibleBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabEnabledIncompatible.length }) }}</span>
-                  <button class="btn sm incompat-btn" @click="disableAllIncompatible(routeInstance)">
+                  <button class="btn sm incompat-btn" :disabled="disablingIncompatible || isBusy || isRunning(routeInstance.id) || updatingFiles.length > 0" @click="disableAllIncompatible(routeInstance)">
                     {{ t('disableIncompatible') }}
                   </button>
                 </div>
-                <div v-if="contentKind === 'mods' && missingDeps.length" class="target-banner dep-warn-banner">
+                <div v-if="contentKind==='mods' && depsReadFailed" class="target-banner dep-warn-banner dep-read-error" role="status">
+                  <AlertCircle :size="16" class="dep-warn-icon" />
+                  <span class="grow contrast">{{lang==='ru'?'Не удалось проверить зависимости.':'Could not check dependencies.'}}</span>
+                  <button type="button" class="btn sm" :disabled="checkingDeps||installingDeps" @click="checkMissingDeps(routeInstance)">{{lang==='ru'?'Повторить':'Retry'}}</button>
+                </div>
+                <div v-if="contentKind === 'mods' && ownDependencyView && missingDeps.length" class="target-banner dep-warn-banner">
                   <AlertCircle :size="16" class="dep-warn-icon" />
                   <div class="grow" style="min-width:0">
                     <div class="contrast bold">{{ t('missingDepsBanner', { n: missingDeps.length }) }}</div>
                     <div class="secondary xs truncate">{{ missingDeps.map(d => d.title).join(', ') }}</div>
                   </div>
-                  <button class="btn brand sm compact-action-btn" :disabled="installingDeps" @click="installAllMissingDeps(routeInstance)">
+                  <button class="btn brand sm compact-action-btn" :disabled="installingDeps || checkingDeps || depsReadFailed || isBusy || isRunning(routeInstance.id) || routeInstance.installing" @click="installAllMissingDeps(routeInstance)">
                     <RefreshCw v-if="installingDeps" :size="14" class="spin" />
                     <Download v-else :size="14" />
                     {{ installingDeps ? t('installingDeps') : t('installMissingDeps') }}
                   </button>
                 </div>
-                <div v-if="contentLoading" class="empty"><RefreshCw :size="28" class="spin secondary" /></div>
-                <div v-else-if="!filteredContent.length" class="empty">
-                  <Box :size="40" class="secondary" />
+                <div v-if="contentLoading" class="empty instance-empty" role="status" :aria-label="lang === 'ru' ? 'Загрузка содержимого' : 'Loading content'"><RefreshCw :size="19" class="spin secondary" /></div>
+                <div v-else-if="contentError" class="empty instance-empty instance-read-error" role="status"><AlertCircle :size="19"/><p>{{lang==='ru'?'Не удалось загрузить содержимое.':'Could not load content.'}}</p><button class="btn" type="button" @click="refreshContent()">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
+                <div v-else-if="!filteredContent.length" class="empty instance-empty">
+                  <Box :size="20" class="secondary" />
                   <p>{{ contentList.length ? t('nothingFound') : t('emptyHere') }}</p>
                   <button v-if="!contentList.length" class="btn" @click="addContent">{{ t('findContent') }}</button>
                 </div>
-                <div v-else class="content-list">
-                  <div v-for="c in filteredContent" :key="c.file_name" class="content-row" :class="{ disabled: !c.enabled }">
-                    <img v-if="iconForFile(c.file_name)" :src="iconForFile(c.file_name)" alt="" decoding="async" class="content-ico content-ico-img" />
-                    <div v-else class="content-ico"><Box :size="20" /></div>
-                    <div class="grow" style="min-width:0">
-                      <div
-                        v-if="slugForFile(c.file_name)"
-                        class="contrast bold truncate content-title-link"
-                        :title="t('openModPageHint')"
-                        @click="openProject(slugForFile(c.file_name))"
-                      >
-                        <span class="truncate">{{ c.file_name.replace(/\.disabled$/, '') }}</span>
-                        <ExternalLink :size="13" class="secondary" style="flex-shrink:0" />
-                      </div>
-                      <div v-else class="contrast bold truncate selectable">{{ c.file_name.replace(/\.disabled$/, '') }}</div>
-                      <div class="secondary xs truncate">
-                        <template v-if="updateForFile(c.file_name)">{{ updateForFile(c.file_name).title }} · </template>
-                        <template v-else-if="incompatForFile(c.file_name)">{{ incompatForFile(c.file_name).title }} · </template>{{ fmtSize(c.size) }}
-                      </div>
-                    </div>
-                    <span v-if="incompatForFile(c.file_name)" class="incompat-badge">
-                      {{ t('incompatibleBadge', { ver: routeInstance.version }) }}
-                    </span>
-                    <template v-if="updateForFile(c.file_name)">
-                      <button class="btn icon sm" :title="t('whatsNew')" @click="changelogModal = updateForFile(c.file_name)">
-                        <FileText :size="15" />
-                      </button>
-                      <button class="btn brand sm" style="white-space:nowrap; flex-shrink:0" :disabled="updatingFiles.includes(c.file_name)" @click="applyUpdate(updateForFile(c.file_name))">
-                        <RefreshCw v-if="updatingFiles.includes(c.file_name)" :size="14" class="spin" />
-                        <ArrowUpCircle v-else :size="14" />
-                        {{ updatingFiles.includes(c.file_name) && modPct(c.file_name) ? `${modPct(c.file_name)}%` : `${t('updateBtn')} ${formatUpdateDiff(updateForFile(c.file_name), routeInstance.version)}` }}
-                      </button>
-                    </template>
-                    <button class="toggle" role="switch" :aria-checked="c.enabled" :aria-label="c.file_name" :class="{ on: c.enabled }" :title="c.enabled ? t('disable') : t('enable')" @click="toggleContent(c)"></button>
-                    <button class="btn quiet icon sm" :title="t('delete')" @click="removeContent(c)"><Trash2 :size="16" /></button>
-                  </div>
-                </div>
+                <InstanceContentTable v-else :key="contentKind" :view-key="'files:'+routeInstance.id+':'+contentKind"
+                  :items="filteredContent" :updates="tabUpdates" :incompatible="tabIncompatible" :version="routeInstance.version"
+                  :lang="lang" :t="t" :icon-for="iconForFile" :slug-for="slugForFile" :title-for-file="titleForFile" :size-label="fmtSize"
+                  :diff-label="formatUpdateDiff" :pct-for="modPct" :updating="updatingFiles"
+                  :locked="!contentReady || isBusy || isRunning(routeInstance.id) || routeInstance.installing"
+                  @open="(slug,view)=>contentTableCurrent(view)&&openProject(slug)"
+                  @changelog="(update,view)=>{if(contentTableCurrent(view))changelogModal=update}"
+                  @update="(update,view)=>contentTableCurrent(view)&&applyUpdate(update)"
+                  @toggle="(file,view)=>contentTableCurrent(view)&&toggleContent(file)"
+                  @remove="(file,view)=>contentTableCurrent(view)&&removeContent(file)" />
               </div>
 
               <div v-else-if="instTab === 'worlds'" key="tab-worlds" class="col gap-4">
-                <div class="card">
+                <section class="card instance-group">
                   <div class="row space-between" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem">
                     <div class="panel-title row gap-2" style="margin:0"><Globe :size="18" /> {{ t('worldsTitle') }}</div>
                     <div class="row gap-2">
                       <button class="btn sm" @click="openFolder('backups')"><Archive :size="14" /> {{ t('openBackupsFolder') }}</button>
-                      <button class="btn quiet icon sm" @click="loadWorldsAndShots(routeInstance)"><RefreshCw :size="15" :class="{ spin: worldsLoading }" /></button>
+                      <button class="btn quiet icon sm" :aria-label="lang === 'ru' ? 'Обновить список миров' : 'Refresh worlds'" @click="loadWorldsAndShots(routeInstance)"><RefreshCw :size="15" :class="{ spin: worldsLoading }" /></button>
                     </div>
                   </div>
                   <div class="secondary xs" style="margin-bottom:.6rem">
@@ -5020,7 +5335,8 @@ watch(currentLogText, async () => {
                     <span v-if="routeInstance.lastWorldBackup"> · {{ t('lastWorldBackup', { date: fmtRel(routeInstance.lastWorldBackup) }) }}</span>
                   </div>
                   <div v-if="worldsLoading" class="empty" style="padding:1.5rem"><RefreshCw :size="24" class="spin secondary" /></div>
-                  <div v-else-if="!worldsList.length" class="secondary small">{{ t('noWorlds') }}</div>
+                  <div v-else-if="worldsError" class="instance-read-error row gap-2" role="status"><span>{{lang==='ru'?'Не удалось загрузить миры.':'Could not load worlds.'}}</span><button class="btn sm" type="button" @click="loadWorldsAndShots(routeInstance)">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
+                    <div v-else-if="!worldsList.length" class="secondary small">{{ t('noWorlds') }}</div>
                   <div v-else class="worlds-grid">
                     <div v-for="w in worldsList" :key="w.folder" class="world-card">
                       <img v-if="w.icon_url" :src="w.icon_url" alt="" class="world-ico" />
@@ -5036,9 +5352,9 @@ watch(currentLogText, async () => {
                       </button>
                     </div>
                   </div>
-                </div>
+                </section>
 
-                <div class="card">
+                <section class="card instance-group">
                   <div class="row space-between" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem">
                     <div class="panel-title row gap-2" style="margin:0"><Camera :size="18" /> {{ t('screenshotsTitle') }}</div>
                     <button class="btn sm" @click="openFolder(settings.sharedData !== false ? 'screenshots' : `instances/${routeInstance.id}/screenshots`)">
@@ -5046,18 +5362,19 @@ watch(currentLogText, async () => {
                     </button>
                   </div>
                   <div v-if="screenshotsLoading" class="empty" style="padding:1.5rem"><RefreshCw :size="24" class="spin secondary" /></div>
-                  <div v-else-if="!screenshotsList.length" class="secondary small">{{ t('noScreenshots') }}</div>
+                  <div v-else-if="screenshotsError" class="instance-read-error row gap-2" role="status"><span>{{lang==='ru'?'Не удалось загрузить снимки.':'Could not load screenshots.'}}</span><button class="btn sm" type="button" @click="loadWorldsAndShots(routeInstance)">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
+                    <div v-else-if="!screenshotsList.length" class="secondary small">{{ t('noScreenshots') }}</div>
                   <div v-else class="shot-grid">
-                    <div v-for="s in screenshotsList" :key="s.name" class="shot-card" @click="lightboxShot = s">
+                    <button type="button" v-for="s in screenshotsList" :key="s.name" class="shot-card" @click="lightboxShot = s">
                       <img :src="s.data_url" :alt="s.name" loading="lazy" />
-                      <div class="shot-cap">{{ s.name }}</div>
-                    </div>
+                      <span class="shot-cap">{{ s.name }}</span>
+                    </button>
                   </div>
-                </div>
+                </section>
               </div>
 
               <div v-else-if="instTab === 'servers'" key="tab-servers" class="col gap-3">
-                <div class="card">
+                <section class="card instance-group">
                   <div class="panel-title row gap-2"><Server :size="18" /> {{ t('serversTitle') }}</div>
                   <div class="row gap-2" style="margin-bottom:0.85rem; flex-wrap:wrap">
                     <input v-model="newServerForm.name" class="input" style="flex:1; min-width:140px" :placeholder="t('serverNamePh')" @keydown.enter="addServer(routeInstance)" />
@@ -5074,7 +5391,7 @@ watch(currentLogText, async () => {
                         <div class="contrast bold truncate">{{ srv.name }}</div>
                         <div class="secondary xs truncate selectable">{{ srv.address }}</div>
                       </div>
-                      <button class="btn brand sm" :disabled="isRunning(routeInstance.id) || routeInstance.installing" @click="play(routeInstance, srv.address)">
+                      <button class="btn brand sm" :disabled="isRunning(routeInstance.id) || routeInstance.installing || bootPending || !diskReady || savingVersion || !!backingUpWorld || !!modOperation || liveApplyCount>0" @click="play(routeInstance, srv.address)">
                         <Play :size="14" /> {{ t('connectBtn') }}
                       </button>
                       <button class="btn quiet icon sm" :title="t('delete')" @click="removeServer(routeInstance, idx)">
@@ -5082,32 +5399,31 @@ watch(currentLogText, async () => {
                       </button>
                     </div>
                   </div>
-                </div>
+                </section>
               </div>
 
               <div v-else-if="instTab === 'logs'" key="tab-logs">
-                <div class="logs-toolbar">
-                  <div class="row gap-2">
-                    <label class="row gap-2 small"><input type="checkbox" v-model="followLogs" /> {{ t('followLogs') }}</label>
-                    <button class="btn sm" :disabled="!currentLogText" @click="copyCurrentLog"><Copy :size="14" /> {{ t('copyLog') }}</button>
-                    <button class="btn sm" :disabled="!currentLogText" @click="saveCurrentLog"><Download :size="14" /> {{ t('saveLog') }}</button>
-                    <button class="btn quiet sm" :disabled="!currentLogText" @click="clearCurrentLog"><Trash2 :size="14" /> {{ t('clearLog') }}</button>
-                  </div>
-                </div>
                 <div v-if="crashHint" class="crash-banner">
-                  <AlertCircle :size="18" style="color:#ff7b7b; flex-shrink:0; margin-top:2px" />
+                  <AlertCircle :size="18" style="color:var(--pc-danger-ink); flex-shrink:0; margin-top:2px" />
                   <div class="grow">
                     <div class="contrast bold small">{{ t('crashDetected') }}</div>
-                    <div class="small" style="color:#ffd4d4; margin-top:0.15rem">{{ crashHint }}</div>
+                    <div class="small" style="color:var(--color-base); margin-top:0.15rem">{{ crashHint }}</div>
                     <div v-if="crashInfo?.culprit" style="margin-top:0.5rem">
                       <button class="btn sm incompat-btn" @click="disableCulpritMod(crashInfo.culprit)">
                         {{ t('disableCulpritMod', { name: crashInfo.culprit.title || crashInfo.culprit.file_name }) }}
                       </button>
                     </div>
                   </div>
-                  <button class="btn quiet icon sm" @click="crashDismissed = { ...crashDismissed, [routeInstance.id]: true }"><X :size="14" /></button>
+                  <button class="btn quiet icon sm" :aria-label="t('close')" @click="crashDismissed = { ...crashDismissed, [routeInstance.id]: true }"><X :size="14" /></button>
                 </div>
-                <pre class="logs-box selectable">{{ currentLogText || t('logsPlaceholder') }}</pre>
+                <InstanceLogViewer :key="routeInstance.id" :view-key="'log:'+routeInstance.id" :text="currentLogText" :lang="lang" :follow="followLogs" :placeholder="t('logsPlaceholder')">
+                  <template #footer>
+                    <label class="row gap-2 small"><input type="checkbox" v-model="followLogs" /> {{ t('followLogs') }}</label>
+                    <button class="btn sm" :disabled="!currentLogText" @click="copyCurrentLog"><Copy :size="14" /> {{ t('copyLog') }}</button>
+                    <button class="btn sm" :disabled="!currentLogText" @click="saveCurrentLog"><Download :size="14" /> {{ t('saveLog') }}</button>
+                    <button class="btn quiet sm" :disabled="!currentLogText" @click="clearCurrentLog"><Trash2 :size="14" /> {{ t('clearLog') }}</button>
+                  </template>
+                </InstanceLogViewer>
               </div>
 
               <div v-else key="tab-options" class="options">
@@ -5250,7 +5566,7 @@ watch(currentLogText, async () => {
                   <div class="row gap-2" style="flex-wrap:wrap">
                     <button class="btn" @click="duplicateCurrentInstance(routeInstance)"><Copy :size="15" /> {{ t('duplicateBtn') }}</button>
                     <button class="btn" @click="copyShareCode(routeInstance)"><LinkIcon :size="15" /> {{ t('shareCodeBtn') }}</button>
-                    <button class="btn" @click="exportCurrentMrpack(routeInstance)"><Package :size="15" /> {{ t('exportMrpackBtn') }}</button>
+                    <button class="btn" :disabled="exportingMrpack||isBusy||routeInstance.installing" @click="exportCurrentMrpack(routeInstance)"><Package :size="15" /> {{ t('exportMrpackBtn') }}</button>
                     <button class="btn" @click="routeInstance.hidden = true; go('library')"><EyeOff :size="15" /> {{ t('hideInstanceBtn') }}</button>
                   </div>
                 </div>
@@ -5264,341 +5580,147 @@ watch(currentLogText, async () => {
           </section>
 
           <!-- ---------- BROWSE ---------- -->
-          <section v-else-if="route.name === 'browse'" key="browse" class="page">
-            <div ref="browsePillsRef" class="browse-pills" role="tablist">
-              <div
-                class="browse-pill-indicator"
-                :class="{ ready: browsePill.ready }"
-                :style="{
-                  left: browsePill.left + 'px',
-                  top: browsePill.top + 'px',
-                  width: browsePill.width + 'px',
-                  height: browsePill.height + 'px',
-                  opacity: browsePill.visible ? 1 : 0,
-                }"
-              />
-              <button
-                v-for="pt in PROJECT_TYPES"
-                :key="pt.id"
-                :ref="el => setBrowsePillBtnRef(pt.id, el)"
-                type="button"
-                role="tab"
-                :aria-selected="projectType === pt.id"
-                class="browse-pill"
-                :class="{ active: projectType === pt.id }"
-                @click="setType(pt.id)"
-              >{{ pt.label }}</button>
-            </div>
-
-            <div v-if="targetInstance && canInstallHere" class="target-banner">
-              <Download :size="16" class="brand-text" />
-              <span>{{ t('installingInto') }}</span>
-              <select v-model="targetId" class="input" style="min-width:14rem; max-width:22rem; width:auto; height:2rem">
-                <option v-for="i in instances" :key="i.id" :value="i.id">{{ i.name }} ({{ loaderName(i.loader) }} {{ i.version }})</option>
-              </select>
-              <button class="btn quiet sm icon" :title="t('scanContent')" :disabled="scanning" @click="scanInstalled(targetInstance, true)">
-                <RefreshCw :size="15" :class="{ spin: scanning }" />
-              </button>
-            </div>
-            <div v-else-if="projectType === 'datapack'" class="target-banner warn">
-              <Info :size="16" />
-              <span>{{ t('datapackWarn') }}</span>
-            </div>
-
-            <div v-if="projectType === 'minecraft_java_server'" class="row gap-2" style="margin-bottom:.75rem;flex-wrap:wrap">
-              <button v-for="source in [{ id:'all', name:lang === 'ru' ? 'Все источники' : 'All sources' }, { id:'planet', name:'Planet Craft' }, { id:'modrinth', name:'Modrinth' }, { id:'saved', name:lang === 'ru' ? 'Мои серверы' : 'My servers' }]"
-                      :key="source.id" class="btn sm" :class="{ brand: serverSource === source.id }"
-                      @click="serverSource = source.id; fCategories = []; refilter()">{{ source.name }}</button>
-            </div>
-            <div class="input-icon" style="margin-bottom:0.75rem">
-              <Search :size="16" />
-              <input v-model="query" class="input" style="height:2.75rem" :placeholder="projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Поиск серверов…' : 'Search servers…') : t('searchModrinth')" @input="scheduleSearch" @keydown.enter="refilter" />
-            </div>
-
-            <div class="row gap-3 browse-controls">
-              <button v-if="projectType === 'mod'" class="btn sm" @click="openUrl('https://www.curseforge.com/minecraft/search?class=mc-mods&search=' + encodeURIComponent(query.trim()))">
-                CurseForge <ExternalLink :size="14" />
-              </button>
-              <div v-if="!localServerSearch" class="row gap-2 small">{{ t('sortLabel') }}
-                <div class="cselect">
-                  <button type="button" class="input select-compact cselect-btn" @click.stop="openDropdown = openDropdown === 'sort' ? null : 'sort'">
-                    <span>{{ sortLabelText }}</span>
-                    <ChevronDown :size="14" class="cselect-chev" :class="{ open: openDropdown === 'sort' }" />
-                  </button>
-                  <div v-if="openDropdown === 'sort'" class="cselect-menu">
-                    <button v-for="o in sortOptions" :key="o.value" type="button" class="cselect-opt" :class="{ active: sortBy === o.value }"
-                            @click="sortBy = o.value; openDropdown = null">{{ o.label }}</button>
-                  </div>
+          <section v-else-if="route.name === 'browse'" key="browse" class="page cat-stage">
+            <div class="cat-surface">
+              <header class="cat-searchbar">
+                <button class="cat-glyph cat-back" type="button" :aria-label="lang === 'ru' ? 'Назад' : 'Back'" @click="histIdx > 0 ? back() : go('home')"><ChevronLeft :size="18"/></button>
+                <Search class="cat-search-icon" :size="16" aria-hidden="true"/>
+                <input v-model="query" type="search" class="cat-query" :aria-label="t('navBrowse')" :placeholder="projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Поиск серверов…' : 'Search servers…') : t('searchModrinth')" @input="scheduleSearch" @keydown.enter="refilter">
+                <select class="cat-kind" :aria-label="lang === 'ru' ? 'Тип контента' : 'Content type'" :value="projectType" @change="setType($event.target.value)"><option v-for="pt in PROJECT_TYPES" :key="pt.id" :value="pt.id">{{ pt.label }}</option></select>
+                <button type="button" class="cat-glyph" :aria-expanded="contextPanelOpen" :aria-label="t('filters')" :title="t('filters')" @click="toggleContextPanel"><Sliders :size="16"/></button>
+              </header>
+              <div v-if="(targetInstance && (canInstallHere || projectType === 'minecraft_java_server')) || projectType === 'minecraft_java_server' || projectType === 'datapack' || hasFilters" class="cat-tools">
+                <div v-if="targetInstance && (canInstallHere || projectType === 'minecraft_java_server')" class="cat-target">
+                  <label for="ws-target">{{ projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Сборка для запуска' : 'Play with') : t('installingInto') }}</label>
+                  <select id="ws-target" :value="targetInstance.id" @change="targetId=$event.target.value" class="cat-select"><option v-for="i in instances" :key="i.id" :value="i.id">{{ i.name }} · {{ loaderName(i.loader) }} {{ i.version }}</option></select>
+                  <button v-if="canInstallHere" type="button" class="cat-glyph" :title="t('scanContent')" :aria-label="t('scanContent')" :disabled="scanning" @click="scanInstalled(targetInstance, true)"><RefreshCw :size="13" :class="{spin:scanning}"/></button>
+                </div>
+                <p v-else-if="projectType === 'datapack'" class="cat-note"><Info :size="14" />{{ t('datapackWarn') }}</p>
+                <select v-if="projectType === 'minecraft_java_server'" class="cat-select" :value="serverSource" :aria-label="lang === 'ru' ? 'Источник серверов' : 'Server source'" @change="serverSource=$event.target.value;fCategories=[];refilter()">
+                  <option v-for="source in [{id:'all',name:lang === 'ru' ? 'Все источники' : 'All sources'},{id:'planet',name:'Planet Craft'},{id:'modrinth',name:'Modrinth'},{id:'saved',name:lang === 'ru' ? 'Мои серверы' : 'My servers'}]" :key="source.id" :value="source.id">{{ source.name }}</option>
+                </select>
+                <div v-if="hasFilters" class="cat-filters" :aria-label="t('filters')">
+                  <button v-for="v in fVersions" :key="'v'+v" type="button" :aria-label="t('reset')+': '+v" @click="toggleIn(fVersions,v)">{{ v }} <X :size="10"/></button>
+                  <button v-for="l in fLoaders" :key="'l'+l" type="button" :aria-label="t('reset')+': '+loaderName(l)" @click="toggleIn(fLoaders,l)">{{ loaderName(l) }} <X :size="10"/></button>
+                  <button v-for="c in fCategories" :key="'c'+c" type="button" :aria-label="t('reset')+': '+tagLabel(c)" @click="toggleIn(fCategories,c)">{{ tagLabel(c) }} <X :size="10"/></button>
+                  <button v-if="fEnv.client" type="button" @click="fEnv.client=false;refilter()">{{ t('envClient') }} <X :size="10"/></button>
+                  <button v-if="fEnv.server" type="button" @click="fEnv.server=false;refilter()">{{ t('envServer') }} <X :size="10"/></button>
+                  <button type="button" class="cat-reset" @click="resetFilters">{{ t('reset') }}</button>
                 </div>
               </div>
-              <div class="row gap-2 small">{{ t('showCountLabel') }}
-                <div class="cselect">
-                  <button type="button" class="input select-compact cselect-btn" @click.stop="openDropdown = openDropdown === 'limit' ? null : 'limit'">
-                    <span>{{ limit }}</span>
-                    <ChevronDown :size="14" class="cselect-chev" :class="{ open: openDropdown === 'limit' }" />
-                  </button>
-                  <div v-if="openDropdown === 'limit'" class="cselect-menu">
-                    <button v-for="n in [10, 20, 50, 100]" :key="n" type="button" class="cselect-opt" :class="{ active: limit === n }"
-                            @click="limit = n; openDropdown = null">{{ n }}</button>
-                  </div>
+              <WorkspaceCatalogResults :hits="hits" :total="totalHits" :busy="loadingHits" :error="browseLoadError" :type="projectType" :lang="lang"
+                :view-key="JSON.stringify([projectType,query,sortBy,page,limit,targetId,serverSource,fVersions,fLoaders,fCategories,fEnv])"
+                :target="targetInstance" :installing="installing" :installed="installedSet" :can-install="canInstallHere"
+                :server-meta="serverMeta" :invoke="invoke" :ui="{t, fmtCount, fmtRel, env: envLabel, tags: allHitTags, tagLabel, loaderName, pct:modPct}"
+                @retry="refilter" @open="openProject" @copy="copyServerIp" @add-server="addBrowseServer" @play-server="playBrowseServer"
+                @open-author="name => openUrl('https://modrinth.com/user/' + encodeURIComponent(name))"
+                @install="installCatalogHit" @install-pack="installCatalogHit" />
+              <footer class="cat-foot">
+                <div class="cat-context"><Library :size="14"/><span>{{ t('navBrowse') }}</span><span v-if="!loadingHits && !browseLoadError" class="cat-total">· {{ fmtCount(totalHits) }}</span></div>
+                <div class="cat-footer-tools">
+                  <select v-if="!localServerSearch" v-model="sortBy" class="cat-select" :aria-label="t('sortLabel')"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+                  <select v-model.number="limit" class="cat-select cat-limit" :aria-label="t('showCountLabel')"><option v-for="n in [10,20,50,100]" :key="n" :value="n">{{ t('showCountLabel') }} {{ n }}</option></select>
+                  <button v-if="projectType === 'mod'" type="button" class="cat-external" @click="openUrl('https://www.curseforge.com/minecraft/search?class=mc-mods&search=' + encodeURIComponent(query.trim()))">CurseForge <ExternalLink :size="12"/></button>
+                  <nav v-if="hits.length && totalPages>1" class="cat-paging" :aria-label="lang === 'ru' ? 'Страницы каталога' : 'Catalog pages'">
+                    <button class="cat-glyph" type="button" :aria-label="lang === 'ru' ? 'Предыдущая страница' : 'Previous page'" :disabled="page===0 || loadingHits" @click="goBrowsePage(page-1)"><ChevronLeft :size="15"/></button>
+                    <select class="cat-select" :value="page+1" :aria-label="lang === 'ru' ? 'Перейти на страницу' : 'Go to page'" :disabled="loadingHits" @change="goBrowsePage(Number($event.target.value)-1)"><option v-for="p in pageItems.filter(n=>typeof n==='number')" :key="p" :value="p">{{ p }} / {{ totalPages }}</option></select>
+                    <button class="cat-glyph" type="button" :aria-label="lang === 'ru' ? 'Следующая страница' : 'Next page'" :disabled="page+1>=totalPages || loadingHits" @click="goBrowsePage(page+1)"><ChevronRight :size="15"/></button>
+                  </nav>
                 </div>
-              </div>
-              <div class="grow"></div>
-              <div class="pager">
-                <button class="pg" :disabled="page === 0" @click="goBrowsePage(page - 1)"><ChevronLeft :size="16" /></button>
-                <template v-for="(p, i) in pageItems" :key="i">
-                  <span v-if="p === '…'" class="secondary">…</span>
-                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="goBrowsePage(p - 1)">{{ p }}</button>
-                </template>
-                <button class="pg" :disabled="page + 1 >= totalPages" @click="goBrowsePage(page + 1)"><ChevronRight :size="16" /></button>
-              </div>
-            </div>
-
-            <div v-if="loadingHits && !hits.length" class="hit-list">
-              <div v-for="n in 6" :key="n" class="hit skeleton" style="height:8rem"></div>
-            </div>
-            <div v-else-if="!hits.length" class="empty"><Search :size="40" class="secondary" /><p>{{ t('nothingFound') }}</p></div>
-            <div v-else class="hit-list" :class="{ dim: loadingHits }">
-              <article v-for="h in hits" :key="h.slug" class="hit" @click="h.isCustom ? copyServerIp(h) : openProject(h.slug)">
-                <img v-if="h.icon_url" :src="h.icon_url" alt="" decoding="async" class="hit-icon" />
-                <div v-else class="hit-icon ph"><Box :size="36" /></div>
-
-                <template v-if="projectType === 'minecraft_java_server'">
-                  <div class="hit-body">
-                    <div class="row space-between" style="align-items:flex-start; gap:0.75rem">
-                      <div class="row gap-2 grow" style="min-width:0; align-items:baseline">
-                        <h3 class="hit-title truncate">{{ h.title }}</h3>
-                        <ExternalLink :size="14" class="hit-ext secondary" />
-                      </div>
-                      <div class="server-actions">
-                        <button class="srv-add-btn" :title="t('copyIpBtn')" @click.stop="copyServerIp(h)">
-                          <Copy :size="15" />
-                        </button>
-                        <button class="srv-add-btn" :title="t('addServerBtn')" @click.stop="addBrowseServer(h)">
-                          <Plus :size="16" />
-                        </button>
-                        <button class="btn srv-play-btn" :disabled="!targetInstance" @click.stop="playBrowseServer(h)">
-                          <Play :size="14" /> {{ t('play') }}
-                        </button>
-                      </div>
-                    </div>
-                    <p class="hit-desc clamp-2">{{ h.description }}</p>
-                    <div class="hit-tags srv-meta-row">
-                      <span class="srv-online">
-                        <span class="srv-dot"></span>
-                        {{ serverMeta[h.slug]?.online != null ? serverMeta[h.slug].online.toLocaleString('ru-RU') : '—' }}
-                      </span>
-                      <span v-if="serverMeta[h.slug]?.plays != null" class="srv-plays">
-                        <Play :size="12" /> {{ serverMeta[h.slug].plays.toLocaleString('ru-RU') }}
-                      </span>
-                      <span v-if="serverMeta[h.slug]?.latencyMs != null" class="srv-ping">
-                        {{ serverMeta[h.slug].latencyMs }} {{ lang === 'ru' ? 'мс' : 'ms' }}
-                      </span>
-                      <span v-for="c in allHitTags(h).slice(0, 3)" :key="c" class="tag" :class="'tag-' + c">
-                        {{ tagLabel(c) }}
-                      </span>
-                      <span v-if="extraServerTagsCount(h) > 0" class="tag tag-more">+{{ extraServerTagsCount(h) }}</span>
-                    </div>
-                  </div>
-                </template>
-
-                <template v-else>
-                  <div class="hit-body">
-                    <div class="row gap-2" style="align-items:baseline">
-                      <h3 class="hit-title truncate">{{ h.title }}</h3>
-                      <span v-if="h.author" class="secondary small truncate hit-author-wrap">
-                        <span>{{ lang === 'ru' ? 'от' : 'by' }}</span>
-                        <button
-                          type="button"
-                          class="hit-author-link"
-                          :title="`https://modrinth.com/user/${h.author}`"
-                          @click.stop="openUrl(`https://modrinth.com/user/${encodeURIComponent(h.author)}`)"
-                        >{{ h.author }}</button>
-                      </span>
-                      <ExternalLink :size="14" class="hit-ext secondary" />
-                    </div>
-                    <p class="hit-desc clamp-2">{{ h.description }}</p>
-                    <div class="hit-tags">
-                      <span v-if="envLabel(h)" class="tag">
-                        <Monitor v-if="h.server_side === 'unsupported'" :size="13" />
-                        <Server v-else-if="h.client_side === 'unsupported'" :size="13" />
-                        <Globe v-else :size="13" />
-                        {{ envLabel(h) }}
-                      </span>
-                      <span v-for="c in visibleTags(h)" :key="c" class="tag" :class="'tag-' + c">
-                        <span v-if="tagIcons[c]" class="tag-svg" v-html="tagIcons[c]"></span>
-                        {{ tagLabel(c) }}
-                      </span>
-                    </div>
-                  </div>
-                  <div class="hit-side">
-                    <button v-if="projectType === 'modpack'" class="btn hit-action-btn" :disabled="installing.includes(h.slug)"
-                            @click.stop="openModpackInstall(h.slug, h.title, null, h.icon_url || '')">
-                      <RefreshCw v-if="installing.includes(h.slug)" :size="15" class="spin" />
-                      <Download v-else :size="15" />
-                      {{ t('installModpack') }}
-                    </button>
-                    <div v-else-if="canInstallHere" class="mod-dl-wrap">
-                      <button class="btn hit-action-btn" :class="{ installed: installedSet.has(h.slug) }" :disabled="installing.includes(h.slug) || !targetInstance"
-                              @click.stop="onInstallClick(h.slug, projectType, h.title, h.icon_url || '')">
-                        <RefreshCw v-if="installing.includes(h.slug)" :size="15" class="spin" />
-                        <Check v-else-if="installedSet.has(h.slug)" :size="15" />
-                        <Plus v-else :size="15" />
-                        {{ installing.includes(h.slug) ? (modPct(h.slug) ? `${modPct(h.slug)}%` : t('installingBtn')) : installedSet.has(h.slug) ? t('installed') : t('install') }}
-                      </button>
-                      <div v-if="installing.includes(h.slug)" class="mod-pbar"><div class="mod-pbar-fill" :style="{ width: (modPct(h.slug) || 10) + '%' }"></div></div>
-                    </div>
-                    <div class="hit-stats">
-                      <div class="hit-stats-top">
-                        <span class="row gap-1 contrast bold"><Download :size="15" /> {{ fmtCount(h.downloads) }}</span>
-                        <span class="row gap-1 secondary"><Heart :size="15" /> {{ fmtCount(h.follows) }}</span>
-                      </div>
-                      <span class="row gap-1 secondary small"><Clock :size="14" /> {{ fmtRel(h.date_modified) }}</span>
-                    </div>
-                  </div>
-                </template>
-              </article>
-            </div>
-
-            <div v-if="hits.length" class="row" style="justify-content:center; margin-top:1rem">
-              <div class="pager">
-                <button class="pg" :disabled="page === 0" @click="goBrowsePage(page - 1)"><ChevronLeft :size="16" /></button>
-                <template v-for="(p, i) in pageItems" :key="i">
-                  <span v-if="p === '…'" class="secondary">…</span>
-                  <button v-else class="pg" :class="{ cur: p === page + 1 }" @click="goBrowsePage(p - 1)">{{ p }}</button>
-                </template>
-                <button class="pg" :disabled="page + 1 >= totalPages" @click="goBrowsePage(page + 1)"><ChevronRight :size="16" /></button>
-              </div>
+              </footer>
             </div>
           </section>
 
           <!-- ---------- PROJECT ---------- -->
-          <section v-else-if="route.name === 'project'" :key="'proj-' + route.slug" class="page">
-            <div v-if="projectLoading || !project" class="empty"><RefreshCw :size="28" class="spin secondary" /></div>
-            <template v-else>
-              <div class="proj-head">
-                <img v-if="project.icon_url" :src="project.icon_url" alt="" class="proj-icon" />
-                <div v-else class="proj-icon ph"><Box :size="48" /></div>
-                <div class="grow">
-                  <h1 class="page-title" style="margin:0">{{ project.title }}</h1>
-                  <p class="secondary" style="margin:0.25rem 0 0.5rem">{{ project.description }}</p>
-                  <div class="row gap-4 small" style="flex-wrap:wrap">
-                    <span class="row gap-1 contrast bold"><Download :size="16" /> {{ t('downloadsCount', { n: fmtCount(project.downloads) }) }}</span>
-                    <span class="row gap-1 contrast bold"><Heart :size="16" /> {{ t('followersCount', { n: fmtCount(project.followers) }) }}</span>
-                    <span v-if="project.author" class="row gap-1 secondary"><User :size="15" /> {{ t('creatorLabel') }} <b class="contrast">{{ project.author }}</b></span>
-                    <span v-if="envLabel(project)" class="tag">
-                      <Monitor v-if="project.server_side === 'unsupported'" :size="13" />
-                      <Server v-else-if="project.client_side === 'unsupported'" :size="13" />
-                      <Globe v-else :size="13" />
-                      {{ envLabel(project) }}
-                    </span>
-                    <span v-for="l in (project.loaders || []).filter(l => !HIDDEN_TAGS.has(l))" :key="'pl-' + l" class="tag" :class="'tag-' + l">
-                      <span v-if="tagIcons[l]" class="tag-svg" v-html="tagIcons[l]"></span>
-                      <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${l}, var(--color-secondary))` }"></span>
-                      {{ tagLabel(l) }}
-                    </span>
-                    <span v-for="c in (project.categories || []).filter(c => !HIDDEN_TAGS.has(c) && !LOADER_IDS.includes(c)).slice(0, 4)" :key="'pc-' + c" class="tag">
-                      <span v-if="tagIcons[c]" class="tag-svg" v-html="tagIcons[c]"></span>{{ tagLabel(c) }}
-                    </span>
+          <section v-else-if="route.name === 'project'" :key="'proj-'+route.slug" class="page cat-stage project-stage">
+            <div class="cat-surface project-surface">
+              <header class="cat-searchbar project-toolbar">
+                <button class="cat-glyph cat-back" type="button" :aria-label="lang === 'ru' ? 'Назад' : 'Back'" @click="histIdx>0 ? back() : go('browse')"><ChevronLeft :size="18"/></button>
+                <span>{{ t('navBrowse') }}</span><ChevronRight :size="13" aria-hidden="true"/><strong>Modrinth</strong>
+                <button v-if="project" class="cat-glyph project-info" type="button" :aria-label="lang==='ru'?'Информация о проекте':'Project information'" :aria-expanded="contextPanelOpen" @click="toggleContextPanel"><Info :size="17"/></button>
+              </header>
+              <div v-if="projectLoading" class="ws-empty" role="status"><RefreshCw :size="20" class="spin"/>{{ lang==='ru'?'Загрузка проекта…':'Loading project…' }}</div>
+              <div v-else-if="!project" class="ws-empty" role="status"><AlertCircle :size="21"/><strong>{{ lang==='ru'?'Не удалось загрузить проект':'Could not load project' }}</strong><button class="cat-action" type="button" @click="loadProject(route.slug)">{{ lang==='ru'?'Повторить':'Retry' }}</button></div>
+              <template v-else>
+                <div class="project-summary">
+                  <div class="project-name"><span class="project-glyph" :data-pc-shared="'project:'+project.slug+':icon'"><img v-if="project.icon_url" :src="project.icon_url" alt=""><Box v-else :size="23"/></span><h1 :data-pc-shared="'project:'+project.slug+':title'">{{ project.title }}</h1></div>
+                  <p v-if="project.description">{{ project.description }}</p>
+                  <div class="project-meta">
+                    <span v-if="project.author"><User :size="13"/>{{ project.author }}</span><span><Download :size="13"/>{{ fmtCount(project.downloads) }}</span><span><Heart :size="13"/>{{ fmtCount(project.followers) }}</span><span v-if="envLabel(project)"><Globe :size="13"/>{{ envLabel(project) }}</span>
+                    <details v-if="(project.loaders || []).length || (project.categories || []).length" class="project-tags"><summary>{{ lang==='ru'?'Метки проекта':'Project tags' }}</summary><div>
+                      <span v-for="l in (project.loaders||[]).filter(l=>!HIDDEN_TAGS.has(l))" :key="'l'+l">{{ tagLabel(l) }}</span>
+                      <span v-for="c in (project.categories||[]).filter(c=>!HIDDEN_TAGS.has(c)&&!LOADER_IDS.includes(c))" :key="'c'+c">{{ tagLabel(c) }}</span>
+                    </div></details>
                   </div>
                 </div>
-                <button v-if="project.project_type === 'modpack'" class="btn brand lg"
-                        :disabled="installing.includes(project.slug)" @click="openModpackInstall(project.slug, project.title, null, project.icon_url || '')">
-                  <RefreshCw v-if="installing.includes(project.slug)" :size="18" class="spin" />
-                  <Download v-else :size="18" />
-                  {{ t('installModpack') }}
-                </button>
-                <div v-else-if="['mod', 'resourcepack', 'shader'].includes(project.project_type)" class="mod-dl-wrap">
-                  <button class="btn brand lg"
-                          :disabled="installing.includes(project.slug) || !targetInstance" @click="onInstallClick(project.slug, project.project_type, project.title, project.icon_url || '')">
-                    <RefreshCw v-if="installing.includes(project.slug)" :size="18" class="spin" />
-                    <Check v-else-if="installedSet.has(project.slug)" :size="18" />
-                    <Download v-else :size="18" />
-                    {{ installing.includes(project.slug) ? (modPct(project.slug) ? `${modPct(project.slug)}%` : t('installingBtn')) : installedSet.has(project.slug) ? t('installed') : t('install') }}
+                <nav class="project-tabs" :aria-label="lang==='ru'?'Разделы проекта':'Project sections'">
+                  <button type="button" :aria-pressed="projectTab==='desc'" @click="projectTab='desc'">{{ t('projTabDesc') }}</button>
+                  <button v-if="project.gallery.length" type="button" :aria-pressed="projectTab==='gallery'" @click="projectTab='gallery'">{{ t('projTabGallery') }}</button>
+                  <button type="button" :aria-pressed="projectTab==='versions'" @click="projectTab='versions'">{{ t('projTabVersions',{n:projectVersions.length}) }}</button>
+                  <button type="button" :aria-pressed="projectTab==='deps'" @click="projectTab='deps'">{{ t('projTabDeps',{n:projectDepsTotal}) }}</button>
+                </nav>
+                <div class="project-body">
+                  <Transition name="fade" mode="out-in">
+                    <article v-if="projectTab==='desc'" key="p-desc" class="project-prose markdown selectable" @click="onBodyClick" v-html="projectHtml"></article>
+                    <div v-else-if="projectTab==='deps'" key="p-deps">
+                      <div v-if="!depsVersion" class="ws-empty"><p>{{ t('noCompatVersions') }}</p></div>
+                      <template v-else>
+                        <p class="project-deps-state">{{ lang==='ru'?'Зависимости версии':'Dependencies of version' }} {{ depsVersion.version_number || depsVersion.name }}<span v-if="projectDepsTotal>10"> · {{lang==='ru'?'Первые 10 из':'First 10 of'}} {{projectDepsTotal}}</span></p>
+                        <div v-if="projectDepsLoading" class="ws-empty" role="status"><RefreshCw class="spin" :size="18"/>{{lang==='ru'?'Загрузка зависимостей…':'Loading dependencies…'}}</div>
+                        <div v-else-if="!projectDepsTotal" class="ws-empty"><p>{{ t('noDeps') }}</p></div>
+                        <template v-else>
+                          <div v-if="projectDepsFailed" class="project-deps-state project-deps-error" role="status">{{lang==='ru'?'Не удалось получить сведения о части зависимостей.':'Some dependency details are unavailable.'}} <button class="cat-action" type="button" @click="loadProjectDependencies">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
+                          <div class="project-list">
+                            <component :is="d.slug?'button':'div'" v-for="d in projectDeps" :key="d.key" :type="d.slug?'button':undefined" class="project-list-item" @click="d.slug&&openProject(d.slug)">
+                              <span class="project-small-icon"><img v-if="d.icon_url" :src="d.icon_url" alt=""><Box v-else :size="15"/></span>
+                              <span class="project-row-copy"><strong>{{ d.title || d.label || (lang==='ru'?'Ссылка не указана':'No reference provided') }}</strong><small>{{ d.description || (d.failed?(lang==='ru'?'Сведения недоступны':'Details unavailable'):(d.projectId?'':lang==='ru'?'Ссылка на версию или файл':'Version or file reference')) }}</small></span>
+                              <span class="project-qualifier">{{ d.depType==='required'?t('depRequired'):d.depType==='optional'?t('depOptional'):d.depType==='incompatible'?(lang==='ru'?'Конфликт':'Incompatible'):d.depType }}</span><ChevronRight v-if="d.slug" :size="14"/>
+                            </component>
+                          </div>
+                        </template>
+                      </template>
+                    </div>
+                    <div v-else-if="projectTab==='gallery'" key="p-gal" class="project-gallery"><figure v-for="g in project.gallery" :key="g.url"><img :src="g.url" :alt="g.title||''" loading="lazy"/><figcaption v-if="g.title">{{ g.title }}</figcaption></figure></div>
+                    <div v-else key="p-vers">
+                      <label v-if="targetInstance && project.project_type!=='modpack'" class="project-match"><input v-model="onlyCompatible" type="checkbox">{{ t('onlyCompatible',{name:targetInstance.name,loader:loaderName(targetInstance.loader),version:targetInstance.version}) }}</label>
+                      <div v-if="!compatVersions.length" class="ws-empty"><p>{{ t('noCompatVersions') }}</p></div>
+                      <div v-else class="project-list"><div v-for="v in compatVersions.slice(0,60)" :key="v.id" class="project-list-item">
+                        <span class="project-vtype" :title="v.version_type">{{ v.version_type==='release'?'R':v.version_type==='beta'?'B':'A' }}</span>
+                        <span class="project-row-copy"><strong>{{ v.name||v.version_number }}</strong><small>{{ v.loaders.map(loaderName).join(', ') }} · {{ v.game_versions.slice(-4).join(', ') }} · {{ fmtDate(v.date_published) }}</small></span>
+                        <span class="project-qualifier"><Download :size="12"/>{{ fmtCount(v.downloads) }}</span>
+                        <button v-if="['mod','resourcepack','shader'].includes(project.project_type)" class="cat-action" type="button" :disabled="!targetInstance || projectInstallBusy" @click="isVersionInstalled(v)?askUninstall(project.slug,project.project_type,project.title):installVersion(v)">
+                          <RefreshCw v-if="installing.includes(v.id)" :size="13" class="spin"/><Check v-else-if="isVersionInstalled(v)" :size="13"/><Download v-else :size="13"/>{{ installing.includes(v.id)?(modPct(v.id)?modPct(v.id)+'%':t('installingBtn')):isVersionInstalled(v)?t('installed'):t('install') }}
+                        </button>
+                        <button v-else-if="project.project_type==='modpack'" class="cat-action" type="button" :disabled="projectInstallBusy" @click="openModpackInstall(project.slug,project.title,v.id,project.icon_url||'')"><RefreshCw v-if="installing.includes(v.id)" :size="13" class="spin"/><Download v-else :size="13"/>{{ t('installModpack') }}</button>
+                      </div></div>
+                    </div>
+                  </Transition>
+                </div>
+                <footer class="cat-foot project-foot">
+                  <div v-if="targetInstance && project.project_type!=='modpack'" class="cat-target">
+                    <label for="project-target">{{ ['mod','resourcepack','shader'].includes(project.project_type)?t('installingInto'):(lang==='ru'?'Сборка':'Instance') }}</label>
+                    <select id="project-target" :value="targetInstance.id" @change="targetId=$event.target.value" class="cat-select"><option v-for="i in instances" :key="i.id" :value="i.id">{{ i.name }} · {{ loaderName(i.loader) }} {{ i.version }}</option></select>
+                  </div>
+                  <span v-else class="cat-context"><Box :size="14"/>{{ currentType?.id===project.project_type ? currentType.label : 'Modrinth' }}</span>
+                  <button v-if="project.project_type==='modpack'" class="cat-action" type="button" :disabled="projectInstallBusy" @click="openModpackInstall(project.slug,project.title,null,project.icon_url||'')"><RefreshCw v-if="installing.includes(project.slug)" class="spin" :size="14"/><Download v-else :size="14"/>{{ t('installModpack') }}</button>
+                  <button v-else-if="['mod','resourcepack','shader'].includes(project.project_type)" class="cat-action" type="button" :disabled="projectInstallBusy || (!projectVersions.length&&!installedSet.has(project.slug))" @click="onInstallClick(project.slug,project.project_type,project.title,project.icon_url||'')">
+                    <RefreshCw v-if="installing.includes(project.slug)" :size="14" class="spin"/><Check v-else-if="installedSet.has(project.slug)" :size="14"/><Download v-else :size="14"/>{{ installing.includes(project.slug)?(modPct(project.slug)?modPct(project.slug)+'%':t('installingBtn')):installedSet.has(project.slug)?t('installed'):t('install') }}
                   </button>
-                  <div v-if="installing.includes(project.slug)" class="mod-pbar"><div class="mod-pbar-fill" :style="{ width: (modPct(project.slug) || 10) + '%' }"></div></div>
-                </div>
-              </div>
-
-              <div v-if="targetInstance && project.project_type !== 'modpack'" class="target-banner">
-                <Download :size="16" class="brand-text" /><span>{{ t('installingInto') }}</span>
-                <select v-model="targetId" class="input" style="min-width:14rem; max-width:22rem; width:auto; height:2rem">
-                  <option v-for="i in instances" :key="i.id" :value="i.id">{{ i.name }} ({{ loaderName(i.loader) }} {{ i.version }})</option>
-                </select>
-              </div>
-
-              <div class="tabs">
-                <button class="tab" :class="{ active: projectTab === 'desc' }" @click="projectTab = 'desc'">{{ t('projTabDesc') }}</button>
-                <button v-if="project.gallery.length" class="tab" :class="{ active: projectTab === 'gallery' }" @click="projectTab = 'gallery'">{{ t('projTabGallery') }}</button>
-                <button class="tab" :class="{ active: projectTab === 'versions' }" @click="projectTab = 'versions'">{{ t('projTabVersions', { n: projectVersions.length }) }}</button>
-                <button class="tab" :class="{ active: projectTab === 'deps' }" @click="projectTab = 'deps'">{{ t('projTabDeps', { n: projectDeps.length }) }}</button>
-              </div>
-
-              <Transition name="fade" mode="out-in">
-                <div v-if="projectTab === 'desc'" key="p-desc" class="card markdown selectable" @click="onBodyClick" v-html="projectHtml"></div>
-
-                <div v-else-if="projectTab === 'deps'" key="p-deps">
-                  <div v-if="!projectDeps.length" class="empty"><p>{{ t('noDeps') }}</p></div>
-                  <div v-else class="col gap-2">
-                    <div v-for="d in projectDeps" :key="d.id" class="dep-card" @click="openProject(d.slug)">
-                      <img v-if="d.icon_url" :src="d.icon_url" alt="" class="task-ico" />
-                      <div v-else class="task-ico ph"><Box :size="16" /></div>
-                      <div class="grow" style="min-width:0">
-                        <div class="contrast bold truncate">{{ d.title }}</div>
-                        <div class="secondary xs truncate">{{ d.description }}</div>
-                      </div>
-                      <span class="tag">{{ d.depType === 'required' ? t('depRequired') : t('depOptional') }}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-else-if="projectTab === 'gallery'" key="p-gal" class="gallery">
-                  <figure v-for="g in project.gallery" :key="g.url" class="shot">
-                    <img :src="g.url" alt="" loading="lazy" />
-                    <figcaption v-if="g.title" class="small secondary">{{ g.title }}</figcaption>
-                  </figure>
-                </div>
-
-                <div v-else key="p-vers">
-                  <label v-if="targetInstance && project.project_type !== 'modpack'" class="row gap-2 small" style="margin-bottom:0.75rem; cursor:pointer" @click="onlyCompatible = !onlyCompatible">
-                    <span class="checkbox" :class="{ checked: onlyCompatible }"><Check :size="14" /></span>
-                    {{ t('onlyCompatible', { name: targetInstance.name, loader: loaderName(targetInstance.loader), version: targetInstance.version }) }}
-                  </label>
-                  <div v-if="!compatVersions.length" class="empty"><p>{{ t('noCompatVersions') }}</p></div>
-                  <div v-else class="content-list">
-                    <div v-for="v in compatVersions.slice(0, 60)" :key="v.id" class="content-row">
-                      <span class="vtype" :class="v.version_type">{{ v.version_type === 'release' ? 'R' : v.version_type === 'beta' ? 'B' : 'A' }}</span>
-                      <div class="grow">
-                        <div class="contrast bold truncate">{{ v.name || v.version_number }}</div>
-                        <div class="secondary xs truncate">{{ v.loaders.map(loaderName).join(', ') }} · {{ v.game_versions.slice(-4).join(', ') }} · {{ fmtDate(v.date_published) }}</div>
-                      </div>
-                      <span class="secondary small row gap-1"><Download :size="13" /> {{ fmtCount(v.downloads) }}</span>
-                      <button v-if="['mod', 'resourcepack', 'shader'].includes(project.project_type)" class="btn sm" :disabled="installing.includes(v.id)" @click="isVersionInstalled(v) ? askUninstall(project.slug, project.project_type, project.title) : installVersion(v)">
-                        <RefreshCw v-if="installing.includes(v.id)" :size="14" class="spin" /><Check v-else-if="isVersionInstalled(v)" :size="14" /><Download v-else :size="14" /> {{ installing.includes(v.id) ? (modPct(v.id) ? `${modPct(v.id)}%` : t('installingBtn')) : isVersionInstalled(v) ? t('installed') : t('install') }}
-                      </button>
-                      <button v-else-if="project.project_type === 'modpack'" class="btn brand sm" :disabled="installing.includes(v.id)" @click="openModpackInstall(project.slug, project.title, v.id, project.icon_url || '')">
-                        <RefreshCw v-if="installing.includes(v.id)" :size="14" class="spin" /><Download v-else :size="14" /> {{ t('installModpack') }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </Transition>
-            </template>
+                </footer>
+              </template>
+            </div>
           </section>
 
         </Transition>
       </main>
 
-      <GlassLens v-if="glassEnabled && !settings.hideSidebar"
-                 class="sidebar-lens" :radius="20" :bezel="34" :strength="64" />
-
       <!-- ============ Right sidebar ============ -->
-      <aside v-show="!settings.hideSidebar" class="sidebar">
+      <Transition name="pc-panel"><aside v-if="sidebarMode && contextPanelOpen" data-pc-transition class="sidebar pc-context-panel" :aria-label="sidebarMode==='filters'?t('filters'):sidebarMode==='project'?t('tabContent'):t('friendsTitle')">
+        <div class="pc-panel-controls"><span class="pc-panel-heading">{{sidebarMode==='filters'?t('filters'):(lang==='ru'?'О проекте':'Project info')}}</span><button class="btn quiet icon sm" :aria-label="t('cancel')" @click="contextPanelOpen=false"><X :size="15"/></button></div>
         <!-- filters -->
         <template v-if="sidebarMode === 'filters'">
-          <div class="row" style="justify-content:space-between; margin-bottom:0.5rem">
-            <div class="panel-title" style="margin:0">{{ t('filters') }}</div>
-            <button v-if="hasFilters" class="btn quiet sm" @click="resetFilters">{{ t('reset') }}</button>
+          <div v-if="hasFilters" class="row" style="justify-content:flex-end; margin-bottom:0.5rem">
+            <button class="btn quiet sm" @click="resetFilters">{{ t('reset') }}</button>
           </div>
 
           <div v-if="projectType === 'minecraft_java_server'" class="fsec">
@@ -5696,815 +5818,31 @@ watch(currentLogText, async () => {
           </div>
         </template>
 
-        <!-- general -->
-        <template v-else>
-          <div class="panel-title">{{ t('playingAs') }}</div>
-          <div class="card side-card side-clickable row gap-3" @click="showAccountModal = true">
-            <div class="avatar">
-              <img v-if="settings.customAvatar" :src="settings.customAvatar" alt="" />
-              <div v-else-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
-              <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
-              <span v-if="!settings.customAvatar && !elySkinUrl">{{ activeUsername.charAt(0).toUpperCase() }}</span>
-            </div>
-            <div class="grow" style="min-width:0">
-              <div class="contrast xbold truncate">{{ activeUsername }} <span v-if="isPcSignedIn" class="secondary xs" style="font-weight:500">@{{ settings.pcLogin }}</span></div>
-              <div class="secondary xs">{{ settings.accountType === 'elyby' && settings.elyby ? t('elybyAccount') : t('offlineAccount') }}</div>
-            </div>
-          </div>
-
-          <div class="panel-title row" style="margin-top:1.25rem; justify-content:space-between">
-            <span>{{ t('friendsTitle') }}</span>
-            <span class="xs" :class="friendsStatus === 'online' ? 'brand-text' : 'secondary'">{{ t('friendsStatus_' + friendsStatus) }}<template v-if="friendsStatus === 'online' && friendsOnlineCount > 0"> · {{ t('friendsOnlineTotal', { n: friendsOnlineCount }) }}</template></span>
-          </div>
-          <div v-if="friendsStatus === 'off'" class="secondary small">
-            {{ t('friendsSetup') }} <button class="btn quiet sm" @click="openSettings('profile')">{{ t('settingsTitle') }}</button>
-          </div>
-          <template v-else>
-            <div class="row gap-2" style="margin-bottom:0.5rem">
-              <input v-model="friendInput" class="input" style="height:2rem" :placeholder="t('friendAddPlaceholder')" @keydown.enter="addFriend" />
-              <button class="btn brand sm icon" @click="addFriend"><Plus :size="14" /></button>
-            </div>
-            <div v-for="r in friendsState.requests" :key="'r' + r" class="card side-card row gap-2">
-              <div class="grow truncate"><span class="contrast bold">{{ r }}</span><div class="secondary xs">{{ t('friendWantsToAdd') }}</div></div>
-              <button class="btn brand sm icon" @click="friendsSend({ t: 'accept', from: r })"><Check :size="14" /></button>
-              <button class="btn quiet sm icon" @click="friendsSend({ t: 'decline', from: r })"><X :size="14" /></button>
-            </div>
-            <div v-for="i in friendsState.inbox" :key="i.id" class="card side-card row gap-2">
-              <div class="friend-ava sm">
-                <img :src="friendAvatar(i.from)" alt="" />
-              </div>
-              <div class="grow" style="min-width:0">
-                <div class="contrast bold small truncate">{{ i.instName || friendDisplayName(i.from) }}</div>
-                <div class="secondary xs truncate">
-                  {{ friendDisplayName(i.from) }}<template v-if="i.loader || i.mcVersion"> · {{ loaderName(i.loader) }} {{ i.mcVersion }}</template>
-                </div>
-              </div>
-              <button class="btn brand sm icon" :disabled="shareBusy" :title="t('shareImportBtn')" @click="importFromInbox(i)"><Download :size="14" /></button>
-              <button class="btn quiet sm icon" @click="friendsSend({ t: 'inbox_clear', id: i.id })"><X :size="14" /></button>
-            </div>
-            <div v-if="friendsStatus === 'auth_required'" class="card side-card col gap-2" style="padding:0.75rem">
-              <div class="xs secondary">{{ t('pcAuthNeedHint') }}</div>
-              <button class="btn brand sm" @click="openSettings('profile')">{{ t('pcAuthOpenBtn') }}</button>
-            </div>
-            <div v-else-if="!friendsState.friends.length" class="secondary small">{{ t('friendsEmpty') }}</div>
-            <div v-for="f in friendsState.friends" :key="f.name" class="card side-card side-clickable row gap-2" @click="friendProfileName = f.name">
-              <div class="friend-ava">
-                <div v-if="friendElySkin(f)" class="skin-head-ely" :style="{ backgroundImage: `url(${friendElySkin(f)})` }"></div>
-                <img v-else :src="friendAvatar(f.name, f.avatar)" alt="" />
-                <span class="friend-dot" :class="{ on: f.online }"></span>
-              </div>
-              <div class="grow" style="min-width:0">
-                <div class="row gap-1" style="min-width:0;align-items:center">
-                  <span class="contrast bold small truncate">{{ friendDisplayName(f) }}</span>
-                  <span v-if="f.accountType === 'elyby'" class="ely-badge" title="Ely.by">E</span>
-                </div>
-                <div class="xs truncate" :class="f.playing ? 'brand-text' : 'secondary'">
-                  {{ f.playing ? t('friendPlaying', { name: f.playing }) : f.online ? t('friendOnline') : (f.lastSeen ? t('friendLastSeen', { rel: fmtRel(f.lastSeen) }) : t('friendOffline')) }}
-                </div>
-              </div>
-              <button class="btn quiet sm icon" :title="t('friendQuickShareTitle')" @click.stop="friendProfileName = f.name"><LinkIcon :size="14" /></button>
-            </div>
-          </template>
-
-          <div class="panel-title" style="margin-top:1.25rem">{{ t('runningInstances') }}</div>
-          <div v-if="!activeIds.length && !showProgress" class="secondary small">{{ t('noActiveInstances') }}</div>
-          <div v-for="id in activeIds" :key="id" class="card side-card row gap-3">
-            <div class="inst-icon sm" :style="{ background: instById(id)?.iconUrl ? 'var(--surface-3)' : colorFor(id), overflow: 'hidden' }"><img v-if="instById(id)?.iconUrl" :src="instById(id).iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" /><template v-else>{{ (instById(id)?.name || '?').charAt(0).toUpperCase() }}</template></div>
-            <div class="grow">
-              <div class="contrast bold truncate">{{ instById(id)?.name }}</div>
-              <div class="brand-text xs">{{ phaseLabel(id) }}</div>
-            </div>
-            <button class="btn red-soft sm icon" :title="t('stop')" @click="stop(instById(id))"><Square :size="12" fill="currentColor" /></button>
-          </div>
-          <div v-if="showProgress" class="card side-card">
-            <div class="row" style="justify-content:space-between">
-              <span class="contrast bold small">{{ progressLabel }}</span><span class="secondary xs">{{ progress.done }} / {{ progress.total }}</span>
-            </div>
-            <div class="bar"><div class="bar-fill" :style="{ width: progressPct + '%' }"></div></div>
-          </div>
-
-          <div class="panel-title" style="margin-top:1.25rem">{{ t('quickActions') }}</div>
-          <button class="frow" @click="openCreate"><Plus :size="15" />{{ t('createInstanceBtn') }}</button>
-          <button class="frow" @click="openBrowse()"><Compass :size="15" />{{ t('findMods') }}</button>
-          <button class="frow" @click="openFolder('')"><FolderOpen :size="15" />{{ t('openMinecraftFolder') }}</button>
-        </template>
-      </aside>
+      </aside></Transition>
     </div>
 
 
-    <!-- ============ Modrinth-style Settings Modal ============ -->
-    <Transition name="modal">
-      <div v-if="showSettingsModal" class="modal-back" @click.self="showSettingsModal = false">
-        <div class="modal settings-modal" role="dialog" :aria-label="t('settingsTitle')">
-          <SeasonalScene v-if="settings.theme === 'seasonal'" class="seasonal-settings-scene" :animated="!effectsPaused" />
-          <div class="settings-modal-head">
-            <div class="modal-title">{{ t('settingsTitle') }}</div>
-            <button class="btn icon quiet sm round" :aria-label="t('cancel')" @click="showSettingsModal = false" ><X :size="18" /></button>
-          </div>
-          <div class="settings-modal-body">
-            <aside class="settings-nav">
-              <div class="settings-nav-scroll">
-                <input v-model="settingsQuery" type="search" class="input" :aria-label="t('searchPreferences')" :placeholder="t('searchPreferences')" @keydown.enter.prevent.stop="revealSetting(settingsResults[0])" @keydown.esc="clearSettingsSearch" />
-                <template v-if="settingsQuery.trim()">
-                  <div v-if="!settingsResults.length" class="secondary small">{{ t('nothingFoundSettings') }}</div>
-                  <button v-for="match in settingsResults" :key="match.key" class="settings-nav-item" @click="revealSetting(match)">{{ t(match.key) }}</button>
-                </template>
-                <template v-else>
-                <div class="settings-nav-group">{{ t('settingsGroupDisplay') }}</div>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'appearance' }" @click="settingsTab = 'appearance'">
-                  <Palette :size="16" /> {{ t('appearanceTitle') }}
-                </button>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'behavior' }" @click="settingsTab = 'behavior'">
-                  <Sliders :size="16" /> {{ t('settingsTabBehavior') }}
-                </button>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'language' }" @click="settingsTab = 'language'">
-                  <Languages :size="16" /> {{ t('languageTitle') }}
-                </button>
-
-                <div class="settings-nav-group">{{ t('settingsGroupAccount') }}</div>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'profile' }" @click="settingsTab = 'profile'">
-                  <User :size="16" /> {{ t('settingsTabProfile') }}
-                </button>
-                <div class="settings-nav-group">{{ t('settingsGroupGame') }}</div>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'java' }" @click="settingsTab = 'java'">
-                  <Coffee :size="16" /> {{ t('settingsTabJava') }}
-                </button>
-
-                <div class="settings-nav-group">{{ t('settingsGroupSystem') }}</div>
-                <button class="settings-nav-item" :class="{ active: settingsTab === 'resources' }" @click="settingsTab = 'resources'">
-                  <Gauge :size="16" /> {{ t('settingsTabResources') }}
-                </button>
-                </template>
-              </div>
-              <button class="settings-nav-foot settings-nav-foot-btn" :title="t('appChangelogBtn')" @click="openAppChangelog(appVersion)">
-                <img :src="tintedLogoUrl || '/logo.png'" alt="" class="settings-foot-logo" />
-                <div class="settings-foot-meta">
-                  <div class="xs contrast bold">Planet Craft {{ appVersion }}</div>
-                  <div class="xs secondary">{{ t('appChangelogBtn') }}</div>
-                </div>
-              </button>
-            </aside>
-
-            <div class="settings-pane">
-              <!-- APPEARANCE -->
-              <template v-if="settingsTab === 'appearance'">
-                <div class="settings-toggle-row">
-                  <div class="grow">
-                    <label class="bold contrast small" for="motion">{{ t('motionTitle') }}</label>
-                    <div class="secondary xs">{{ t('motionHelp') }}</div>
-                  </div>
-                  <select id="motion" class="input" style="width:auto" v-model="settings.motion">
-                    <option v-for="mode in motions" :key="mode" :value="mode">{{ t('motion_' + mode) }}</option>
-                  </select>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:.8rem">
-                  <div class="grow">
-                    <label class="bold contrast small" for="ui-scale">{{ t('uiScaleTitle') }}</label>
-                    <div class="secondary xs">{{ t('uiScaleDesc', { amount: appliedScale }) }}</div>
-                  </div>
-                  <select id="ui-scale" class="input" style="width:auto" v-model.number="settings.uiScale">
-                    <option v-for="scale in scales" :key="scale" :value="scale">{{ scale }}%</option>
-                  </select>
-                </div>
-                <div class="settings-sep"></div>
-                <div class="settings-block">
-                  <div class="settings-sec-title">{{ t('themeTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.85rem">{{ t('themeDesc') }}</div>
-                  <div class="theme-grid">
-                    <button v-for="th in [
-                      { id: 'dark', label: t('themeDark'), cls: 'prev-dark', icon: 'moon' },
-                      { id: 'light', label: t('themeLight'), cls: 'prev-light', icon: 'sun' },
-                      { id: 'oled', label: t('themeOled'), cls: 'prev-oled', icon: null },
-                      { id: 'liquid-glass', label: t('themeLiquidGlass'), cls: 'prev-glass', icon: 'sparkle' },
-                      { id: 'seasonal', label: t('themeSeasonal'), cls: 'prev-seasonal', icon: 'season' },
-                      { id: 'system', label: t('themeSystem'), cls: 'prev-dark', icon: null },
-                    ]" :key="th.id" class="theme-card" :class="{ active: (settings.theme || 'dark') === th.id }"
-                       :aria-pressed="(settings.theme || 'dark') === th.id" @click="settings.theme = th.id">
-                      <div class="theme-preview" :class="th.cls">
-                        <SeasonalScene v-if="th.id === 'seasonal'" :animated="false" />
-                        <div class="tp-box">
-                          <GlassLens v-if="th.id === 'liquid-glass'" :radius="8" :bezel="12" :strength="24" />
-                          <div class="tp-sq"></div>
-                          <div class="tp-lines">
-                            <div class="tp-l1"></div>
-                            <div class="tp-l2"></div>
-                          </div>
-                        </div>
-                      </div>
-                      <div class="theme-card-foot">
-                        <span class="theme-radio" :class="{ checked: (settings.theme || 'dark') === th.id }"></span>
-                        <span class="xs bold">{{ th.label }}</span>
-                        <Moon v-if="th.icon === 'moon'" :size="12" class="secondary" />
-                        <Sun v-else-if="th.icon === 'sun'" :size="12" class="secondary" />
-                        <Snowflake v-else-if="th.icon === 'season'" :size="12" class="secondary" />
-                        <Sparkles v-else-if="th.icon === 'sparkle'" :size="12" style="color:var(--color-brand)" />
-                      </div>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title">{{ t('accentColorLabel') }}</div>
-                  <div class="accent-dots" style="margin-top:0.5rem">
-                    <button v-for="col in ACCENT_PRESETS" :key="col" class="accent-dot" :aria-label="col" :aria-pressed="settings.accentColor === col"
-                            :class="{ active: (settings.accentColor || '#1bd96a') === col }"
-                            :style="{ background: col }" @click="settings.accentColor = col">
-                      <Check v-if="(settings.accentColor || '#1bd96a') === col" :size="14" />
-                    </button>
-                    <label class="accent-dot accent-custom" :class="{ active: !ACCENT_PRESETS.includes(settings.accentColor) }"
-                           :style="{ backgroundColor: settings.accentColor }">
-                      <Pipette :size="16" aria-hidden="true" />
-                      <input type="color" :aria-label="t('accentColorLabel')" :value="settings.accentColor"
-                             @input="previewAccent" @change="commitAccent" />
-                    </label>
-                    <input class="input" style="width:7rem" aria-label="HEX" maxlength="7" :value="settings.accentColor" @change="setAccent" @keydown.enter.prevent="setAccent" />
-                    <button class="btn quiet icon sm" :title="t('accentReset')" @click="settings.accentColor = defaults.accentColor"><RotateCcw :size="15" /></button>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title">{{ t('customBgTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('customBgDesc') }}</div>
-                  <input ref="bgInputRef" type="file" accept="image/*" style="display:none" @change="onCustomBgSelected" />
-                  <div class="custom-bg-row">
-                    <div class="custom-bg-preview" :class="{ empty: !settings.customBg }"
-                         :style="settings.customBg ? { backgroundImage: `url(&quot;${settings.customBg}&quot;)` } : null"
-                         @click="pickCustomBg">
-                      <ImageIcon v-if="!settings.customBg" :size="20" class="secondary" />
-                    </div>
-                    <div class="custom-bg-actions grow">
-                      <div class="row" style="gap:0.5rem; flex-wrap:wrap">
-                        <button class="btn sm" @click="pickCustomBg">
-                          <Upload :size="14" />
-                          <span>{{ settings.customBg ? t('customBgChange') : t('customBgPick') }}</span>
-                        </button>
-                        <button v-if="settings.customBg" class="btn sm red-soft" @click="clearCustomBg">
-                          <RotateCcw :size="14" />
-                          <span>{{ t('customBgReset') }}</span>
-                        </button>
-                      </div>
-                      <div v-if="!settings.customBg" class="secondary xs" style="margin-top:0.4rem">{{ t('customBgEmpty') }}</div>
-                    </div>
-                  </div>
-                  <div v-if="settings.customBg" class="custom-bg-sliders">
-                    <div class="custom-bg-slider-item">
-                      <label for="custom-bg-blur" class="bold contrast xs">{{ t('customBgBlur') }} · {{ customBgBlur }} px</label>
-                      <input id="custom-bg-blur" class="glass-matte-range" type="range" min="0" max="24"
-                             :value="customBgBlur" @input="settings.customBgBlur = Number($event.target.value)" />
-                    </div>
-                    <div class="custom-bg-slider-item">
-                      <label for="custom-bg-dim" class="bold contrast xs">{{ t('customBgDim') }} · {{ customBgDim }}%</label>
-                      <input id="custom-bg-dim" class="glass-matte-range" type="range" min="0" max="85"
-                             :value="customBgDim" @input="settings.customBgDim = Number($event.target.value)" />
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <template v-if="settings.theme === 'liquid-glass'">
-                  <label for="glass-matte" class="bold contrast small">{{ t('glassMatte') }} · {{ glassMatte }}%</label>
-                  <input id="glass-matte" class="glass-matte-range" type="range" min="0" max="100"
-                         :value="glassMatte" @input="settings.glassMatte = Number($event.target.value)" />
-                  <div class="row space-between secondary xs">
-                    <span>{{ t('glassClear') }}</span><span>{{ t('glassFrosted') }}</span>
-                  </div>
-                  <div class="settings-toggle-row" style="margin-top:0.85rem">
-                    <div class="grow">
-                      <div class="bold contrast small" id="glass-transparency-label">{{ t('glassReduceTransparency') }}</div>
-                      <div class="secondary xs">{{ t('glassReduceDesc') }}</div>
-                    </div>
-                    <button class="toggle" role="switch" aria-labelledby="glass-transparency-label" :aria-checked="!!settings.glassReduceTransparency"
-                            :class="{ on: settings.glassReduceTransparency }" @click="settings.glassReduceTransparency = !settings.glassReduceTransparency"></button>
-                  </div>
-                  <div class="settings-sep"></div>
-                </template>
-
-                <div class="settings-toggle-row">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('compactModeTitle') }}</div>
-                    <div class="secondary xs">{{ t('compactModeDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('compactModeTitle')" :aria-checked="!!settings.compactMode" class="toggle" :class="{ on: !!settings.compactMode }" @click="settings.compactMode = !settings.compactMode"></button>
-                </div>
-                <div class="settings-sep"></div>
-                <details class="settings-block appearance-tools">
-                  <summary class="settings-sec-title">{{ t('appearanceTransfer') }}</summary>
-                  <p class="secondary small">{{ t('appearanceHelp') }}</p>
-                  <div class="row gap-2" style="flex-wrap:wrap">
-                    <button class="btn sm" @click="copyText(JSON.stringify(visualPreferences(settings)), t('appearanceCopied'))"><Copy :size="14" /> {{ t('copyBtn') }}</button>
-                    <button class="btn sm" @click="applyAppearance(true)">{{ t('appearanceReset') }}</button>
-                  </div>
-                  <div class="row gap-2">
-                    <input v-model="appearanceInput" class="input grow" maxlength="1024" :placeholder="t('pasteAppearance')" :aria-label="t('pasteAppearance')" />
-                    <button class="btn sm" :disabled="!appearanceInput.trim()" @click="applyAppearance()">{{ t('importBtn') }}</button>
-                  </div>
-                </details>
-              </template>
-
-              <!-- BEHAVIOR -->
-              <template v-else-if="settingsTab === 'behavior'">
-                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorLaunchTitle') }}</div>
-                <div class="settings-toggle-row">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('launchOnBootTitle') }}</div>
-                    <div class="secondary xs">{{ t('launchOnBootDesc') }}</div>
-                  </div>
-                  <button role="switch" :disabled="!tauri || bootPending" :aria-label="t('launchOnBootTitle')" :aria-checked="!!settings.launchOnBoot" class="toggle" :class="{ on: !!settings.launchOnBoot }" @click="toggleLaunchOnBoot"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('minimizeOnLaunchTitle') }}</div>
-                    <div class="secondary xs">{{ t('minimizeOnLaunchDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('minimizeOnLaunchTitle')" :aria-checked="settings.minimizeOnLaunch !== false" class="toggle" :class="{ on: settings.minimizeOnLaunch !== false }" @click="settings.minimizeOnLaunch = settings.minimizeOnLaunch === false"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('focusOnExitTitle') }}</div>
-                    <div class="secondary xs">{{ t('focusOnExitDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('focusOnExitTitle')" :aria-checked="settings.focusOnExit !== false" class="toggle" :class="{ on: settings.focusOnExit !== false }" @click="settings.focusOnExit = settings.focusOnExit === false"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('hideSidebarTitle') }}</div>
-                    <div class="secondary xs">{{ t('hideSidebarDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('hideSidebarTitle')" :aria-checked="!!settings.hideSidebar" class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"></button>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorContentTitle') }}</div>
-                <div class="settings-toggle-row">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('compactLibraryTitle') }}</div>
-                    <div class="secondary xs">{{ t('compactLibraryDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('compactLibraryTitle')" :aria-checked="!!settings.compactLibrary" class="toggle" :class="{ on: !!settings.compactLibrary }" @click="settings.compactLibrary = !settings.compactLibrary"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('showPlaytimeTitle') }}</div>
-                    <div class="secondary xs">{{ t('showPlaytimeDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('showPlaytimeTitle')" :aria-checked="!!settings.showPlaytime" class="toggle" :class="{ on: !!settings.showPlaytime }" @click="settings.showPlaytime = !settings.showPlaytime"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('sharedDataTitle') }}</div>
-                    <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('sharedDataTitle')" :aria-checked="settings.sharedData !== false" class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('discordRpcTitle') }}</div>
-                    <div class="secondary xs">{{ t('discordRpcDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('discordRpcTitle')" :aria-checked="settings.discordRpc !== false" class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"></button>
-                </div>
-                <section v-if="settings.discordRpc" class="rpc-box small">
-                  <div class="rpc-line">
-                    <strong role="status" :class="{ 'rpc-online': rpcIndicator === 'connected' }">● {{ t('rpcStatus_' + rpcIndicator) }}</strong>
-                    <button class="btn sm" @click="resetRpc">{{ t('rpcReset') }}</button>
-                  </div>
-                  <label>{{ t('discordClientIdPh') }}
-                    <input v-model.trim="settings.discordClientId" class="input" inputmode="numeric" maxlength="20" placeholder="Application ID" />
-                  </label>
-                  <div class="secondary xs">{{ t('rpcHint') }}</div>
-                  <div class="rpc-card">
-                    <label class="rpc-line">{{ t('rpcDemo') }}
-                      <select class="input" v-model="rpcMode">
-                        <option v-for="mode in ['live','library','game']" :key="mode" :value="mode">{{ t('rpcMode_' + mode) }}</option>
-                      </select>
-                    </label>
-                    <template v-if="rpcPreview">
-                      <div class="rpc-info">
-                        <img src="/logo.png" width="48" height="48" alt="" />
-                        <div>
-                          <strong>{{ rpcPreview.details }}</strong>
-                          <div>{{ rpcPreview.state }}</div>
-                          <span v-if="rpcPreview.start" class="secondary">{{ rpcClock }}</span>
-                        </div>
-                      </div>
-                      <div v-if="rpcPreview.buttons" class="rpc-links">
-                        <button class="btn sm" @click="openUrl(rpcPreview.english ? 'https://vansek12.github.io/planet-craft/en/' : 'https://vansek12.github.io/planet-craft/')">{{ t('rpcSite') }}</button>
-                        <button class="btn sm" @click="openUrl('https://github.com/vansek12/planet-craft/releases/latest')">{{ t('rpcDownload') }}</button>
-                      </div>
-                    </template>
-                    <div v-else class="secondary">{{ t('rpcStatus_hidden') }}</div>
-                  </div>
-                  <div v-for="key in Object.keys(rpcDefaults)" :key="key" class="settings-toggle-row">
-                    <div>{{ t(key) }}<div v-if="key === 'rpcInstance'" class="secondary xs">{{ t('rpcWarning') }}</div></div>
-                    <button class="toggle" role="switch" :aria-checked="settings[key]" :aria-label="t(key)" :class="{ on: settings[key] }" @click="settings[key] = !settings[key]"></button>
-                  </div>
-                </section>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-sec-title" style="margin-bottom:0.75rem">{{ t('settingsBehaviorConfirmTitle') }}</div>
-                <div class="settings-toggle-row">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('warnThirdPartyTitle') }}</div>
-                    <div class="secondary xs">{{ t('warnThirdPartyDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('warnThirdPartyTitle')" :aria-checked="settings.warnThirdParty !== false" class="toggle" :class="{ on: settings.warnThirdParty !== false }" @click="settings.warnThirdParty = settings.warnThirdParty === false"></button>
-                </div>
-                <div class="settings-toggle-row" style="margin-top:0.9rem">
-                  <div class="grow">
-                    <div class="bold contrast small">{{ t('skipMinorConfirmTitle') }}</div>
-                    <div class="secondary xs">{{ t('skipMinorConfirmDesc') }}</div>
-                  </div>
-                  <button role="switch" :aria-label="t('skipMinorConfirmTitle')" :aria-checked="!!settings.skipMinorConfirm" class="toggle" :class="{ on: !!settings.skipMinorConfirm }" @click="settings.skipMinorConfirm = !settings.skipMinorConfirm"></button>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-sec-title" style="margin-bottom:0.25rem">{{ t('hiddenInstancesTitle') }}</div>
-                <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('hiddenInstancesDesc') }}</div>
-                <div v-if="!hiddenInstances.length" class="secondary xs" style="text-align:center;padding:0.75rem 0">{{ t('hiddenInstancesEmpty') }}</div>
-                <div v-else class="col gap-2">
-                  <div v-for="hi in hiddenInstances" :key="hi.id" class="card row space-between" style="padding:0.55rem 0.8rem;box-shadow:none">
-                    <span class="contrast bold small truncate">{{ hi.name }}</span>
-                    <button class="btn sm" @click="hi.hidden = false">{{ t('unhideInstanceBtn') }}</button>
-                  </div>
-                </div>
-              </template>
-
-              <!-- LANGUAGE -->
-              <template v-else-if="settingsTab === 'language'">
-                <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('languageTitle') }}</div>
-                <div class="xs bold contrast" style="margin-bottom:0.5rem">{{ t('langStdTitle') }}</div>
-                <div class="lang-list">
-                  <button v-for="l in [
-                    { id: 'ru', native: 'Русский (Россия)', sub: 'Русский', pct: '100%' },
-                    { id: 'en', native: 'English (United States)', sub: lang === 'ru' ? 'Английский (США)' : 'English (US)', pct: '100%' },
-                  ]"
-                    :key="l.id" class="lang-row" :class="{ active: settings.lang === l.id }" @click="settings.lang = l.id">
-                    <svg v-if="l.id === 'ru'" class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="4" fill="#fff"/><rect y="4" width="18" height="4" fill="#0039a6"/><rect y="8" width="18" height="4" fill="#d52b1e"/></svg>
-                    <svg v-else class="lang-flag-svg" viewBox="0 0 18 12"><rect width="18" height="12" fill="#b22234"/><path d="M0 2h18M0 4.5h18M0 7h18M0 9.5h18" stroke="#fff" stroke-width="1.1"/><rect width="8" height="6.5" fill="#3c3b6e"/></svg>
-                    <span class="bold small contrast">{{ l.native }}</span>
-                    <span class="xs secondary grow" style="text-align:left">{{ l.sub }}</span>
-                    <span class="xs secondary">{{ l.pct }}</span>
-                    <span class="theme-radio" :class="{ checked: settings.lang === l.id }"></span>
-                  </button>
-                </div>
-              </template>
-
-              <!-- PROFILE -->
-              <template v-else-if="settingsTab === 'profile'">
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('profileAvatarTitle') }}</div>
-                  <div class="row gap-3" style="align-items:center">
-                    <button type="button" class="avatar avatar-editable" :title="t('uploadAvatarBtn')" @click="pickCustomAvatar">
-                      <img v-if="settings.customAvatar" :src="settings.customAvatar" alt="" />
-                      <div v-else-if="elySkinUrl" class="skin-head-ely" :style="{ backgroundImage: `url(${elySkinUrl})` }"></div>
-                      <img v-else :src="offlineAvatarUrl" alt="" @error="$event.target.style.display = 'none'" />
-                      <span class="avatar-hover-overlay"><ImageIcon :size="18" /></span>
-                    </button>
-                    <div style="display:flex;flex-direction:column;gap:0.45rem;min-width:0;flex:1">
-                      <div class="row gap-2" style="align-items:center;flex-wrap:wrap">
-                        <input
-                          v-if="settings.accountType !== 'elyby'"
-                          v-model="settings.username"
-                          class="input profile-nick-input"
-                          :placeholder="t('nicknamePlaceholder')"
-                          maxlength="16"
-                        />
-                        <span v-else class="row gap-1" style="align-items:center">
-                          <span class="contrast bold">{{ activeUsername }}</span>
-                          <span class="ely-badge" title="Ely.by">E</span>
-                        </span>
-                        <button
-                          v-if="isPcSignedIn"
-                          class="profile-tag-pill"
-                          :title="`${t('copyBtn')}: @${settings.pcLogin}`"
-                          @click="copyText('@' + settings.pcLogin, t('friendTagCopied'))"
-                        >
-                          <span>@{{ settings.pcLogin }}</span>
-                          <Copy :size="11" />
-                        </button>
-                        <span v-else class="badge xs secondary">{{ t('pcNotSignedIn') }}</span>
-                      </div>
-                      <div class="profile-actions-row">
-                        <button class="btn sm profile-action-btn" @click="showAccountModal = true"><User :size="13" /> {{ t('profileChangeAccBtn') }}</button>
-                        <button v-if="settings.customAvatar" class="btn quiet sm profile-action-btn" @click="settings.customAvatar = ''"><RotateCcw :size="13" /> {{ t('resetAvatarBtn') }}</button>
-                        <button v-else-if="settings.accountType !== 'elyby'" class="btn sm profile-action-btn" @click="refreshProfileAvatar"><RefreshCw :size="13" /> {{ t('profileRefreshSkinBtn') }}</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.3rem">{{ t('pcAccountTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.65rem">{{ t('pcAccountDesc') }}</div>
-                  <div class="settings-toggle-row" style="margin-bottom:1rem">
-                    <div class="grow">
-                      <div class="bold contrast small">{{ t('sharePlayingTitle') }}</div>
-                      <div class="secondary xs">{{ t('sharePlayingDesc') }}</div>
-                    </div>
-                    <button class="toggle" role="switch" :aria-label="t('sharePlayingTitle')" :aria-checked="settings.sharePlaying"
-                            :class="{ on: settings.sharePlaying }" @click="settings.sharePlaying = !settings.sharePlaying"></button>
-                  </div>
-                  <div v-if="isPcSignedIn" class="card row space-between gap-2" style="padding:0.7rem 0.85rem;box-shadow:none">
-                    <div class="row gap-2" style="align-items:center;min-width:0">
-                      <span class="contrast bold truncate">@{{ settings.pcLogin }}</span>
-                      <span class="badge green xs">{{ t('pcAccountSignedIn') }}</span>
-                    </div>
-                    <button class="btn sm" @click="logoutPcAccount">{{ t('pcAccountLogout') }}</button>
-                  </div>
-                  <div v-else class="card auth-card">
-                    <div class="auth-seg">
-                      <button type="button" class="auth-seg-btn" :class="{ active: pcAuthForm.mode === 'login' }" @click="pcAuthForm.mode = 'login'; pcAuthForm.error = ''">{{ t('pcAccountLoginTab') }}</button>
-                      <button type="button" class="auth-seg-btn" :class="{ active: pcAuthForm.mode === 'register' }" @click="pcAuthForm.mode = 'register'; pcAuthForm.error = ''">{{ t('pcAccountRegisterTab') }}</button>
-                    </div>
-                    <div class="auth-form-grid">
-                      <input v-model="pcAuthForm.login" class="input" :placeholder="t('pcLoginPlaceholder')" maxlength="24" @keyup.enter="submitPcAuth" />
-                      <input v-model="pcAuthForm.password" type="password" class="input" :placeholder="t('pcPasswordPlaceholder')" maxlength="64" @keyup.enter="submitPcAuth" />
-                      <button class="btn brand" :disabled="pcAuthForm.loading" @click="submitPcAuth">
-                        {{ pcAuthForm.mode === 'register' ? t('pcRegisterBtn') : t('pcLoginBtn') }}
-                      </button>
-                    </div>
-                    <div v-if="pcAuthForm.error" class="xs" style="color:var(--color-danger)">{{ pcAuthForm.error }}</div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.5rem">{{ t('profileBioTitle') }}</div>
-                  <textarea v-model="settings.friendBio" maxlength="160" rows="3" class="input" style="height:auto;padding:0.65rem 0.85rem;resize:vertical" :placeholder="t('friendBioPh')" @change="friendsSend({ t: 'profile', bio: settings.friendBio || '' })"></textarea>
-                  <div class="row space-between xs secondary" style="margin-top:0.35rem">
-                    <span>{{ t('profileBioHint') }}</span>
-                    <span>{{ (settings.friendBio || '').length }}/160</span>
-                  </div>
-                </div>
-              </template>
-
-              <!-- JAVA & MEMORY -->
-              <template v-else-if="settingsTab === 'java'">
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.55rem">{{ t('javaLocationTitle') }}</div>
-                  <div class="card" style="padding:0.9rem;box-shadow:none">
-                    <div class="row gap-2" style="margin-bottom:0.55rem">
-                      <input v-model="settings.javaPath" class="input" :aria-label="t('javaPathLabel')" :placeholder="t('javaAutoPlaceholder')" />
-                      <button v-if="tauri" class="btn icon" :title="t('pickJava')" :aria-label="t('pickJava')" @click="pickJava(settings)"><FolderOpen :size="16" /></button>
-                      <button v-if="settings.javaPath" class="btn icon" :title="t('copyJava')" :aria-label="t('copyJava')" @click="copyText(settings.javaPath)"><Copy :size="15" /></button>
-                    </div>
-                    <div class="row space-between" style="flex-wrap:wrap;gap:0.5rem">
-                      <div class="xs bold" role="status" :style="{ color: javaValid ? 'var(--color-brand)' : 'var(--color-secondary)' }">
-                        {{ javaInfo || t('javaAutoNote') }}
-                      </div>
-                      <div class="row gap-2">
-                        <button v-if="settings.javaPath" class="btn sm" @click="settings.javaPath = ''; javaInfo = ''">{{ t('javaResetAuto') }}</button>
-                        <button class="btn sm" @click="testJava(settings.javaPath)"><Search :size="14" /> {{ t(settings.javaPath.trim() ? 'checkBtn' : 'checkSystemJava') }}</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('allocatedMemoryTitle') }}</div>
-                  <div class="row gap-2" style="margin-bottom:.65rem">
-                    <button v-if="recommended" class="btn sm" @click="settings.memoryMb = recommended">{{ t('useRecommended', { amount: memLabel(recommended) }) }}</button>
-                    <span v-if="excessive(settings.memoryMb)" class="xs">{{ t('ramWarning', { amount: memLabel(physicalMb) }) }}</span>
-                  </div>
-                  <div class="row gap-3" style="align-items:flex-start">
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">512 MB</span>
-                    <div class="ram-slider-wrap grow">
-                      <div class="ram-track-box">
-                        <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.memoryMb - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
-                        </div>
-                        <input v-model.number="settings.memoryMb" type="range" min="512" :max="ramMax" step="256" :aria-label="t('memoryLabel')" class="ram-native-input" />
-                      </div>
-                      <div class="ram-marks">
-                        <button v-for="mb in ramMarks" :key="mb" type="button" class="ram-mark"
-                                :class="{ active: settings.memoryMb === mb }"
-                                :style="{ left: ((mb - 512) / (ramMax - 512) * 100) + '%' }"
-                                @click="settings.memoryMb = mb">
-                          <span class="ram-mark-dot"></span>
-                          <span class="ram-mark-lbl">{{ mb }}</span>
-                        </button>
-                      </div>
-                    </div>
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">{{ memLabel(ramMax) }}</span>
-                    <input :value="settings.memoryMb" @change="settings.memoryMb = memory($event.target.valueAsNumber)" type="number" min="512" max="65536" step="256" :aria-label="t('memoryLabel')" class="input" style="width:5.2rem;text-align:center" />
-                  </div>
-                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('allocatedMemoryDesc') }} {{ t('memoryExpert') }}</div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.4rem">{{ t('jvmArgsGlobalTitle') }}</div>
-                  <input v-model="settings.defaultJvmArgs" class="input" :placeholder="t('jvmArgsGlobalPh')" />
-                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('jvmArgsGlobalDesc') }}</div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.4rem">{{ t('envVarsTitle') }}</div>
-                  <input v-model="settings.defaultEnvVars" class="input" :placeholder="t('envVarsPh')" />
-                  <div class="secondary xs" style="margin-top:0.4rem">{{ t('envVarsDesc') }}</div>
-                </div>
-              </template>
-
-              <!-- RESOURCES -->
-              <template v-else-if="settingsTab === 'resources'">
-                <p v-if="storageError" class="small" role="alert">{{ storageError }}</p>
-                <p v-else-if="storageStats.loading" class="secondary small" role="status">{{ t('storageScan') }}</p>
-                <p v-if="isBusy" class="secondary small">{{ t('busyHint') }}</p>
-                <div class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.25rem">
-                    <div class="settings-sec-title" style="margin:0">{{ t('storageTitle') }}</div>
-                    <div class="row gap-2">
-                      <span class="xs bold contrast">{{ t('storageTotal', { size: fmtSize(storageStats.total_bytes || 0) }) }}</span>
-                      <button class="btn quiet icon sm" :disabled="storageStats.loading" @click="loadStorageStats">
-                        <RefreshCw :size="14" :class="{ spin: storageStats.loading }" />
-                      </button>
-                    </div>
-                  </div>
-                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('storageDesc') }}</div>
-                  <div class="storage-bar" :class="{ loading: storageStats.loading }">
-                    <div class="sb-inst" :style="{ width: ((storageStats.instances_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                    <div style="background:#f5a64b;height:100%" :style="{ width: ((storageStats.saves_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                    <div style="background:var(--color-brand);height:100%" :style="{ width: (((storageStats.versions_bytes || 0) + (storageStats.assets_bytes || 0) + (storageStats.libraries_bytes || 0)) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                    <div style="background:#a78bfa;height:100%" :style="{ width: ((storageStats.runtime_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                    <div class="sb-cache" :style="{ width: (((storageStats.cache_bytes || 0) + (storageStats.logs_bytes || 0)) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                    <div style="background:var(--surface-5);height:100%" :style="{ width: ((storageStats.other_bytes || 0) / Math.max(1, storageStats.total_bytes || 1) * 100) + '%' }"></div>
-                  </div>
-                  <div class="storage-legend">
-                    <span class="row gap-1"><span class="sb-dot" style="background:#4f9cff"></span> {{ t('storageInstances') }} <strong class="contrast">{{ fmtSize(storageStats.instances_bytes || 0) }}</strong></span>
-                    <span v-if="storageStats.saves_bytes > 0" class="row gap-1"><span class="sb-dot" style="background:#f5a64b"></span> {{ t('storageSaves') }} <strong class="contrast">{{ fmtSize(storageStats.saves_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand)"></span> {{ t('storageVersions') }} <strong class="contrast">{{ fmtSize(storageStats.versions_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand);opacity:0.65"></span> {{ t('storageAssets') }} <strong class="contrast">{{ fmtSize(storageStats.assets_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:var(--color-brand);opacity:0.4"></span> {{ t('storageLibraries') }} <strong class="contrast">{{ fmtSize(storageStats.libraries_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:#a78bfa"></span> {{ t('storageRuntime') }} <strong class="contrast">{{ fmtSize(storageStats.runtime_bytes || 0) }}</strong></span>
-                    <span class="row gap-1"><span class="sb-dot" style="background:#96a2b0"></span> {{ t('storageLogs') }} / {{ t('storageCache') }} <strong class="contrast">{{ fmtSize((storageStats.logs_bytes || 0) + (storageStats.cache_bytes || 0)) }}</strong></span>
-                    <span v-if="storageStats.other_bytes > 0" class="row gap-1"><span class="sb-dot" style="background:var(--surface-5)"></span> {{ t('storageOther') }} <strong class="contrast">{{ fmtSize(storageStats.other_bytes || 0) }}</strong></span>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.25rem; gap:0.75rem; flex-wrap:wrap">
-                    <div>
-                      <div class="settings-sec-title" style="margin:0">{{ t('cleanupTitle') }}</div>
-                      <div class="secondary xs" style="margin-top:0.2rem">{{ t('cleanupDesc') }}</div>
-                    </div>
-                    <button v-if="safeCleanupBytes > 0" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || clearingCache" @click="doCleanTargets(['cache', 'logs'], 'safe')">
-                      <RefreshCw v-if="clearingCache && cleaningKey === 'safe'" :size="14" class="spin" />
-                      <Trash2 v-else :size="14" />
-                      {{ t('cleanSafeBtn', { size: fmtSize(safeCleanupBytes) }) }}
-                    </button>
-                  </div>
-                  <div class="storage-cleanup-list" style="margin-top:0.65rem">
-                    <div v-for="opt in cleanupOptions" :key="opt.key" class="storage-cleanup-row" :class="{ muted: opt.bytes === 0 }">
-                      <div class="grow" style="min-width:0">
-                        <div class="small bold contrast">{{ opt.label }}</div>
-                        <div class="xs secondary">
-                          {{ fmtSize(opt.bytes) }}<template v-if="opt.hint"> · {{ opt.hint }}</template>
-                        </div>
-                      </div>
-                      <button class="btn red-soft sm" :disabled="isBusy || storageStats.loading || clearingCache || opt.bytes === 0" @click="doCleanTargets([opt.key], opt.key)">
-                        <RefreshCw v-if="clearingCache && cleaningKey === opt.key" :size="14" class="spin" />
-                        <Trash2 v-else :size="14" />
-                        {{ t('cleanBtn') }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.25rem">
-                    <div class="settings-sec-title" style="margin:0">{{ t('downloadedVersionsTitle') }}</div>
-                    <span class="xs secondary">{{ (storageStats.downloaded_versions || []).length }} · {{ fmtSize(storageStats.versions_bytes || 0) }}</span>
-                  </div>
-                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('downloadedVersionsDesc') }}</div>
-                  <div v-if="!(storageStats.downloaded_versions || []).length" class="card secondary xs" style="padding:0.85rem;box-shadow:none">
-                    {{ t('noDownloadedVersions') }}
-                  </div>
-                  <div v-else class="storage-ver-list">
-                    <div v-for="v in storageStats.downloaded_versions" :key="v.id" class="storage-ver-row">
-                      <div class="grow" style="min-width:0">
-                        <div class="small bold contrast truncate">{{ v.id }}</div>
-                        <div class="xs secondary">{{ fmtSize(v.size_bytes) }}</div>
-                      </div>
-                      <button class="btn red-soft sm" :disabled="isBusy || storageStats.loading || deletingVersionId === v.id" @click="deleteDownloadedVersion(v.id)">
-                        <RefreshCw v-if="deletingVersionId === v.id" :size="14" class="spin" />
-                        <Trash2 v-else :size="14" />
-                        {{ t('delete') }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div v-if="(storageStats.instance_folders || []).length" class="settings-block">
-                  <div class="row space-between" style="margin-bottom:0.25rem; gap:0.75rem; flex-wrap:wrap">
-                    <div>
-                      <div class="settings-sec-title" style="margin:0">{{ t('instanceFoldersTitle') }}</div>
-                      <div class="secondary xs" style="margin-top:0.2rem">{{ t('instanceFoldersDesc') }}</div>
-                    </div>
-                    <button v-if="orphanedFolders.length" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || !!deletingOrphanId" @click="deleteOrphanedFolders(orphanedFolders.map(f => f.id))">
-                      <RefreshCw v-if="deletingOrphanId === 'all'" :size="14" class="spin" />
-                      <Trash2 v-else :size="14" />
-                      {{ t('cleanOrphanedBtn', { size: fmtSize(orphanedBytes) }) }}
-                    </button>
-                  </div>
-                  <div class="storage-ver-list" style="margin-top:0.65rem">
-                    <div v-for="f in storageStats.instance_folders" :key="f.id" class="storage-ver-row">
-                      <div class="grow" style="min-width:0">
-                        <div class="row gap-2" style="min-width:0">
-                          <span class="small bold contrast truncate">{{ f.name }}</span>
-                          <span v-if="f.orphaned" class="incompat-badge" style="flex-shrink:0">{{ t('orphanedBadge') }}</span>
-                        </div>
-                        <div class="xs secondary truncate">{{ f.id }} · {{ fmtSize(f.size_bytes) }}</div>
-                      </div>
-                      <button v-if="f.orphaned" class="btn red-soft sm" :disabled="isBusy || storageStats.loading || !!deletingOrphanId" @click="deleteOrphanedFolders([f.id])">
-                        <RefreshCw v-if="deletingOrphanId === f.id" :size="14" class="spin" />
-                        <Trash2 v-else :size="14" />
-                        {{ t('delete') }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="(storageStats.instance_folders || []).length" class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.25rem">{{ t('appDirTitle') }}</div>
-                  <div class="secondary xs" style="margin-bottom:0.75rem">{{ t('appDirDesc') }}</div>
-                  <p v-if="pendingDirectory" class="small brand-text">{{ t('dirChangedMsg', { path: pendingDirectory }) }}</p>
-                  <div class="row gap-2" style="margin-bottom:.75rem">
-                    <button class="btn sm" @click="openFolder('recovery')"><Archive :size="14" /> {{ t('recoveryFolder') }}</button>
-                    <span class="secondary xs">{{ t('recoveryHelp') }}</span>
-                  </div>
-                  <div class="card" style="padding:0.85rem;box-shadow:none">
-                    <div class="row gap-2" style="margin-bottom:0.65rem">
-                      <input :value="storageStats.base_dir || '...'" readonly class="input" />
-                      <button class="btn icon" @click="copyText(storageStats.base_dir || '')"><Copy :size="15" /></button>
-                    </div>
-                    <div class="row gap-2" style="flex-wrap:wrap">
-                      <button class="btn" @click="openFolder('')"><FolderOpen :size="16" /> {{ t('openExplorerBtn') }}</button>
-                      <button class="btn" :disabled="isBusy" @click="changeAppDir"><FolderInput :size="16" /> {{ t('changeDirBtn') }}</button>
-                      <button class="btn" @click="openAppChangelog(appVersion)">
-                        <FileText :size="16" />
-                        {{ t('appChangelogBtn') }}
-                      </button>
-                      <button class="btn" :disabled="checkingAppUpdate" @click="checkAppUpdate(true)">
-                        <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
-                        <ArrowUpCircle v-else :size="16" />
-                        {{ t('appUpdateCheckBtn') }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="settings-sep"></div>
-
-                <div class="settings-block">
-                  <div class="settings-sec-title" style="margin-bottom:0.65rem">{{ t('maxDlTitle') }}</div>
-                  <div class="row gap-3" style="align-items:center">
-                    <span class="xs secondary">1</span>
-                    <div class="ram-slider-wrap grow">
-                      <div class="ram-track-box">
-                        <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
-                        </div>
-                        <input :aria-label="t('maxDlTitle')" v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
-                      </div>
-                    </div>
-                    <span class="xs secondary">10</span>
-                    <input :aria-label="t('maxDlTitle')" :value="settings.maxConcurrentDownloads" @change="settings.maxConcurrentDownloads = downloadLimit($event.target.valueAsNumber)" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
-                  </div>
-                  <div class="secondary xs" style="margin-top:0.45rem">{{ t('maxDlDesc') }}</div>
-                </div>
-
-              </template>
-            </div>
-          </div>
-        </div>
-      </div>
+    <!-- ============ Control Center · Settings Modal compatibility ============ -->
+    <Transition :css="false" @leave="leaveSettingsFrame">
+    <ControlCenter v-if="showSettingsModal" native-caption embedded-window v-model:active="settingsTab" v-model:query="settingsQuery"
+                   :results="settingsResults" :t="t" :lang="lang" :version="appVersion"
+                   :logo="tintedLogoUrl || '/logo.png'" :opaque="settings.glassReduceTransparency"
+                   @reveal="revealSetting" @close="closeSettings" @changelog="openAppChangelog(appVersion)">
+              <ControlFields :ctx="controlContext" />
+    </ControlCenter>
     </Transition>
+
+    <div v-if="commandOpen" class="modal-back pc-stage-overlay" @click.self="commandOpen=false">
+      <CommandSurface overlay :resize-label="appWin?compactWindowLabel:''" @resize-window="toggleWindowSize" :items="searchItems" :lookup="searchRemote" :ru="lang==='ru'" :logo="tintedLogoUrl" :commands="centerCommands" :builds="quickBuilds" :recent="tasks.slice(0,4)"
+         @choose="chooseSearch" @close="commandOpen=false" @command="id=>{commandOpen=false;runCenterCommand(id)}" @play="id=>{commandOpen=false;play(instById(id))}" @stop="id=>{commandOpen=false;stop(instById(id))}" @inspect="id=>{commandOpen=false;selectedId=id;go('instance',{id,tab:'content'})}" @folder="id=>{commandOpen=false;openFolder('instances/'+id)}" @favorite="toggleFavorite"/>
+    </div>
+
+    <div v-if="aboutOpen" class="modal-back" @click.self="aboutOpen=false" @keydown.esc.stop.prevent="aboutOpen=false"><section class="modal pc-about-sheet" role="dialog" aria-modal="true" aria-labelledby="pc-about-title">
+      <img class="pc-about-brand" :src="tintedLogoUrl || '/logo.png'" alt=""/><h2 id="pc-about-title">Planet Craft</h2><p>{{lang==='ru'?'Лаунчер Minecraft: Java Edition':'Minecraft: Java Edition launcher'}}</p>
+      <p v-if="appVersion" class="secondary">{{lang==='ru'?'Версия':'Version'}} {{appVersion}}</p>
+      <p v-if="appUpdate">{{lang==='ru'?'Доступна версия':'Version available'}} {{appUpdate.version}}</p>
+      <div class="about-actions"><button class="btn sm" @click="aboutOpen=false;openAppChangelog(appVersion)">{{lang==='ru'?'История версий':'Release notes'}}</button><button class="btn sm" @click="copyText(exportDiagnosticText(),lang==='ru'?'Диагностика скопирована':'Diagnostics copied')">{{lang==='ru'?'Копировать диагностику':'Copy diagnostics'}}</button><button v-if="appUpdate" class="btn sm" :disabled="installingAppUpdate||preventClose" @click="aboutOpen=false;installAppUpdate()">{{t('appUpdateInstall')}}</button><button class="btn sm" @click="aboutOpen=false">{{lang==='ru'?'Закрыть':'Close'}}</button></div>
+    </section></div>
 
     <!-- ============ Account & Skins Modal (Ely.by) ============ -->
     <Transition name="modal">
@@ -6512,7 +5850,7 @@ watch(currentLogText, async () => {
         <div class="modal" style="width:clamp(24rem, 30vw, 32rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:0.85rem">
             <h2 style="margin:0">{{ t('accountModalTitle') }}</h2>
-            <button class="btn quiet icon" @click="showAccountModal = false"><X :size="18" /></button>
+            <button class="btn quiet icon" :aria-label="t('dismiss')" @click="showAccountModal = false"><X :size="18" /></button>
           </div>
           <div class="pill-group" style="margin-bottom:1rem">
             <button class="pill" :class="{ active: settings.accountType !== 'elyby' }" @click="settings.accountType = 'offline'">{{ t('accountModeOffline') }}</button>
@@ -6527,12 +5865,13 @@ watch(currentLogText, async () => {
             <div class="row gap-3" style="align-items:center;margin-top:0.75rem">
               <div class="skin-preview-box">
                 <img v-if="settings.customAvatar" :src="settings.customAvatar" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
-                <img v-else :src="offlineAvatarUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
+                <img v-else-if="unavailableAvatar !== offlineAvatarUrl" :key="offlineAvatarUrl" :src="offlineAvatarUrl" alt="" @error="unavailableAvatar = $event.currentTarget.currentSrc" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
+                <User v-else :size="28" aria-hidden="true" class="secondary" />
               </div>
               <div class="col gap-2" style="display:flex;flex-direction:column;gap:0.4rem">
                 <div class="secondary xs">{{ t('customAvatarHint') }}</div>
                 <div v-if="settings.customAvatar" class="row gap-2" style="flex-wrap:wrap">
-                  <button class="btn quiet sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
+                  <button class="btn quiet sm" @click="resetCustomAvatar()"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 </div>
               </div>
             </div>
@@ -6553,7 +5892,7 @@ watch(currentLogText, async () => {
               </div>
               <div class="row gap-2" style="flex-wrap:wrap">
                 <button class="btn brand sm" @click="openUrl('https://ely.by/skins')"><ExternalLink :size="14" /> {{ t('elybyChangeSkin') }}</button>
-                <button v-if="settings.customAvatar" class="btn quiet sm" @click="settings.customAvatar = ''"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
+                <button v-if="settings.customAvatar" class="btn quiet sm" @click="resetCustomAvatar()"><RotateCcw :size="14" /> {{ t('resetAvatarBtn') }}</button>
                 <button class="btn red-soft sm" @click="signOutElyby">{{ t('elybySignOut') }}</button>
               </div>
             </div>
@@ -6611,7 +5950,7 @@ watch(currentLogText, async () => {
         <div class="modal" style="width:clamp(26rem, 34vw, 36rem);max-width:calc(100vw - 2rem)">
           <div class="row" style="justify-content:space-between; margin-bottom:1rem">
             <h2 class="modal-title">{{ t('installProjectTitle') }}</h2>
-            <button class="btn quiet icon sm" @click="installModal = null"><X :size="18" /></button>
+            <button class="btn quiet icon sm" :aria-label="t('dismiss')" @click="installModal = null"><X :size="18" /></button>
           </div>
 
           <div class="field">
@@ -6630,7 +5969,7 @@ watch(currentLogText, async () => {
             <div class="field">
               <label>{{ t('chooseExistingInst') }}</label>
               <div class="existing-inst-list">
-                <div v-for="inst in instances" :key="inst.id" class="existing-inst-row" :class="{ active: installModal.existingId === inst.id }" @click="installModal.existingId = inst.id">
+                <button type="button" v-for="inst in instances" :key="inst.id" class="existing-inst-row" :aria-pressed="installModal.existingId===inst.id" :class="{ active: installModal.existingId === inst.id }" @click="installModal.existingId = inst.id">
                   <div class="inst-icon sm" :style="{ background: inst.iconUrl ? 'var(--surface-3)' : colorFor(inst.id), width:'2.2rem', height:'2.2rem', borderRadius:'0.55rem', display:'grid', placeItems:'center', overflow:'hidden', flexShrink:0 }">
                     <img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover" />
                     <template v-else>{{ inst.name.charAt(0).toUpperCase() }}</template>
@@ -6640,7 +5979,7 @@ watch(currentLogText, async () => {
                     <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
                   </div>
                   <Check v-if="installModal.existingId === inst.id" :size="16" class="brand-text" />
-                </div>
+                </button>
               </div>
             </div>
           </template>
@@ -6670,15 +6009,15 @@ watch(currentLogText, async () => {
             </div>
             <div class="field">
               <label>{{ t('gameVersion') }}</label>
-              <div class="ver-dropdown">
+              <div class="ver-dropdown" data-version-picker="install">
                 <div class="input-icon">
-                  <Search :size="15" />
-                  <input v-model="installVerQuery" class="input" :placeholder="installModal.version || t('searchVersionPh')" @focus="installVerOpen = true" />
-                  <button class="btn quiet icon sm" style="position:absolute; right:0.35rem" @click="installVerOpen = !installVerOpen"><ChevronDown :size="16" /></button>
+                  <Search :size="15" aria-hidden="true" />
+                  <input v-model="installVerQuery" class="input" :aria-label="t('gameVersion')" :placeholder="installModal.version || t('searchVersionPh')" @focus="openVersionPicker('install')" @input="openVersionPicker('install')" />
+                  <button type="button" class="btn quiet icon sm" style="position:absolute; right:0.35rem" :aria-label="t('gameVersion')" :aria-expanded="installVerOpen" aria-controls="install-version-options" @click="toggleVersionPicker('install')"><ChevronDown :size="16" /></button>
                 </div>
-                <div v-if="installVerOpen" class="ver-dropdown-list">
+                <div v-if="installVerOpen" id="install-version-options" class="ver-dropdown-list">
                   <div v-if="!installFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
-                  <button v-for="v in installFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: installModal.version === v }" @click="installModal.version = v; installVerQuery = ''; installVerOpen = false">
+                  <button v-for="v in installFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: installModal.version === v }" @click="installModal.version = v; closeVersionPicker('install',true,true)">
                     <span>{{ v }}</span>
                     <Check v-if="installModal.version === v" :size="14" />
                   </button>
@@ -6701,7 +6040,7 @@ watch(currentLogText, async () => {
         <div class="modal" style="width:44rem; max-width:94vw">
           <div class="row" style="justify-content:space-between; margin-bottom:1rem">
             <h2 class="modal-title">{{ t('iconEditorTitle') }}</h2>
-            <button class="btn quiet icon sm" @click="iconEditor = null"><X :size="18" /></button>
+            <button class="btn quiet icon sm" :aria-label="t('dismiss')" @click="iconEditor = null"><X :size="18" /></button>
           </div>
 
           <div class="icon-editor-layout">
@@ -6727,7 +6066,7 @@ watch(currentLogText, async () => {
               <div>
                 <div class="contrast bold small" style="margin-bottom:0.5rem">{{ t('iconBgLabel') }}</div>
                 <div class="icon-bg-strip">
-                  <button v-for="bg in ICON_BACKGROUNDS" :key="bg.id" class="icon-bg-swatch" :class="{ active: iconEditor.bgId === bg.id }" :style="{ background: bg.css }" @click="iconEditor.bgId = bg.id">
+                  <button v-for="bg in ICON_BACKGROUNDS" :key="bg.id" class="icon-bg-swatch" :aria-label="(lang==='ru'?'Фон: ':'Background: ')+bg.id" :aria-pressed="iconEditor.bgId===bg.id" :class="{ active: iconEditor.bgId === bg.id }" :style="{ background: bg.css }" @click="iconEditor.bgId = bg.id">
                     <span v-if="iconEditor.bgId === bg.id" class="icon-check-badge"><Check :size="11" /></span>
                   </button>
                 </div>
@@ -6736,7 +6075,7 @@ watch(currentLogText, async () => {
               <div>
                 <div class="contrast bold small" style="margin-bottom:0.5rem">{{ t('iconGlyphLabel') }}</div>
                 <div class="icon-glyph-grid">
-                  <button v-for="g in ICON_GLYPHS" :key="g.id" class="icon-glyph-btn" :class="{ active: iconEditor.glyphId === g.id }" @click="iconEditor.glyphId = g.id">
+                  <button v-for="g in ICON_GLYPHS" :key="g.id" class="icon-glyph-btn" :aria-label="t('iconGlyphLabel')+': '+g.id" :aria-pressed="iconEditor.glyphId===g.id" :class="{ active: iconEditor.glyphId === g.id }" @click="iconEditor.glyphId = g.id">
                     <img :src="g.src" alt="" />
                     <span v-if="iconEditor.glyphId === g.id" class="icon-check-badge"><Check :size="11" /></span>
                   </button>
@@ -6757,13 +6096,13 @@ watch(currentLogText, async () => {
     </Transition>
 
     <!-- ============ Create modal ============ -->
-    <Transition name="modal">
+    <Transition name="modal" :css="!createQuickMode" v-on="createQuickMode?{enter:enterQuickCreate,leave:leaveQuickCreate}:{}">
       <div v-if="showCreate" class="modal-back" @click.self="showCreate = false">
-        <div class="modal" style="width:clamp(27rem, 35vw, 37rem);max-width:calc(100vw - 2rem)">
+        <div class="modal pc-create-panel" style="width:clamp(27rem, 35vw, 37rem);max-width:calc(100vw - 2rem)">
           <input ref="mrpackInputRef" type="file" accept=".mrpack" style="display:none" @change="onLocalMrpack" />
           <div class="row" style="justify-content:space-between; margin-bottom:1rem">
             <h2 class="modal-title">{{ t('createModalTitle') }}</h2>
-            <button class="btn quiet icon sm" @click="showCreate = false"><X :size="18" /></button>
+            <button class="btn quiet icon sm" :aria-label="t('dismiss')" @click="showCreate = false"><X :size="18" /></button>
           </div>
 
           <template v-if="createStep === 'menu'">
@@ -6773,7 +6112,7 @@ watch(currentLogText, async () => {
                 <div class="input-icon grow">
                   <Search :size="16" />
                   <input v-model="createSearch" class="input" :placeholder="t('createSearchPlaceholder')" @keydown.enter="submitCreateSearch" />
-                  <button v-if="createSearch" class="input-clear" @click="createSearch = ''"><X :size="14" /></button>
+                  <button v-if="createSearch" class="input-clear" :aria-label="lang==='ru'?'Очистить поиск':'Clear search'" @click="createSearch = ''"><X :size="14" /></button>
                 </div>
                 <button class="btn brand sm" :disabled="!createSearch.trim()" @click="runCreateSearch()">
                   <Search :size="14" />
@@ -6783,11 +6122,12 @@ watch(currentLogText, async () => {
                 <div v-if="createSearchLoading" class="row gap-2 secondary small" style="padding:0.65rem 0.75rem">
                   <RefreshCw :size="14" class="spin" /> {{ lang === 'ru' ? 'Поиск...' : 'Searching...' }}
                 </div>
+                <div v-else-if="createSearchError" role="status" class="pc-create-note">{{lang==='ru'?'Каталог недоступен. Повторите поиск позже или создайте локальную сборку.':'Catalog unavailable. Try again later or create a local instance.'}}</div>
                 <div v-else-if="!createSearchResults.length" class="secondary small" style="padding:0.65rem 0.75rem">
                   {{ lang === 'ru' ? 'Ничего не найдено' : 'Nothing found' }}
                 </div>
                 <template v-else>
-                  <div v-for="h in createSearchResults" :key="h.slug" class="create-search-row" @click="showCreate = false; openProject(h.slug, h.project_type || 'mod')">
+                  <div v-for="h in createSearchResults" :key="h.slug" class="create-search-row" tabindex="0" role="group" @keydown.enter.self="showCreate=false;openProject(h.slug)" @click="showCreate = false; openProject(h.slug, h.project_type || 'mod')">
                     <img v-if="h.icon_url" :src="h.icon_url" alt="" class="create-search-ico" />
                     <div v-else class="create-search-ico ph"><Box :size="16" /></div>
                     <div class="grow" style="min-width:0">
@@ -6900,7 +6240,7 @@ watch(currentLogText, async () => {
                 <button class="btn sm" style="border:1px solid var(--color-brand)" @click="openIconEditor(newInst)"><Palette :size="14" /> {{ t('iconDecorateBtn') }}</button>
               </div>
             </div>
-            <div class="field"><label>{{ t('nameLabel') }}</label><input v-model="newInst.name" class="input" :placeholder="t('myInstanceDefault')" @keydown.enter="createInstance" /></div>
+            <div class="field"><label>{{ t('nameLabel') }}</label><input v-model="newInst.name" class="input" :placeholder="t('myInstanceDefault')" @keydown.enter="createFromName" /></div>
             <div class="field">
               <label>{{ t('loader') }}</label>
               <div class="pill-group">
@@ -6909,29 +6249,30 @@ watch(currentLogText, async () => {
             </div>
             <div class="field">
               <label>{{ t('gameVersion') }}</label>
-              <div class="ver-dropdown">
+              <div class="ver-dropdown" data-version-picker="create">
                 <div class="input-icon">
-                  <Search :size="15" />
-                  <input v-model="createVerQuery" class="input" :placeholder="newInst.version || t('searchVersionPh')" @focus="createVerOpen = true" />
-                  <button class="btn quiet icon sm" style="position:absolute; right:0.35rem" @click="createVerOpen = !createVerOpen"><ChevronDown :size="16" /></button>
+                  <Search :size="15" aria-hidden="true" />
+                  <input v-model="createVerQuery" class="input" :aria-label="t('gameVersion')" :placeholder="newInst.version || t('searchVersionPh')" @focus="openVersionPicker('create')" @input="openVersionPicker('create')" />
+                  <button type="button" class="btn quiet icon sm" style="position:absolute; right:0.35rem" :aria-label="t('gameVersion')" :aria-expanded="createVerOpen" aria-controls="create-version-options" @click="toggleVersionPicker('create')"><ChevronDown :size="16" /></button>
                 </div>
-                <div v-if="createVerOpen" class="ver-dropdown-list">
+                <div v-if="createVerOpen" id="create-version-options" class="ver-dropdown-list">
                   <div v-if="!createFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
-                  <button v-for="v in createFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: newInst.version === v }" @click="newInst.version = v; createVerQuery = ''; createVerOpen = false">
+                  <button v-for="v in createFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: newInst.version === v }" @click="newInst.version = v; closeVersionPicker('create',true,true)">
                     <span>{{ v }}</span>
                     <Check v-if="newInst.version === v" :size="14" />
                   </button>
                 </div>
               </div>
-              <label class="row gap-2 small secondary" style="margin-top:0.5rem; cursor:pointer" @click="showSnapshots = !showSnapshots">
-                <span class="checkbox" :class="{ checked: showSnapshots }"><Check :size="14" /></span> {{ t('showSnapshots') }}
+              <label class="row gap-2 small secondary" style="margin-top:0.5rem;cursor:pointer">
+                <input type="checkbox" v-model="showSnapshots"/> {{t('showSnapshots')}}
               </label>
+              <p v-if="createValidation" role="alert" class="pc-create-note">{{createValidation}}</p>
             </div>
             <div class="row space-between" style="margin-top:1.25rem">
               <button class="btn" @click="createStep = 'menu'"><ChevronLeft :size="16" /> {{ t('backBtn') }}</button>
               <div class="row gap-2">
                 <button class="btn" @click="showCreate = false"><X :size="16" /> {{ t('cancel') }}</button>
-                <button class="btn brand" @click="createInstance"><Plus :size="16" /> {{ t('createShort') }}</button>
+                <button class="btn brand" :disabled="!!createValidation" @click="createInstance"><Plus :size="16" /> {{ t('createShort') }}</button>
               </div>
             </div>
           </template>
@@ -7036,13 +6377,13 @@ watch(currentLogText, async () => {
     <!-- ============ Friend Mini-Profile modal ============ -->
     <Transition name="modal">
       <div v-if="activeFriendProfile" class="modal-back" @click.self="friendProfileName = null">
-        <div class="modal" style="width:clamp(27rem, 35vw, 38rem);max-width:calc(100vw - 2rem)">
+        <div class="modal" role="dialog" aria-modal="true" :aria-label="friendDisplayName(activeFriendProfile)" style="width:clamp(27rem, 35vw, 38rem);max-width:calc(100vw - 2rem)">
           <div class="row space-between" style="margin-bottom:1rem">
             <div class="row gap-3" style="min-width:0">
               <div class="friend-ava lg">
                 <div v-if="friendElySkin(activeFriendProfile)" class="skin-head-ely" :style="{ backgroundImage: `url(${friendElySkin(activeFriendProfile)})` }"></div>
                 <img v-else :src="friendAvatar(activeFriendProfile.name, activeFriendProfile.avatar)" alt="" />
-                <span class="friend-dot" :class="{ on: activeFriendProfile.online }"></span>
+                <span class="friend-dot" :class="{ on: friendsStatus==='online' && activeFriendProfile.online }"></span>
               </div>
               <div style="min-width:0">
                 <div class="row gap-2" style="align-items:center;flex-wrap:wrap">
@@ -7050,13 +6391,13 @@ watch(currentLogText, async () => {
                   <span class="secondary xs" style="font-weight:600">{{ activeFriendProfile.name }}</span>
                   <span class="tag xs">{{ activeFriendProfile.accountType === 'elyby' ? 'Ely.by' : t('offlineAccount') }}</span>
                 </div>
-                <div class="xs" :class="activeFriendProfile.playing ? 'brand-text' : 'secondary'" style="margin-top:0.2rem">
-                  {{ activeFriendProfile.playing ? t('friendPlaying', { name: activeFriendProfile.playing }) : activeFriendProfile.online ? t('friendOnline') : (activeFriendProfile.lastSeen ? t('friendLastSeen', { rel: fmtRel(activeFriendProfile.lastSeen) }) : t('friendOffline')) }}
+                <div class="xs" :class="friendsStatus==='online' && activeFriendProfile.online && activeFriendProfile.playing ? 'brand-text' : 'secondary'" style="margin-top:0.2rem">
+                  {{ friendsStatus!=='online' ? (lang==='ru'?'Статус недоступен':'Status unavailable') : activeFriendProfile.online && activeFriendProfile.playing ? t('friendPlaying', { name: activeFriendProfile.playing }) : activeFriendProfile.online ? t('friendOnline') : (activeFriendProfile.lastSeen ? t('friendLastSeen', { rel: fmtRel(activeFriendProfile.lastSeen) }) : t('friendOffline')) }}
                 </div>
                 <div v-if="activeFriendProfile.bio" class="secondary xs" style="margin-top:0.25rem">{{ activeFriendProfile.bio }}</div>
               </div>
             </div>
-            <button class="btn quiet icon sm" @click="friendProfileName = null"><X :size="18" /></button>
+            <button class="btn quiet icon sm" type="button" data-friend-close :aria-label="t('close')" @click="friendProfileName = null"><X :size="18" /></button>
           </div>
 
           <div class="field">
@@ -7071,7 +6412,7 @@ watch(currentLogText, async () => {
                   <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }} · {{ Object.keys(inst.installedFiles || {}).length }}</div>
                 </div>
                 <span v-if="inst.syncedTo?.includes(activeFriendProfile.name)" class="tag xs" style="color:var(--color-brand)">{{ t('friendSyncedBadge') }}</span>
-                <button class="btn brand sm" style="flex-shrink:0" @click="sendBuildToFriend(activeFriendProfile, inst)">
+                <button class="btn brand sm" style="flex-shrink:0" :disabled="friendsStatus!=='online'" @click="sendBuildToFriend(activeFriendProfile, inst)">
                   <LinkIcon :size="13" /> {{ t('friendSendThisBtn') }}
                 </button>
               </div>
@@ -7079,7 +6420,7 @@ watch(currentLogText, async () => {
           </div>
 
           <div class="row space-between gap-2" style="margin-top:1.15rem">
-            <button class="btn red-soft sm" @click="friendsSend({ t: 'remove', name: activeFriendProfile.name }); removeCachedFriend(activeFriendProfile.name); friendProfileName = null">
+            <button class="btn red-soft sm" :disabled="friendsStatus!=='online'" @click="() => { const name=activeFriendProfile.name; if(sendSocialAction({t:'remove',name})){removeCachedFriend(name);friendProfileName=null} }">
               <Trash2 :size="14" /> {{ t('friendRemove') }}
             </button>
             <button class="btn" @click="friendProfileName = null">{{ t('close') }}</button>
@@ -7174,7 +6515,7 @@ watch(currentLogText, async () => {
             <label>{{ t('serverSelectInstance') }}</label>
             <div v-if="!instances.length" class="secondary small" style="padding:0.5rem 0">{{ t('serverNoInstance') }}</div>
             <div v-else class="existing-inst-list">
-              <div v-for="inst in instances" :key="inst.id" class="existing-inst-row"
+              <button type="button" v-for="inst in instances" :key="inst.id" class="existing-inst-row" :aria-pressed="activeServerModal.instanceId===inst.id"
                    :class="{ active: activeServerModal.instanceId === inst.id }"
                    @click="activeServerModal.instanceId = inst.id">
                 <img v-if="inst.iconUrl" :src="inst.iconUrl" alt="" class="existing-inst-ico" />
@@ -7184,7 +6525,7 @@ watch(currentLogText, async () => {
                   <div class="secondary xs">{{ loaderName(inst.loader) }} {{ inst.version }}</div>
                 </div>
                 <Check v-if="activeServerModal.instanceId === inst.id" :size="16" class="brand-text" />
-              </div>
+              </button>
             </div>
           </div>
 
@@ -7385,15 +6726,8 @@ watch(currentLogText, async () => {
 
     <!-- ============ Screenshot lightbox ============ -->
     <Transition name="modal">
-      <div v-if="lightboxShot" class="modal-back" @click="lightboxShot = null">
-        <div class="col gap-2" style="align-items:center" @click.stop>
-          <img :src="lightboxShot.data_url" :alt="lightboxShot.name" class="shot-lightbox" />
-          <div class="row gap-3">
-            <span class="small contrast">{{ lightboxShot.name }}</span>
-            <button class="btn sm" @click="lightboxShot = null"><X :size="14" /> {{ t('close') }}</button>
-          </div>
-        </div>
-      </div>
+      <ShotMorphViewer v-if="lightboxShot" :shot="lightboxShot" :items="screenshotsList" :lang="lang"
+        :motion="effectiveMotionMode" :paused="effectsPaused" @select="lightboxShot=$event" @close="lightboxShot=null" />
     </Transition>
 
     <div v-if="backingUpWorld === '*'" class="modal-back safety-layer">
@@ -7401,23 +6735,27 @@ watch(currentLogText, async () => {
     </div>
     <!-- ============ Toasts ============ -->
     <div v-if="safety || hydrationError" class="modal-back safety-layer" @click.self="safety && decide(false)">
-      <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="safety-message">
-        <p id="safety-message">{{ hydrationError === 'ROOT_UNAVAILABLE' ? t('rootUnavailable') : hydrationError ? t('hydrateFailed', { error: hydrationError }) : safety.message }}</p>
-        <div class="row gap-2" style="justify-content:flex-end">
+      <DialogSheet alert labelledby="safety-message">
+        <p id="safety-message">{{ rootUnavailable ? t('rootUnavailable') : hydrationError ? t('hydrateFailed', { error: hydrationError }) : safety.message }}</p>
+        <div v-if="rootUnavailable&&recoveryDirectory" class="secondary small" style="margin:.5rem 0;overflow-wrap:anywhere">{{t('dirConfirm',{path:recoveryDirectory})}}</div>
+        <div v-if="rootUnavailable&&recoveryDone" role="status" class="secondary small" style="margin:.5rem 0;overflow-wrap:anywhere">{{t('dirChangedMsg',{path:pendingDirectory})}}</div>
+        <div class="row gap-2" style="justify-content:flex-end;flex-wrap:wrap">
           <template v-if="hydrationError">
-            <button class="btn" @click="openFolder('')">{{ t('openExplorerBtn') }}</button>
-            <button class="btn" @click="closeWindow">{{ t('closeLauncher') }}</button>
+            <UiButton v-if="rootUnavailable&&!recoveryDone&&!recoveryDirectory" :disabled="recoveryBusy" @click="pickRecoveryDirectory">{{t('changeDirBtn')}}</UiButton>
+            <template v-if="rootUnavailable&&recoveryDirectory"><UiButton :disabled="recoveryBusy" @click="recoveryDirectory=''">{{t('cancel')}}</UiButton><UiButton :disabled="recoveryBusy" @click="confirmRecoveryDirectory">{{t('changeDirBtn')}}</UiButton></template>
+            <UiButton v-if="!rootUnavailable" @click="openFolder('')">{{ t('openExplorerBtn') }}</UiButton>
+            <UiButton :disabled="recoveryBusy" @click="closeWindow">{{ t('closeLauncher') }}</UiButton>
           </template>
           <template v-else>
-            <button class="btn" @click="decide(false)">{{ t('cancel') }}</button>
-            <button class="btn red" @click="decide(true)">{{ safety.action }}</button>
+            <UiButton @click="decide(false)">{{ t('cancel') }}</UiButton>
+            <UiButton class="red" @click="decide(true)">{{ safety.action }}</UiButton>
           </template>
         </div>
-      </div>
+      </DialogSheet>
     </div>
     <div class="toasts">
       <TransitionGroup name="toast">
-        <div v-for="item in toasts" :key="item.id" class="toast" :class="item.type" role="status">{{ item.text }}<button v-if="item.type === 'error'" class="btn quiet icon sm" :aria-label="t('dismiss')" @click="toasts = toasts.filter(x => x.id !== item.id)"><X :size="14" /></button></div>
+        <Notification v-for="item in toasts" :key="item.id" :item="item" :dismiss="t('dismiss')" @close="toasts=toasts.filter(x=>x.id!==item.id)"/>
       </TransitionGroup>
     </div>
   </div>
@@ -7441,7 +6779,7 @@ watch(currentLogText, async () => {
 }
 .tb-arrow:disabled { opacity: 0.4; cursor: default; }
 .tb-arrow:hover:not(:disabled) { background: var(--surface-5); color: var(--color-contrast); }
-.tb-arrow:active:not(:disabled) { transform: scale(0.92); }
+.tb-arrow:active:not(:disabled) { background: var(--surface-5); }
 .crumbs { display: flex; align-items: center; gap: 0.25rem; font-weight: 600; margin-left: 0.5rem; min-width: 0; }
 .tb-right { display: flex; align-items: center; gap: 0.75rem; }
 .status-pill {
@@ -7636,56 +6974,11 @@ watch(currentLogText, async () => {
 }
 .inst-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
 
-.home-hero {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
-  padding: 1.25rem 1.4rem; margin-bottom: 1.5rem; border-radius: var(--radius-xl);
-  background: linear-gradient(135deg, color-mix(in srgb, var(--color-brand) 14%, transparent) 0%, color-mix(in srgb, var(--color-brand) 3%, transparent) 55%, var(--surface-2-5) 100%);
-  border: 1px solid color-mix(in srgb, var(--color-brand) 28%, transparent); box-shadow: var(--shadow-card);
-}
-.home-hero-title { font-size: 1.6rem; font-weight: 800; color: var(--color-contrast); line-height: 1.2; margin: 0; }
-.home-empty { background: var(--surface-2-5); border-radius: var(--radius-xl); border: 1px dashed var(--surface-5); }
-.popular-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.85rem; }
-.glass-matte-range { width: 100%; accent-color: var(--color-brand); margin: .55rem 0 .25rem; }
-.pop-shelf { container-type: inline-size; overflow-x: auto; padding: .35rem .15rem .65rem; scroll-snap-type: x proximity; }
-.pop-track { display: flex; gap: .85rem; width: max-content; --columns: 2; }
-.pop-track .pop-copy { display: none; }
-html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) { overflow-x: clip; }
-html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) .pop-track {
-  padding-right: .85rem;
-  animation: pop-loop 65s linear infinite;
-}
-html[data-motion="full"][data-paused="false"] .pop-shelf-right:not(:focus-visible):not(:has(:focus-visible)) .pop-track {
-  animation-direction: reverse;
-}
-html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not(:has(:focus-visible)) .pop-copy { display: flex; }
-.pop-shelf:hover .pop-track { animation-play-state: paused !important; }
-@keyframes pop-loop { to { transform: translateX(-50%); } }
-@container (min-width: 34rem) { .pop-track { --columns: 3; } }
-@container (min-width: 48rem) { .pop-track { --columns: 4; } }
-@container (min-width: 65rem) { .pop-track { --columns: 5; } }
-@container (min-width: 78rem) { .pop-track { --columns: 6; } }
-.pop-track .pop-card { scroll-snap-align: start; }
-.pop-shelf .pop-card { flex: 0 0 auto; width: calc((100cqw + .85rem) / var(--columns) - .85rem); min-width: 0; }
-.pop-card {
-  display: flex; flex-direction: column; align-items: center; gap: 0.3rem; text-align: center;
-  padding: 1.05rem 0.85rem; background: var(--surface-2-5); border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: var(--radius-xl); cursor: pointer; box-shadow: var(--shadow-card);
-  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s var(--ease-out-expo);
-}
-.pop-card:hover { background: var(--surface-3); border-color: color-mix(in srgb, var(--color-brand) 32%, transparent); transform: translateY(-3px); }
-.pop-card:active { transform: scale(0.97); }
-.pop-icon { width: 4.5rem; height: 4.5rem; border-radius: var(--radius-lg); object-fit: cover; margin-bottom: 0.25rem; }
-.pop-title { width: 100%; font-size: 0.9375rem; }
-.pop-dl {
-  margin-top: 0.2rem; display: inline-flex; align-items: center; gap: 0.3rem;
-  font-size: 0.75rem; font-weight: 600; color: var(--color-secondary);
-  background: rgba(255, 255, 255, 0.05); padding: 0.15rem 0.55rem; border-radius: 999px;
-}
 .ph { background: var(--surface-4); color: var(--color-secondary); display: grid; place-items: center; }
 
 /* browse */
 .target-banner { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; background: var(--surface-3); border-radius: var(--radius-lg); margin-bottom: 0.75rem; font-size: 0.9375rem; }
-.target-banner.warn { color: var(--color-orange); background: var(--color-orange-bg); }
+.target-banner.warn { color: var(--pc-warning-ink); background: var(--color-orange-bg); }
 .target-banner.update-banner { background: color-mix(in srgb, var(--color-brand) 14%, transparent); border: 1px solid color-mix(in srgb, var(--color-brand) 32%, transparent); }
 .browse-controls { margin-bottom: 0.75rem; flex-wrap: wrap; }
 .select-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -7724,7 +7017,7 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 .pg:hover:not(:disabled):not(.cur) { background: var(--surface-4); color: var(--color-contrast); }
-.pg:active:not(:disabled) { transform: scale(0.92); }
+.pg:active:not(:disabled) { filter: brightness(.94); }
 .pg.cur { background: var(--color-brand); color: var(--color-accent-contrast); }
 .pg:disabled { opacity: 0.4; cursor: default; }
 .hit-list { display: flex; flex-direction: column; gap: 0.75rem; transition: opacity 0.15s ease; }
@@ -7755,8 +7048,8 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
 .tag-quilt { color: var(--color-platform-quilt); }
 .tag-forge { color: var(--color-platform-forge); }
 .tag-neoforge { color: var(--color-platform-neoforge); }
-.tag-iris { color: var(--color-blue); }
-.tag-optifine { color: var(--color-orange); }
+.tag-iris { color: var(--pc-info-ink); }
+.tag-optifine { color: var(--pc-warning-ink); }
 .tag-canvas { color: var(--color-yellow); }
 .hit-side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 0.5rem; flex-shrink: 0; text-align: right; }
 .hit-action-btn {
@@ -7776,7 +7069,7 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
   transition: background-color 0.15s ease, transform 0.12s ease;
 }
 .srv-add-btn:hover { background: var(--surface-5); }
-.srv-add-btn:active { transform: scale(0.93); }
+.srv-add-btn:active { background: var(--surface-5); }
 .srv-play-btn {
   height: 2.35rem; padding: 0 1rem; border-radius: 10px; font-size: 0.875rem; font-weight: 700;
   background: transparent; border: 1.5px solid var(--color-brand); color: var(--color-brand);
@@ -7803,8 +7096,8 @@ html[data-motion="full"][data-paused="false"] .pop-shelf:not(:focus-visible):not
 .shot figcaption { margin-top: 0.25rem; }
 .vtype { width: 1.75rem; height: 1.75rem; border-radius: var(--radius-sm); display: grid; place-items: center; font-weight: 800; font-size: 0.8125rem; flex-shrink: 0; }
 .vtype.release { background: var(--color-brand-highlight); color: var(--color-brand); }
-.vtype.beta { background: var(--color-orange-bg); color: var(--color-orange); }
-.vtype.alpha { background: var(--color-red-bg); color: var(--color-red); }
+.vtype.beta { background: var(--color-orange-bg); color: var(--pc-warning-ink); }
+.vtype.alpha { background: var(--color-red-bg); color: var(--pc-danger-ink); }
 .markdown { padding: 1.5rem; line-height: 1.65; overflow-wrap: anywhere; }
 .markdown :deep(h1), .markdown :deep(h2), .markdown :deep(h3), .markdown :deep(h4) { color: var(--color-contrast); margin: 1.25rem 0 0.5rem; line-height: 1.25; }
 .markdown :deep(h1) { font-size: 1.6rem; } .markdown :deep(h2) { font-size: 1.35rem; } .markdown :deep(h3) { font-size: 1.15rem; }

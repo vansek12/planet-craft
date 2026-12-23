@@ -1572,156 +1572,237 @@ pub async fn install_modpack_from_bytes(
     })
 }
 
-pub async fn export_mrpack(
-    client: &reqwest::Client,
-    instance_dir: &Path,
-    name: &str,
-    mc_version: &str,
-    loader: &str,
-) -> Result<Vec<u8>> {
+#[derive(Clone)]
+struct ExportEntry {relative:String,path:std::path::PathBuf,size:u64}
+struct ExportScan {entry:ExportEntry,sha1:String}
+const EXPORT_REFERENCE_MAX:u64=16*1024*1024*1024;
+const EXPORT_INDEX_MAX:usize=8_388_608;
+const EXPORT_ENTRY_MAX:usize=20_000;
+
+fn export_entry(root:&Path,path:&Path,rel:String)->Result<ExportEntry>{
+    if rel.contains('\\'){bail!("EXPORT_INVALID_SOURCE");}
+    safe_rel_path(&rel).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+    crate::storage::local(root,path).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+    let meta=std::fs::metadata(path)?;
+    if !meta.is_file(){bail!("EXPORT_INVALID_SOURCE");}
+    Ok(ExportEntry{relative:rel,path:path.to_owned(),size:meta.len()})
+}
+fn export_config(root:&Path,dir:&Path,prefix:&str,out:&mut Vec<ExportEntry>,count:&mut usize)->Result<()> {
+    crate::storage::local(root,dir).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+    if !dir.try_exists()?{return Ok(());}
+    if !dir.is_dir(){bail!("EXPORT_INVALID_SOURCE");}
+    if prefix.contains('\\'){bail!("EXPORT_INVALID_SOURCE");}
+    safe_rel_path(prefix).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+    for item in std::fs::read_dir(dir)?{
+        let item=item?;let path=item.path();
+        if crate::is_reparse_or_symlink(&path){bail!("EXPORT_INVALID_SOURCE");}
+        let name=item.file_name().into_string().map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+        let rel=format!("{prefix}/{name}");
+        *count+=1;if *count>EXPORT_ENTRY_MAX{bail!("EXPORT_TOO_LARGE");}
+        if path.is_dir(){export_config(root,&path,&rel,out,count)?;}
+        else if path.is_file(){out.push(export_entry(root,&path,rel)?);}
+    }
+    Ok(())
+}
+fn scan_export(root:&Path)->Result<(Vec<ExportScan>,Vec<ExportEntry>)>{
+    let mut scans=Vec::new();let mut overrides=Vec::new();let mut names=HashSet::new();
+    let mut reference_size=0u64;let mut total_count=0usize;
+    for folder in ["mods","resourcepacks","shaderpacks"]{
+        let dir=root.join(folder);
+        crate::storage::local(root,&dir).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+        if !dir.try_exists()?{continue;}
+        if !dir.is_dir(){bail!("EXPORT_INVALID_SOURCE");}
+        for item in std::fs::read_dir(&dir)?{
+            let item=item?;let path=item.path();
+            if crate::is_reparse_or_symlink(&path){bail!("EXPORT_INVALID_SOURCE");}
+            if !item.file_type()?.is_file(){continue;}
+            let name=item.file_name().into_string().map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+            if name.to_ascii_lowercase().ends_with(".disabled"){continue;}
+            if scans.len()>=10000{bail!("EXPORT_TOO_LARGE");}
+            let entry=export_entry(root,&path,format!("{folder}/{name}"))?;
+            if !names.insert(entry.relative.to_lowercase()){bail!("EXPORT_INVALID_SOURCE");}
+            reference_size=reference_size.checked_add(entry.size).context("EXPORT_TOO_LARGE")?;
+            if reference_size>EXPORT_REFERENCE_MAX{bail!("EXPORT_TOO_LARGE");}
+            let mut reader=std::fs::File::open(&path)?.take(entry.size.saturating_add(1));
+            let mut hash=Sha1::new();
+            if std::io::copy(&mut reader,&mut hash)?!=entry.size{bail!("EXPORT_INVALID_SOURCE");}
+            scans.push(ExportScan{entry,sha1:hex::encode(hash.finalize())});
+            total_count+=1;
+        }
+    }
+    export_config(root,&root.join("config"),"config",&mut overrides,&mut total_count)?;
+    let opts=root.join("options.txt");
+    if crate::is_reparse_or_symlink(&opts){bail!("EXPORT_INVALID_SOURCE");}
+    if opts.try_exists()?{overrides.push(export_entry(root,&opts,"options.txt".into())?);}
+    for entry in &overrides{if !names.insert(entry.relative.to_lowercase()){bail!("EXPORT_INVALID_SOURCE");}}
+    if scans.len()+overrides.len()+1>EXPORT_ENTRY_MAX{bail!("EXPORT_TOO_LARGE");}
+    scans.sort_by(|a,b|a.entry.relative.cmp(&b.entry.relative));
+    overrides.sort_by(|a,b|a.relative.cmp(&b.relative));
+    Ok((scans,overrides))
+}
+
+#[derive(Deserialize)]
+struct ExportRemoteVersion{files:Vec<ExportRemoteFile>}
+#[derive(Deserialize)]
+struct ExportRemoteFile{url:String,hashes:ExportRemoteHashes}
+#[derive(Deserialize)]
+struct ExportRemoteHashes{sha1:String,#[serde(default)]sha512:Option<String>}
+async fn export_remote_batch(client:&reqwest::Client,hashes:&[String])->Result<HashMap<String,ExportRemoteVersion>>{
+    let mut response=client.post(format!("{API}/version_files"))
+        .json(&serde_json::json!({"hashes":hashes,"algorithm":"sha1"}))
+        .timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
+    let mut bytes=Vec::new();
+    const LIMIT:usize=8*1024*1024;
+    if response.content_length().is_some_and(|n|n>LIMIT as u64){bail!("Oversized metadata");}
+    while let Some(chunk)=response.chunk().await?{
+        if bytes.len().saturating_add(chunk.len())>LIMIT{bail!("Oversized metadata");}
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+fn remote_file_valid(file:&ExportRemoteFile,sha:&str)->bool{
+    file.hashes.sha1.eq_ignore_ascii_case(sha)
+        && file.hashes.sha512.as_ref().is_some_and(|h|h.len()==128&&h.bytes().all(|b|b.is_ascii_hexdigit()))
+        && file.url.len()<=2048&&reqwest::Url::parse(&file.url).is_ok_and(|url|url.scheme()=="https"&&url.username().is_empty()&&url.password().is_none())
+}
+async fn find_export_references(client:&reqwest::Client,scans:&[ExportScan])->HashMap<String,ExportRemoteFile>{
+    let hashes:Vec<_>=scans.iter().map(|s|s.sha1.clone()).collect();
+    let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(15);
+    let mut known=HashMap::new();
+    for batch in hashes.chunks(100){
+        // Offline or failed lookups do not hold the user hostage for thousands
+        // of requests: embed the already installed local files instead.
+        let result=tokio::time::timeout_at(deadline,export_remote_batch(client,batch)).await;
+        let Ok(Ok(response))=result else{break;};
+        let wanted:HashSet<_>=batch.iter().map(String::as_str).collect();
+        for (sha,version) in response{
+            if !wanted.contains(sha.as_str()){continue;}
+            if let Some(file)=version.files.into_iter().find(|f|remote_file_valid(f,&sha)){known.insert(sha,file);}
+        }
+    }
+    known
+}
+pub(crate) fn checked_export_target(path:&Path)->Result<std::path::PathBuf>{
+    if !path.is_absolute()||path.components().any(|c|matches!(c,std::path::Component::ParentDir))||
+        path.extension().and_then(|v|v.to_str()).is_none_or(|v|!v.eq_ignore_ascii_case("mrpack"))||
+        path.file_name().and_then(|v|v.to_str()).is_none_or(|v|!crate::storage::valid_name(v)){
+        bail!("EXPORT_UNSAFE_TARGET");
+    }
+    let parent=path.parent().context("EXPORT_UNSAFE_TARGET")?;
+    if !parent.is_dir()||parent.ancestors().any(crate::is_reparse_or_symlink)||crate::is_reparse_or_symlink(path){
+        bail!("EXPORT_UNSAFE_TARGET");
+    }
+    let canonical=parent.canonicalize()?.join(path.file_name().context("EXPORT_UNSAFE_TARGET")?);
+    if canonical.try_exists()?{bail!("EXPORT_TARGET_EXISTS");}
+    Ok(canonical)
+}
+
+// Bounded seekable output: ZIP backpatches its headers, so a plain Take/Write
+// cap isn't sufficient. No compressed output can exceed the importer limit.
+struct ExportBoundedWriter<W>{inner:W,position:u64,limit:u64}
+impl<W:std::io::Write+std::io::Seek> std::io::Write for ExportBoundedWriter<W>{
+    fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+        if self.position.saturating_add(bytes.len() as u64)>self.limit{
+            return Err(std::io::Error::other("EXPORT_TOO_LARGE"));
+        }
+        let n=self.inner.write(bytes)?;self.position+=n as u64;Ok(n)
+    }
+    fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
+}
+impl<W:std::io::Write+std::io::Seek> std::io::Seek for ExportBoundedWriter<W>{
+    fn seek(&mut self,from:std::io::SeekFrom)->std::io::Result<u64>{
+        let p=self.inner.seek(from)?;
+        if p>self.limit{return Err(std::io::Error::other("EXPORT_TOO_LARGE"));}
+        self.position=p;Ok(p)
+    }
+}
+fn write_export_archive(root:&Path,destination:&Path,index:&[u8],overrides:&[ExportEntry],archive_limit:u64)->Result<u64>{
     use std::io::Write;
     use zip::write::SimpleFileOptions;
-
-    struct ScanFile {
-        rel_path: String,
-        abs_path: std::path::PathBuf,
-        sha1: String,
-        size: u64,
+    if index.len()>EXPORT_INDEX_MAX||overrides.len()+1>EXPORT_ENTRY_MAX{bail!("EXPORT_TOO_LARGE");}
+    let expanded=overrides.iter().try_fold(0u64,|sum,e|sum.checked_add(e.size)).context("EXPORT_TOO_LARGE")?;
+    if expanded>EXPANDED_MAX{bail!("EXPORT_TOO_LARGE");}
+    let target=checked_export_target(destination)?;
+    let parent=target.parent().context("EXPORT_UNSAFE_TARGET")?;
+    let staged=tempfile::NamedTempFile::new_in(parent)?;
+    let output=ExportBoundedWriter{inner:staged.reopen()?,position:0,limit:archive_limit};
+    let mut zip=zip::ZipWriter::new(output);
+    let options=SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("modrinth.index.json",options)?;
+    zip.write_all(index)?;
+    for item in overrides {
+        crate::storage::local(root,&item.path).map_err(|_|anyhow::anyhow!("EXPORT_INVALID_SOURCE"))?;
+        if std::fs::metadata(&item.path)?.len()!=item.size{bail!("EXPORT_INVALID_SOURCE");}
+        zip.start_file(format!("overrides/{}",item.relative),options)?;
+        let mut input=std::fs::File::open(&item.path)?.take(item.size.saturating_add(1));
+        if std::io::copy(&mut input,&mut zip)?!=item.size{bail!("EXPORT_INVALID_SOURCE");}
     }
+    let output=zip.finish()?;output.inner.sync_all()?;drop(output);
+    let length=staged.as_file().metadata()?.len();
+    if length>archive_limit{bail!("EXPORT_TOO_LARGE");}
+    // Check an externally changed parent/target again and never replace a file.
+    if checked_export_target(destination)?!=target{bail!("EXPORT_UNSAFE_TARGET");}
+    staged.persist_noclobber(&target).map_err(|e|if e.error.kind()==std::io::ErrorKind::AlreadyExists{anyhow::anyhow!("EXPORT_TARGET_EXISTS")}else{e.error.into()})?;
+    Ok(length)
+}
 
-    let mut content_files: Vec<ScanFile> = Vec::new();
-    for sub in ["mods", "resourcepacks", "shaderpacks"] {
-        let dir = instance_dir.join(sub);
-        if crate::is_reparse_or_symlink(&dir) { bail!("Linked content directory"); }
-        if !dir.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            if crate::is_reparse_or_symlink(&entry.path()) { bail!("Linked export entry"); }
-            let meta = entry.metadata()?;
-            if !meta.is_file() {
-                continue;
-            }
-            let fname = entry.file_name().to_string_lossy().into_owned();
-            if fname.ends_with(".disabled") {
-                continue;
-            }
-            let abs = entry.path();
-            let sha1 = sha1_file(&abs)?;
-            content_files.push(ScanFile {
-                rel_path: format!("{sub}/{fname}"),
-                abs_path: abs,
-                sha1,
-                size: meta.len(),
-            });
-        }
-    }
-
-    #[derive(Deserialize)]
-    struct ExportVerHit {
-        files: Vec<ModFile>,
-    }
-
-    let mut modrinth_by_hash: HashMap<String, ModFile> = HashMap::new();
-    let hashes: Vec<String> = content_files.iter().map(|f| f.sha1.clone()).collect();
-    for chunk in hashes.chunks(100) {
-        let body = serde_json::json!({ "hashes": chunk, "algorithm": "sha1" });
-        if let Ok(resp) = client.post(format!("{API}/version_files")).json(&body).send().await {
-            if let Ok(ok_resp) = resp.error_for_status() {
-                if let Ok(map) = ok_resp.json::<HashMap<String, ExportVerHit>>().await {
-                    for (h, ver) in map {
-                        if let Some(mf) = ver.files.into_iter().find(|f| f.hashes.sha1 == h) {
-                            modrinth_by_hash.insert(h, mf);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut index_files = Vec::new();
-    let mut override_files: Vec<(String, std::path::PathBuf)> = Vec::new();
-
-    for cf in content_files {
-        if let Some(mf) = modrinth_by_hash.get(&cf.sha1) {
+pub async fn export_mrpack(
+    client:&reqwest::Client,base:&Path,instance_dir:&Path,name:&str,mc_version:&str,loader:&str,
+    destination:std::path::PathBuf,guard:(std::fs::File,std::fs::File),permit:tokio::sync::OwnedSemaphorePermit
+)->Result<u64>{
+    let (version,dependency)=crate::versions::resolve_export_version(client,base,mc_version,loader).await?;
+    let root=instance_dir.to_owned();let source=root.clone();
+    let (scans,mut overrides)=tokio::task::spawn_blocking(move||scan_export(&source)).await??;
+    let known=find_export_references(client,&scans).await;
+    let mut index_files=Vec::new();let mut reference_size=0u64;
+    for scanned in scans {
+        let item=scanned.entry;
+        if let Some(file)=known.get(&scanned.sha1).filter(|_|item.size>0){
+            reference_size=reference_size.checked_add(item.size).context("EXPORT_TOO_LARGE")?;
+            if reference_size>EXPORT_REFERENCE_MAX{bail!("EXPORT_TOO_LARGE");}
             index_files.push(serde_json::json!({
-                "path": cf.rel_path,
-                "hashes": { "sha1": cf.sha1 },
-                "env": { "client": "required", "server": "required" },
-                "downloads": [mf.url],
-                "fileSize": cf.size,
+                "path":item.relative,"hashes":{"sha1":scanned.sha1,"sha512":file.hashes.sha512},
+                "env":{"client":"required","server":"required"},"downloads":[file.url],"fileSize":item.size
             }));
-        } else {
-            override_files.push((format!("overrides/{}", cf.rel_path), cf.abs_path));
-        }
+        }else{overrides.push(item);}
     }
+    let mut deps=serde_json::Map::new();
+    deps.insert("minecraft".into(),serde_json::Value::String(version));
+    if let Some((key,value))=dependency{deps.insert(key.into(),serde_json::Value::String(value));}
+    let index=serde_json::to_vec_pretty(&serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"1.0.0","name":name,"files":index_files,"dependencies":deps}))?;
+    // Only the small JSON index is in memory. Compression and all file writes
+    // are blocking-worker work, while locks/permit survive a dropped IPC future.
+    tokio::task::spawn_blocking(move||{
+        let _lease=(guard,permit);
+        write_export_archive(&root,&destination,&index,&overrides,PACK_MAX as u64)
+    }).await?
+}
 
-    fn collect_dir(base: &Path, prefix: &str, out: &mut Vec<(String, std::path::PathBuf)>) -> Result<()> {
-        if crate::is_reparse_or_symlink(base) { bail!("Linked export directory"); }
-        if !base.is_dir() {
-            return Ok(());
-        }
-        for entry in std::fs::read_dir(base)? {
-            let entry = entry?;
-            if crate::is_reparse_or_symlink(&entry.path()) { bail!("Linked export entry"); }
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let rel = format!("{prefix}/{name}");
-            if path.is_dir() {
-                collect_dir(&path, &rel, out)?;
-            } else if path.is_file() {
-                out.push((rel, path));
-            }
-        }
-        Ok(())
+#[cfg(test)]
+mod export_stream_tests{
+    use super::*;
+    #[test]
+    fn native_export_streams_atomic_archive_and_never_clobbers(){
+        let root=tempfile::tempdir().unwrap();
+        let data=root.path().join("config.txt");std::fs::write(&data,b"local configuration").unwrap();
+        assert!(export_entry(root.path(),&data,"config/../outside.txt".into()).is_err());
+        assert!(export_entry(root.path(),&data,"config/odd\\name.txt".into()).is_err());
+        let entry=export_entry(root.path(),&data,"config/local.txt".into()).unwrap();
+        let target=root.path().join("test.mrpack");
+        let index=br#"{"formatVersion":1,"game":"minecraft","files":[],"dependencies":{"minecraft":"1.21.1"}}"#;
+        assert!(write_export_archive(root.path(),&target,index,std::slice::from_ref(&entry),32).is_err());
+        assert!(!target.exists());
+        let size=write_export_archive(root.path(),&target,index,std::slice::from_ref(&entry),1024*1024).unwrap();
+        assert_eq!(size,std::fs::metadata(&target).unwrap().len());
+        let mut zip=zip::ZipArchive::new(std::fs::File::open(&target).unwrap()).unwrap();
+        let mut content=Vec::new();zip.by_name("overrides/config/local.txt").unwrap().read_to_end(&mut content).unwrap();
+        assert_eq!(content,b"local configuration");
+        drop(zip);
+        let before=std::fs::read(&target).unwrap();
+        assert!(write_export_archive(root.path(),&target,index,&[],1024*1024).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(),before);
+        assert!(checked_export_target(&root.path().join("wrong.txt")).is_err());
     }
-
-    collect_dir(&instance_dir.join("config"), "overrides/config", &mut override_files)?;
-    let opts_txt = instance_dir.join("options.txt");
-    if !crate::is_reparse_or_symlink(&opts_txt) && opts_txt.is_file() {
-        override_files.push(("overrides/options.txt".to_string(), opts_txt));
-    }
-
-    let mut deps = serde_json::Map::new();
-    deps.insert("minecraft".to_string(), serde_json::Value::String(mc_version.to_string()));
-    match loader {
-        "fabric" => { deps.insert("fabric-loader".to_string(), serde_json::Value::String("0.16.10".to_string())); }
-        "quilt" => { deps.insert("quilt-loader".to_string(), serde_json::Value::String("0.28.1".to_string())); }
-        "forge" => { deps.insert("forge".to_string(), serde_json::Value::String("latest".to_string())); }
-        "neoforge" => { deps.insert("neoforge".to_string(), serde_json::Value::String("latest".to_string())); }
-        _ => {}
-    }
-
-    let index_json = serde_json::json!({
-        "formatVersion": 1,
-        "game": "minecraft",
-        "versionId": "1.0.0",
-        "name": name,
-        "files": index_files,
-        "dependencies": deps,
-    });
-
-    let buf = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut cursor);
-            let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("modrinth.index.json", options)?;
-            zip.write_all(serde_json::to_string_pretty(&index_json)?.as_bytes())?;
-
-            for (arc, abs) in override_files {
-                zip.start_file(&arc, options)?;
-                let data = std::fs::read(&abs)?;
-                zip.write_all(&data)?;
-            }
-            zip.finish()?;
-        }
-        Ok(cursor.into_inner())
-    })
-    .await??;
-
-    Ok(buf)
 }
 
 #[derive(Serialize)]

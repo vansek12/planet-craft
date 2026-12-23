@@ -1,0 +1,125 @@
+import { createApp,h,nextTick,reactive } from 'vue';
+import Library from '/src/WorkspaceLibrary.vue';
+import Catalog from '/src/WorkspaceCatalogResults.vue';
+import Friends from '/src/FriendsSurface.vue';
+import Tasks from '/src/TasksSurface.vue';
+import ContentTable from '/src/InstanceContentTable.vue';
+const host=document.getElementById('test'); let count=0;const check=(v,m)=>{count++;if(!v)throw Error(m)};
+const shared={lang:'en',t:s=>s,loaderName:s=>s,fmtRel:String,fmtPlaytime:String,colorFor:()=>'gray'};
+host.style.width='980px';let current;
+async function tick(){await nextTick();await Promise.resolve();await nextTick()}
+const mounts=(component,data)=>{current=createApp({render:()=>h(component,data)});current.mount(host)};
+let chosen='',played='',searched='',imported=0,backed=0;const actions=[],live=reactive(new Set());
+const pts=[{id:'a',name:'Pine',loader:'forge',version:'1.20.1',created:2,lastPlayed:30},{id:'b',name:'Elm',loader:'fabric',version:'1.20.4',created:5,installedFiles:{'mod-a':'actual-a-1.0.jar','mod-b':'actual-b.jar','mod-c':'c.jar','mod-d':'d.jar','mod-e':'e.jar','mod-f':'f.jar'}}];
+try {
+let visibleMetadata=[];
+const libCfg=reactive({launchLocked:false,availableVersions:['1.20.4','1.20.1'],titleForSlug:s=>s==='mod-a'?'Actual Mod A':'',onPreviewContent:keys=>visibleMetadata=keys,...shared,defaults:{memoryMb:4096,javaPath:'C:/Java/bin/javaw.exe'},items:pts,total:2,running:id=>live.has(id),stopping:()=>false,phase:()=>'',onImport:()=>{imported++},onBack:()=>{backed++},onOpen:i=>chosen=i.id,onLaunch:i=>{played=i.id;actions.push('launch:'+i.id)},onStop:i=>actions.push('stop:'+i.id),'onUpdate:query':q=>searched=q});
+mounts(Library,libCfg);
+let rows=host.querySelectorAll('[data-lib-row]');check(rows.length===2,'library row count');
+// Tab moves focus, not the mouse-selected row. Exercise this state explicitly.
+const pressEnter=()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+for(const [aRunning,bRunning,expected] of [[false,false,'launch:b'],[true,false,'launch:b'],[false,true,'stop:b']]){
+  live.clear();if(aRunning)live.add('a');if(bRunning)live.add('b');
+  rows[0].click();await tick();rows[1].focus();check(document.activeElement===rows[1] && host.querySelector('.lib-detail h2').textContent==='Pine','Tab focus B with A selected');
+  actions.length=0;pressEnter();await tick();check(actions.join(',')===expected,'one action targets focused row, not previously selected row');
+}
+live.clear();
+rows[1].click();await tick();check(host.querySelector('.lib-detail h2').textContent==='Elm','selected detail');
+check(host.querySelector('.lib-detail [data-pc-shared="instance:b:icon"]')&&rows[1].querySelector('[data-pc-shared="instance:b:icon"]'),'shared instance icon uses the exact selected identity');
+check(host.querySelector('.lib-detail [data-pc-shared="instance:b:title"]')&&rows[1].querySelector('[data-pc-shared="instance:b:title"]'),'shared instance title uses the exact selected identity');
+check(host.querySelector('.lib-runtime').textContent.includes('4 GB') && host.querySelector('.lib-runtime').textContent.includes('javaw.exe'),'effective inherited memory and Java');
+check(!!host.querySelector('.lib-detail-head .lib-mark-hero'),'inspector uses the same instance mark as the list');
+check(host.querySelectorAll('#lib-content-files li').length===4&&visibleMetadata.length===4,'library only previews initially visible catalog entries');
+check(host.querySelector('#lib-content-files strong').textContent==='Actual Mod A'&&host.querySelector('#lib-content-files small').title==='actual-a-1.0.jar','actual provider title primary, full JAR secondary');
+host.querySelector('.lib-inventory-more').click();await tick();check(host.querySelectorAll('#lib-content-files li').length===6&&visibleMetadata.length===6,'more content reveals actual remaining entries');
+host.querySelector('.lib-inventory-more').click();await tick();check(host.querySelectorAll('#lib-content-files li').length===4,'collapse restores compact inventory');
+const held=host.querySelector('.lib-primary');check(held.classList.contains('pc-chromatic-play'),'actual Play has Chromatic Glow opt-in');held.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+live.add('b');await tick();check(!held.classList.contains('pc-chromatic-play')&&held.classList.contains('is-stop'),'real Stop never inherits Play glow');actions.length=0;held.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+check(actions.length===0,'a rendered Play press cannot become Stop after launch state changes');live.clear();await tick();
+rows[1].focus();actions.length=0;rows[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,isComposing:true}));
+rows[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,altKey:true}));
+check(actions.length===0,'IME and modified Enter cannot launch a build');
+libCfg.launchLocked=true;await tick();actions.length=0;host.querySelector('.lib-primary').click();check(actions.length===0&&host.querySelector('.lib-primary').disabled,'launch gate reflects actual parent condition');
+libCfg.launchLocked=false;await tick();
+host.querySelector('.lib-primary').click();check(played==='b','selection launch event');
+host.querySelector('.lib-manage').click();check(chosen==='b','manage event');
+let input=host.querySelector('input[type=search]');input.value='Pine';input.dispatchEvent(new Event('input',{bubbles:true}));check(searched==='Pine','library search event');
+host.querySelector('.lib-icon-button').click();await tick();const sort=host.querySelector('.lib-filter-pop label:last-child select');sort.value='name';sort.dispatchEvent(new Event('change',{bubbles:true}));await tick();
+check(host.querySelector('[data-lib-row] strong').textContent==='Elm','sort selection');
+sort.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await tick();check(host.querySelector('.lib-icon-button').getAttribute('aria-expanded')==='false'&&!host.querySelector('.lib-filter-pop:not([inert])'),'filter closes with Escape and any exiting surface is inert');
+const first=host.querySelector('[data-lib-row]');first.focus();first.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));await tick();
+check(host.querySelector('.lib-detail h2').textContent==='Pine','arrow selects next build');
+document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));check(played==='a','hinted Enter launches selected build');
+first.dispatchEvent(new KeyboardEvent('keydown',{key:'.',ctrlKey:true,bubbles:true}));await tick();check(host.querySelector('.lib-actions-toggle').getAttribute('aria-expanded')==='true'&&!!host.querySelector('.lib-action-pop:not([inert])'),'hinted Ctrl+. opens actions');
+const actionField=host.querySelector('.lib-action-pop:not([inert]) input');check(document.activeElement===actionField,'shared action panel focuses search');actionField.value='Import';actionField.dispatchEvent(new Event('input',{bubbles:true}));await tick();check(host.querySelectorAll('.lib-action-pop:not([inert]) [role=option]').length===1,'actions filter by text');actionField.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await tick();check(imported===1,'keyboard import available in actions');
+host.querySelector('[data-lib-row="b"]').click();await tick();host.querySelector('.lib-actions-toggle').click();await tick();
+const stale=host.querySelector('.lib-action-pop:not([inert]) [role=option]');check(!!stale,'reopened actions use live panel');
+libCfg.items=[pts[0]];await tick();const before=actions.length;stale?.click();await tick();
+check(actions.length===before,'disappearing action target cannot retarget another instance');
+libCfg.items=pts;await tick();
+host.querySelector('.lib-back').click();check(backed===1,'header back uses navigation');
+host.style.width='300px';host.querySelector('[data-lib-row]').click();await tick();
+check(getComputedStyle(host.querySelector('.lib-master')).display==='none','narrow inspector');
+host.querySelector('.lib-back').click();await tick();check(getComputedStyle(host.querySelector('.lib-master')).display!=='none','back to results');
+
+current.unmount();host.style.width='980px';
+let resolveBySlug={};let install='',pinned='',retry=0;
+const hits=[{slug:'one',title:'One',description:'D'},{slug:'two',title:'Two',description:'E'}];
+const cfg=reactive({hits,total:2,busy:false,error:'',type:'mod',lang:'en',target:{id:'b',name:'Elm',version:'1.20.4',loader:'fabric'},installing:[],installed:new Set(),canInstall:true,serverMeta:{},
+ ui:{...shared,fmtCount:String,env:()=>'',tags:()=>[],tagLabel:s=>s,pct:()=>0},invoke:(_,o)=>new Promise(resolve=>{resolveBySlug[o.slug]=resolve}),onRetry:()=>{retry++},onInstall:h=>install=h.slug,onAddServer:h=>pinned=h.slug});
+mounts(Catalog,cfg);rows=host.querySelectorAll('.ws-row-main');rows[0].click();await tick();rows[1].click();await tick();
+resolveBySlug.two([{id:'v2',version_number:'2.0',loaders:['fabric'],game_versions:['1.20.4'],dependencies:[{dependency_type:'required',project_id:'example'}]}]);await tick();
+resolveBySlug.one([{id:'old',version_number:'stale',loaders:['fabric'],game_versions:['1.20.4']}]);await tick();
+check(host.querySelector('.ws-version-note').textContent.includes('2.0')&&!host.querySelector('.ws-version-note').textContent.includes('stale'),'ignore stale details');
+check(host.querySelector('.ws-version-note').textContent.includes('example'),'listed dependency');
+host.querySelector('.ws-detail .brand').click();check(install==='two','install selected');
+check(host.querySelector('.ws-detail [data-pc-shared="project:two:icon"]')&&rows[1].querySelector('[data-pc-shared="project:two:icon"]'),'catalog shared icon identity');
+cfg.installing=['two'];cfg.ui.pct=()=>50;await tick();
+check(host.querySelector('.ws-install-progress')?.style.transform==='scaleX(0.5)','actual installation progress painted from backend percent');
+cfg.installed.add('two');cfg.installing=[];await tick();
+check(!host.querySelector('.ws-install-progress'),'confirmed install removes the progress paint');cfg.installed.delete('two');await tick();
+cfg.busy=true;await tick();install='';
+check(host.querySelector('.ws-split').inert,'old results inert while new search is pending');
+host.querySelector('.ws-detail .brand').click();check(install==='','old result cannot install');
+cfg.type='modpack';await tick();check(!host.querySelector('.ws-detail .brand'),'changing type clears old project actions');
+cfg.busy=false;cfg.type='mod';cfg.hits=[{slug:'new',title:'New',project_type:'mod'}];await tick();host.querySelector('.ws-row-main').click();await tick();
+check(host.querySelector('.ws-detail .brand').disabled,'action waits for release inspection');
+resolveBySlug.new([{id:'none',version_number:'3',loaders:['forge'],game_versions:['1.19']}]);await tick();
+check(host.querySelector('.ws-detail .brand').disabled,'incompatible target cannot quick-install');
+cfg.installed.add('new');await tick();check(!host.querySelector('.ws-detail .brand').disabled,'installed incompatible file can still be managed');
+cfg.installed.clear();cfg.target=null;await tick();install='';host.querySelector('.ws-detail .brand').click();
+check(install==='new','no-target catalog action opens the explicit new-instance install flow');
+cfg.type='datapack';cfg.canInstall=false;await tick();host.querySelector('.ws-row-main').click();await tick();check(!host.querySelector('.ws-detail .brand'),'no datapack installer');
+cfg.type='minecraft_java_server';cfg.target=null;cfg.hits=[{slug:'local',title:'Local',isCustom:true,address:'example.invalid'}];await tick();host.querySelector('.ws-row-main').click();await tick();
+check(host.querySelector('.ws-detail .brand').disabled,'launch without target disabled');
+host.querySelectorAll('.ws-detail .ws-actions button')[2].click();check(pinned==='local','server pin without selected instance');
+cfg.hits=[];cfg.error='offline';await tick();check(!!host.querySelector('.ws-alert')&&!host.textContent.includes('nothingFound'),'error not false empty state');
+host.querySelector('.ws-alert button').click();check(retry===1,'retry catalog request');current.unmount();
+let friendAction='',friendProfile='',added=0;
+const friendCfg=reactive({state:{friends:[{name:'alpha',nick:'Alpha',online:true},{name:'bravo',nick:'Bravo',online:false}],requests:['charlie'],inbox:[{id:'one-share',instName:'Example',from:'alpha',loader:'fabric',mcVersion:'1.21'}]},status:'online',lang:'en',t:s=>s,draft:'',displayName:f=>typeof f==='string'?f:f.nick||f.name,avatar:()=>'',elySkin:()=>'',relative:String,loaderName:s=>s,
+  onRequest:(type,from)=>friendAction=type+':'+from,onProfile:name=>friendProfile=name,onImport:i=>friendAction=i.id,onDismissShare:id=>friendAction='dismiss:'+id,onAdd:()=>added++,'onUpdate:draft':v=>friendCfg.draft=v});
+mounts(Friends,friendCfg);await tick();
+check(host.querySelectorAll('[data-friend-row]').length===2,'friends online/offline lists use live props');
+host.querySelector('.friends-incoming button').click();check(friendAction==='accept:charlie','friend request action');
+host.querySelectorAll('.friends-incoming')[1].querySelector('button').click();check(friendAction==='one-share','incoming shared pack import event');
+const friendSearch=host.querySelector('.friends-search');friendSearch.value='alpha';friendSearch.dispatchEvent(new Event('input',{bubbles:true}));await tick();
+check(host.querySelectorAll('[data-friend-row]').length===1,'friend search filters actual rows');
+host.querySelector('[data-friend-row]').click();check(friendProfile==='alpha','friend selected by stable login');
+friendCfg.status='error';await tick();check(!host.querySelector('.friends-add')&&!host.querySelector('.friends-incoming')&&host.textContent.includes('Status unavailable'),'offline friends are read only');current.unmount();
+let cancelId='',stops='';
+const task=reactive({id:'job',title:'Fixture job',status:'active',done:2,total:5,onCancel:()=>{},cancelled:false});
+const taskCfg=reactive({lang:'en',tasks:[task],sessions:[{id:'game',name:'Fixture',detail:'running',canControl:true,stopping:false}],formatBytes:String,formatSpeed:String,
+ onCancel:id=>{cancelId=id;task.cancelled=true},onStop:id=>stops=id});
+mounts(Tasks,taskCfg);await tick();
+host.querySelector('[data-task-operation] .ts-actions button').click();await tick();
+check(cancelId==='job'&&host.querySelector('[data-task-operation] .ts-actions button').disabled,'task cancel targets actual job and pending state');
+host.querySelector('[data-task-session] .ts-actions button:last-child').click();check(stops==='game','task stop uses actual session ID');
+current.unmount();mounts(Tasks,taskCfg);await tick();check(host.textContent.includes('Cancelling…'),'accepted cancel state survives remount');current.unmount();
+let tableAction='';
+const tableCfg=reactive({...shared,viewKey:'files:a:mods',items:[{file_name:'mod.jar',enabled:true,size:12}],updates:[],incompatible:[],sizeLabel:String,slugFor:()=> 'mod-slug',titleForFile:()=> 'Actual Mod',iconFor:()=>'',diffLabel:()=>'',pctFor:()=>0,updating:[],locked:false,
+onToggle:(file,owner)=>tableAction='toggle:'+file.file_name+':'+owner,onRemove:(file,owner)=>tableAction='remove:'+file.file_name+':'+owner,onOpen:(slug,owner)=>tableAction='open:'+slug+':'+owner});
+mounts(ContentTable,tableCfg);await tick();check(host.querySelector('.ict-file-link span').textContent==='Actual Mod'&&host.querySelector('.ict-filename').title==='mod.jar','file table actual title and exact filename');host.querySelector('.ict-file-link').click();check(tableAction==='open:mod-slug:files:a:mods','file project action carries table owner');
+host.querySelector('.ict-actions .toggle').click();check(tableAction==='toggle:mod.jar:files:a:mods','toggle carries actual file and owner');
+tableCfg.locked=true;await tick();check(host.querySelector('.ict-actions .toggle').disabled,'locked table prevents file mutations');current.unmount();
+document.body.dataset.result='pass';document.getElementById('summary').textContent=count+' assertions passed';
+} catch(e) { document.body.dataset.result='fail';document.getElementById('summary').textContent=e.stack||e.message; }

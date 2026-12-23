@@ -1,0 +1,85 @@
+/* This file owns the remaining launcher-specific interactions. Native window and
+   the shared motion engine own timing, clipping, cancellation and OS preferences. */
+.pc-shell .cmd-results,.pc-shell .cmd-actions-list{
+  position:relative; isolation:isolate;
+  --pc-selection-color:var(--cmd-active,var(--pc-fill-selected,var(--pc-selected)));
+}
+.pc-shell .viewport.pc-view-switch {scroll-behavior:auto}
+/* Settings uses exactly the existing native client, retaining the previously
+   approved overlay caption instead of adding a second title bar or nested frame. */
+.pc-shell.shell.in-control{grid-template-rows:0 minmax(0,1fr)}
+.pc-shell.shell.in-control .cc-frame{grid-area:1/1/-1/-1}
+.pc-shell.shell.in-control .titlebar{position:absolute;inset:0 0 auto;grid-area:1/1/-1/-1;height:30px;min-height:0;background:transparent;border:0;padding:0 2px 0 7px;pointer-events:none;z-index:32}
+.pc-shell.shell.in-control .titlebar .tb-left{height:22px;align-self:flex-start;align-items:center;gap:3px;pointer-events:none}
+.pc-shell.shell.in-control .titlebar .tb-right{height:30px;align-self:flex-start;pointer-events:none}
+.pc-shell.shell.in-control .titlebar :is(button,.win-controls){pointer-events:auto}
+.pc-shell.shell.in-control .titlebar .tb-left button{height:22px;min-height:0;padding:1px 5px}
+.pc-shell.shell.in-control .titlebar .win-controls,.pc-shell.shell.in-control .titlebar .win-controls button{height:30px}
+.pc-shell.shell.in-control .navbar.pc-app-menu{align-items:stretch;padding:6px;max-width:calc(100vw - 20px)}
+.pc-shell.shell.in-control .navbar.pc-app-menu .nav-btn{justify-content:flex-start;padding:5px 8px;min-height:31px}
+.pc-shell.shell.in-control .navbar.pc-app-menu .nav-btn span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+
+/* Query activity changes the search surface without moving its live input/caret. */
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay) > .cmd-head[data-searching=true]{
+ background:color-mix(in srgb,var(--cmd-ink,var(--pc-ink)) 2%,transparent);
+}
+.pc-shell .pc-notification-copy{min-width:0;overflow-wrap:anywhere;display:inline-block}
+@media (prefers-reduced-motion:no-preference){
+ html[data-motion=full]:not([data-paused=true]) .pc-shell.shell.in-command .cmd-head{transition:background-color var(--pc-motion-hover) var(--pc-motion-ease)}
+}
+
+.pc-shell .friends-list,.pc-shell .ts-body{position:relative}
+@media (prefers-reduced-motion:no-preference) {
+ html[data-motion=full]:not([data-paused=true]) .pc-shell :is(.friends-icon,.friends-button,.friends-link,.friends-row-wrap,.ts-icon,.ts-button,.ts-link,.task-indicator){
+  transition:background-color var(--pc-motion-hover) var(--pc-motion-ease),color var(--pc-motion-hover) ease-out,border-color var(--pc-motion-hover) ease-out;
+ }
+ html[data-motion=full]:not([data-paused=true]) .pc-shell :is(.friends-button,.friends-icon,.ts-icon,.ts-button,.task-indicator):active:not(:disabled) {background-color:var(--pc-fill-selected,var(--pc-selected))}
+ html[data-motion=full]:not([data-paused=true]) .pc-shell .ts-name .bar-fill{transition:width 150ms var(--pc-motion-ease)}
+ html[data-motion=full]:not([data-paused=true]) .pc-shell .ts-history summary>svg{transition:transform 150ms var(--pc-motion-ease)}
+}
+html[data-motion=off] .pc-shell .ts-name .bar-fill,
+html[data-motion=reduced] .pc-shell .ts-name .bar-fill,
+html[data-paused=true] .pc-shell .ts-name .bar-fill{transition:none!important}
+
+/* Actual live view alpha mask, with a paint-only contour and no filled plate. */
+.pc-shell > .pc-quick-aperture {
+  position:fixed;inset:0;width:100%;height:100%;z-index:10000;
+  display:block;pointer-events:none;user-select:none;overflow:hidden;
+  color:var(--pc-window-solid,var(--pc-solid-base,#101012));
+}
+.pc-quick-aperture > .pc-aperture-outline {
+  fill:none;stroke:var(--pc-stroke-edge,rgba(255,255,255,.15));stroke-width:1;
+  filter:drop-shadow(0 3px 7px rgb(0 0 0/.12));
+}
+.pc-aperture-mask-path {fill:white;stroke:none;filter:none;}
+.pc-quick-masked-front {z-index:31!important;}
+.pc-quick-masked-position {position:relative;}
+.pc-shell .viewport.pc-view-switch {position:relative;}
+/* Existing outgoing Vue DOM is paint-only and out of flow for a short leave.
+   The new route mounts at once and remains the only interactive view. */
+.pc-shell .pc-quick-source {
+  position:absolute!important;inset:auto!important;top:0!important;left:0!important;
+  width:var(--pc-source-w)!important;height:var(--pc-source-h)!important;
+  max-width:none!important;max-height:none!important;margin:0!important;z-index:28;
+  pointer-events:none!important;overflow:hidden!important;
+}
+/* The old native client stays centred while the real HWND grows. The
+   opening frame stays anchored to the row in this actual retained Home. */
+.pc-shell .pc-quick-source.pc-quick-home-source {
+  top:50%!important;left:50%!important;transform:translate(-50%,-50%);
+}
+/* A translated page is paint, not new scrollable layout. Restrict only the
+   temporary outer stage, leaving real inner list scrollports untouched.
+   Pointer/wheel/keyboard cancel removes this marker before normal input. */
+.pc-shell[data-pc-quick-active],
+.pc-shell[data-pc-quick-active] > .contents,
+.pc-shell[data-pc-quick-active] .viewport.pc-view-switch,
+.pc-shell[data-pc-quick-active] > .modal-back:has(.pc-create-panel) {
+  overflow:hidden!important;scrollbar-gutter:auto!important;
+}
+.pc-shell .cmd-surface.pc-quick-home-paint {
+  border:0!important;outline:0!important;box-shadow:none!important;
+  max-width:none!important;max-height:none!important;margin:0!important;
+}
+html:is([data-motion=off],[data-motion=reduced],[data-paused=true],[data-effects-paused=true]) .pc-quick-aperture {display:none!important}
+@media (prefers-reduced-motion:reduce),(forced-colors:active) {.pc-quick-aperture{display:none!important}}

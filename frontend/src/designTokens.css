@@ -1,0 +1,363 @@
+/* UI for both native WebViews. Local, unmodified Inter 4.1 ships with its OFL.
+   A rem follows the launcher's existing font-size preference; never resize the root here. */
+@font-face {
+  font-family: "Inter Variable";
+  src: url("/fonts/inter/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --pc-font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Respect Inter's optical-size axis: don't force the same display cut at every size. */
+  --pc-type-search:          400 1.25rem/1.3 var(--pc-font-ui);
+  --pc-type-row:             500 .875rem/1.4286 var(--pc-font-ui);
+  --pc-type-meta:            400 .8125rem/1.3846 var(--pc-font-ui);
+  --pc-type-group:           500 .75rem/1.3333 var(--pc-font-ui);
+  --pc-type-settings-heading:600 1.25rem/1.3 var(--pc-font-ui);
+  --pc-type-parameter:       var(--pc-type-row);
+  --pc-type-description:     400 .8125rem/1.4615 var(--pc-font-ui);
+  --pc-type-shortcut:        500 .75rem/1.3333 var(--pc-font-ui);
+  --pc-type-technical:       400 .75rem/1.5 var(--pc-font-ui);
+  --pc-type-section:         550 1rem/1.375 var(--pc-font-ui);
+  --pc-type-title:           600 1.375rem/1.2727 var(--pc-font-ui);
+  --pc-type-inspector:       600 1.375rem/1.2727 var(--pc-font-ui);
+  --pc-track-search: -.015em;
+  --pc-track-row: -.006em;
+  --pc-track-meta: 0em;
+  --pc-track-group: .004em;
+  --pc-track-settings-heading: -.018em;
+  --pc-track-parameter: var(--pc-track-row);
+  --pc-track-description: 0em;
+  --pc-track-shortcut: .004em;
+  --pc-track-inspector: -.021em;
+
+  --pc-space-1: .25rem;
+  --pc-space-2: .5rem;
+  --pc-space-3: .75rem;
+  --pc-space-4: 1rem;
+  --pc-space-5: 1.5rem;
+  --pc-space-20: 1.25rem;
+  --pc-space-32: 2rem;
+  --pc-target-compact: 1.75rem;
+  --pc-target-main: 2.5rem;
+  --pc-row-command: 2.75rem;
+  --pc-radius-keycap: .25rem;
+  --pc-radius-control: .375rem;
+  --pc-radius-row: .5rem;
+  --pc-radius-group: .625rem;
+  --pc-radius-popover: .75rem;
+  --pc-radius-window: 1.5rem;
+
+  /* Canonical resolved palette. System/automatic chooses dark or light in
+     App.vue. Legacy aliases below are computed here, never patched on a
+     descendant, so teleports and every view see the same effective palette. */
+  color-scheme: dark;
+  --pc-solid-base:#101012; --pc-solid-stage:#18181b; --pc-solid-work-base:#18181b; --pc-solid-settings:#18181b;
+  --pc-solid-sidebar:#101012; --pc-solid-panel:#252529; --pc-solid-control:#2d2d32;
+  --pc-solid-selected:#34343a; --pc-solid-highlight:#303035; --pc-solid-popover:#252529; --pc-solid-work-popup:#29292e;
+  --pc-depth-1:var(--pc-solid-base); --pc-depth-15:#151517; --pc-depth-2:var(--pc-solid-stage); --pc-depth-25:#202023;
+  --pc-depth-3:var(--pc-solid-panel); --pc-depth-35:#2b2b2f; --pc-depth-4:var(--pc-solid-control); --pc-depth-5:#3f3f45;
+  --pc-legacy-fg:var(--pc-ink); --pc-legacy-text:#cdcdd2; --pc-legacy-muted:var(--pc-ink-subtle);
+  --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
+  --pc-divider-strong:#62626a; --pc-button-border:rgb(193 193 204/.12);
+  --pc-card-shadow:0 2px 4px #0004; --pc-floating-shadow:0 8px 20px -2px #0003,0 2px 6px -1px #0002;
+  --pc-window-solid:var(--pc-solid-base);
+  --pc-window-native:rgb(16 16 18/.92);
+  --pc-native-stage:rgb(24 24 27/.91); --pc-native-material:rgb(16 16 18/.90);
+  --pc-native-work:rgb(24 24 27/.91); --pc-native-panel:rgb(37 37 41/.93);
+  --pc-native-settings:rgb(24 24 27/.91); --pc-native-selected:rgb(255 255 255/.088);
+  --pc-fill-window:var(--pc-window-solid); --pc-fill-popover:var(--pc-solid-popover);
+  /* Compact Command uses the same identity palette and native tint. */
+  --pc-command-solid:var(--pc-solid-base); --pc-command-native:var(--pc-window-native); --pc-command-window:var(--pc-command-solid);
+  --pc-command-plane:var(--pc-solid-stage); --pc-command-active:#ffffff0d; --pc-command-hover:#ffffff08; --pc-command-edge:#ffffff14;
+  --pc-command-ink:var(--pc-ink); --pc-command-quiet:var(--pc-ink-subtle); --pc-command-field:var(--pc-solid-panel);
+  --pc-command-shadow:0 1px 0 #ffffff05 inset,0 2px 5px #0004,0 6px 16px #0006;
+  --pc-fill-sidebar:rgb(255 255 255/.035); --pc-fill-group:rgb(255 255 255/.055);
+  --pc-fill-control:rgb(255 255 255/.088); --pc-fill-hover:rgb(255 255 255/.057);
+  --pc-fill-selected:rgb(255 255 255/.112); --pc-fill-keycap:rgb(255 255 255/.056);
+  --pc-stroke-subtle:rgb(255 255 255/.095); --pc-stroke-edge:rgb(255 255 255/.17);
+  --pc-stroke-keycap:rgb(255 255 255/.19);
+  /* Strong enough for a meaningful state cue, not decorative dividers.
+     This neutral indicator distinguishes selection/focus without making every
+     card heavy or depending on the user's particular accent hue. */
+  --pc-control-outline:#93939b;
+  --pc-focus-visible:var(--pc-control-outline);
+  --pc-selection-mark:var(--pc-control-outline);
+  --pc-ink:#f5f5f5; --pc-ink-muted:#b0b0b5; --pc-ink-subtle:#a0a0a6; --pc-ink-selected:var(--pc-ink);
+  --pc-focus-ring:color-mix(in srgb,var(--color-brand,#3975dc) 70%,#fff);
+  /* Art components read these tokens; no decorative material enters forms. */
+  --pc-halftone-ink:#bfc6ce; --pc-halftone-accent:var(--color-brand);
+  --pc-chromatic-surface:#101012; --pc-chromatic-ink:#fff;
+  --pc-shadow-popover:0 1px 0 rgb(255 255 255/.055) inset,0 2px 6px #0004,0 12px 30px #0004;
+  --pc-danger:#ff496e; --pc-warning:#ffa347; --pc-success:#1bd96a; --pc-info:#4f9cff;
+  --pc-yellow:#facc15; --pc-purple:#c78aff;
+  --pc-danger-ink:#ffb0bf; --pc-warning-ink:#ffcc91; --pc-success-ink:#8bf0bb; --pc-info-ink:#aed3ff;
+  --pc-danger-bg:color-mix(in srgb,var(--pc-danger) 20%,transparent);
+  --pc-warning-bg:color-mix(in srgb,var(--pc-warning) 20%,transparent);
+  --pc-info-bg:color-mix(in srgb,var(--pc-info) 20%,transparent);
+  --pc-on-danger:#000; --pc-on-warning:#171717; --pc-on-success:#171717;
+  --pc-accent-ink:var(--color-brand);
+  --pc-platform-fabric:#dbb69b; --pc-platform-quilt:#c796f9; --pc-platform-forge:#959eef; --pc-platform-neoforge:#f99e6b;
+  --season-base:#0c1930; --season-glow:#a4dcff; --season-edge:#6588c2;
+
+  /* Compatibility aliases. Distinct depth roles are intentionally retained
+     for the approved dark layout without duplicating any per-theme palette. */
+  --surface-1:var(--pc-depth-1); --surface-1-5:var(--pc-depth-15); --surface-2:var(--pc-depth-2);
+  --surface-2-5:var(--pc-depth-25); --surface-3:var(--pc-depth-3); --surface-3-5:var(--pc-depth-35);
+  --surface-4:var(--pc-depth-4); --surface-5:var(--pc-depth-5); --surface-card:var(--pc-depth-3);
+  --color-text-primary:var(--pc-legacy-fg); --color-text-default:var(--pc-legacy-text); --color-text-tertiary:var(--pc-legacy-muted);
+  --color-base:var(--color-text-default); --color-secondary:var(--color-text-tertiary); --color-contrast:var(--color-text-primary);
+  --color-bg:var(--surface-1); --color-raised-bg:var(--surface-3); --color-super-raised-bg:var(--surface-4);
+  --color-button-bg:var(--surface-4); --color-button-border:var(--pc-button-border); --color-divider:var(--color-button-bg);
+  --color-divider-dark:var(--pc-divider-strong); --color-scrollbar:var(--surface-5);
+  --card-border:var(--pc-stroke-subtle); --tag-bg:var(--pc-fill-control); --tag-border:var(--pc-stroke-subtle); --tag-color:var(--pc-ink-muted);
+  --color-red:var(--pc-danger); --color-orange:var(--pc-warning); --color-green:var(--pc-success); --color-blue:var(--pc-info);
+  --color-yellow:var(--pc-yellow); --color-purple:var(--pc-purple);
+  --color-red-bg:var(--pc-danger-bg); --color-orange-bg:var(--pc-warning-bg); --color-blue-bg:var(--pc-info-bg);
+  --color-brand:#3975dc; --color-accent-contrast:#000; --color-brand-inverted:var(--color-accent-contrast);
+  --color-brand-highlight:color-mix(in srgb,var(--color-brand) 25%,transparent); --color-brand-shadow:color-mix(in srgb,var(--color-brand) 70%,transparent);
+  --color-button-bg-selected:var(--color-brand-highlight); --color-button-text-selected:var(--pc-accent-ink);
+  --shadow-card:var(--pc-card-shadow); --shadow-floating:var(--pc-floating-shadow);
+  --color-platform-fabric:var(--pc-platform-fabric); --color-platform-quilt:var(--pc-platform-quilt);
+  --color-platform-forge:var(--pc-platform-forge); --color-platform-neoforge:var(--pc-platform-neoforge);
+  --pc-opaque:var(--pc-solid-base); --pc-menu:var(--pc-fill-popover);
+  --pc-material:var(--pc-solid-base); --pc-material-surface:var(--pc-material);
+  --pc-stage:var(--pc-solid-stage); --pc-settings-stage:var(--pc-solid-settings); --pc-settings-material:var(--pc-solid-settings);
+  --pc-inset:var(--pc-fill-group); --pc-key:var(--pc-fill-keycap); --pc-footer:#0000001a;
+  --pc-hairline:var(--pc-stroke-subtle); --pc-edge:var(--pc-stroke-edge);
+  --pc-selected:var(--pc-solid-highlight); --pc-muted:var(--pc-ink-chrome); --pc-solid-select:var(--pc-solid-selected);
+  --pc-work-canvas:var(--pc-solid-work-base); --pc-work-pane:var(--pc-solid-panel); --pc-work-inset:var(--pc-solid-control);
+  --pc-work-rule:var(--pc-stroke-subtle); --pc-work-select:var(--pc-solid-selected);
+  --pc-work-muted:var(--pc-ink-work-muted); --pc-work-fg:var(--pc-ink-work); --pc-work-popup:var(--pc-solid-work-popup);
+}
+:root[data-theme="light"] {
+  color-scheme:light;
+  --pc-solid-base:#fafbfc; --pc-solid-stage:var(--pc-solid-base); --pc-solid-work-base:var(--pc-solid-base); --pc-solid-settings:var(--pc-solid-base);
+  --pc-solid-sidebar:#eff3f9; --pc-solid-panel:#eff3f9; --pc-solid-control:#e6ecf5;
+  --pc-solid-selected:#dce7f8; --pc-solid-highlight:#e4ecf8; --pc-solid-popover:#f4f7fb; --pc-solid-work-popup:#f5f8fc;
+  --pc-depth-1:var(--pc-solid-base); --pc-depth-15:var(--pc-solid-sidebar); --pc-depth-2:var(--pc-solid-base); --pc-depth-25:#f3f6fb;
+  --pc-depth-3:var(--pc-solid-panel); --pc-depth-35:#e8eef6; --pc-depth-4:var(--pc-solid-control); --pc-depth-5:#dce3ed;
+  --pc-legacy-fg:var(--pc-ink); --pc-legacy-text:#253040; --pc-legacy-muted:var(--pc-ink-subtle);
+  --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
+  --pc-divider-strong:#bac9dc; --pc-button-border:#dce3ed;
+  --pc-card-shadow:0 3px 10px #0f172a14,0 1px 3px #0f172a0d; --pc-floating-shadow:0 12px 32px #0f172a24;
+  --pc-window-solid:var(--pc-solid-base);
+  --pc-window-native:rgb(250 251 252/.93);
+  --pc-native-stage:rgb(250 251 252/.92); --pc-native-material:rgb(250 251 252/.92);
+  --pc-native-work:rgb(250 251 252/.92); --pc-native-panel:rgb(239 243 249/.93);
+  --pc-native-settings:rgb(250 251 252/.92); --pc-native-selected:rgb(220 231 248/.92);
+  --pc-fill-sidebar:rgb(239 243 249/.88); --pc-fill-group:rgb(239 243 249/.88);
+  --pc-fill-control:rgb(220 227 237/.74); --pc-fill-hover:rgb(220 231 248/.55);
+  --pc-fill-selected:rgb(220 231 248/.92); --pc-fill-keycap:rgb(226 233 243/.75);
+  --pc-stroke-subtle:#dce3ed; --pc-stroke-edge:#c3cfdf; --pc-stroke-keycap:#c3cfdf;
+  --pc-control-outline:#64758c;
+  --pc-ink:#14171d; --pc-ink-muted:#47566a; --pc-ink-subtle:#59677b;
+  --pc-focus-ring:color-mix(in srgb,var(--color-brand,#3975dc) 72%,#14171d);
+  --pc-halftone-ink:#293749;
+  --pc-shadow-popover:0 1px 0 #ffffffe0 inset,0 2px 6px #19181e1a,0 12px 30px #19181e2b;
+  --pc-danger:#b42345; --pc-warning:#87500d; --pc-success:#17663b; --pc-info:#245f9d; --pc-yellow:#805e06; --pc-purple:#7641a1;
+  --pc-danger-ink:#841832; --pc-warning-ink:#694007; --pc-success-ink:#13532f; --pc-info-ink:#184d84;
+  --pc-on-danger:#fff; --pc-on-warning:#fff; --pc-on-success:#fff;
+  --pc-platform-fabric:#755033; --pc-platform-quilt:#75469a; --pc-platform-forge:#4d55a0; --pc-platform-neoforge:#9e4b21;
+  --pc-accent-ink:color-mix(in srgb,var(--color-brand) 72%,#17171b);
+  --color-bg:var(--pc-solid-base); --surface-card:var(--pc-solid-panel); --pc-footer:#00000005;
+}
+:root[data-theme="oled"] {
+  --pc-solid-base:#000; --pc-solid-stage:#000; --pc-solid-work-base:#050505; --pc-solid-settings:#050505;
+  --pc-solid-sidebar:#080808; --pc-solid-panel:#141414; --pc-solid-control:#242424;
+  --pc-solid-selected:#303032; --pc-solid-highlight:#333; --pc-solid-popover:#151516; --pc-solid-work-popup:#151516;
+  --pc-depth-1:#060606; --pc-depth-15:#000; --pc-depth-2:#0c0c0c; --pc-depth-25:#121212;
+  --pc-depth-3:#000; --pc-depth-35:#161616; --pc-depth-4:#171717; --pc-depth-5:#242424;
+  --pc-legacy-fg:#fff; --pc-legacy-text:#b5b5b5; --pc-legacy-muted:#848484;
+  --pc-ink:#f3f3f5; --pc-ink-muted:#c5c5ca; --pc-ink-subtle:#ababb2;
+  --pc-ink-work:#eeeeef; --pc-ink-work-muted:#b4b4ba; --pc-ink-chrome:#b5b5b5;
+  --pc-divider-strong:#404040; --pc-button-border:#262626;
+  --pc-window-solid:#000; --pc-window-native:#000;
+  --pc-fill-sidebar:#080808; --pc-fill-group:#121212; --pc-fill-control:#171717;
+  --pc-fill-hover:#1b1b1b; --pc-fill-selected:#27272a; --pc-fill-keycap:#151515;
+  --pc-stroke-subtle:#252525; --pc-stroke-edge:#363636; --pc-stroke-keycap:#3b3b3b;
+  --color-bg:#000; --surface-card:#0c0c0c; --color-button-bg:#151515;
+}
+:root[data-theme="seasonal"] {
+  --pc-solid-base:var(--season-base); --pc-solid-stage:var(--season-base);
+  --pc-solid-work-base:var(--season-base); --pc-solid-settings:color-mix(in srgb,var(--season-glow) 5%,var(--season-base));
+  --pc-solid-sidebar:color-mix(in srgb,var(--season-glow) 5%,var(--season-base));
+  --pc-solid-panel:color-mix(in srgb,var(--season-glow) 8%,var(--season-base));
+  --pc-solid-control:color-mix(in srgb,var(--season-glow) 16%,var(--season-base));
+  --pc-solid-selected:color-mix(in srgb,var(--season-glow) 22%,var(--season-base)); --pc-solid-highlight:var(--pc-solid-selected);
+  --pc-solid-popover:color-mix(in srgb,var(--season-glow) 12%,var(--season-base)); --pc-solid-work-popup:var(--pc-solid-popover);
+  --pc-depth-1:var(--season-base); --pc-depth-15:var(--pc-solid-sidebar); --pc-depth-2:var(--pc-solid-panel);
+  --pc-depth-25:color-mix(in srgb,var(--season-glow) 11%,var(--season-base));
+  --pc-depth-3:color-mix(in srgb,var(--season-glow) 14%,var(--season-base));
+  --pc-depth-35:color-mix(in srgb,var(--season-glow) 18%,var(--season-base));
+  --pc-depth-4:var(--pc-solid-selected); --pc-depth-5:color-mix(in srgb,var(--season-glow) 32%,var(--season-base));
+  --pc-legacy-fg:#f3f6fa; --pc-legacy-text:#d3ddea; --pc-legacy-muted:#afc2d8;
+  --pc-ink:#f3f6fa; --pc-ink-muted:#c6d6e7; --pc-ink-subtle:#a8bdd3;
+  --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
+  --pc-divider-strong:color-mix(in srgb,var(--season-glow) 35%,var(--season-base));
+  --pc-button-border:color-mix(in srgb,var(--season-glow) 22%,transparent);
+  --pc-window-solid:linear-gradient(147deg,var(--pc-solid-panel),var(--season-base)); --pc-window-native:var(--pc-window-solid);
+  --pc-fill-sidebar:color-mix(in srgb,var(--season-glow) 5%,transparent);
+  --pc-fill-group:color-mix(in srgb,var(--season-glow) 9%,transparent);
+  --pc-fill-control:color-mix(in srgb,var(--season-glow) 15%,transparent);
+  --pc-fill-hover:color-mix(in srgb,var(--season-glow) 10%,transparent);
+  --pc-fill-selected:color-mix(in srgb,var(--season-glow) 21%,transparent); --pc-fill-keycap:var(--pc-fill-control);
+  --pc-stroke-subtle:color-mix(in srgb,var(--season-glow) 14%,transparent);
+  --pc-stroke-edge:color-mix(in srgb,var(--season-glow) 29%,transparent); --pc-stroke-keycap:var(--pc-stroke-edge);
+  --pc-control-outline:#9db4cb; --pc-halftone-ink:var(--season-glow);
+}
+:root[data-theme="liquid-glass"] {
+  --pc-solid-base:#202225; --pc-solid-stage:#202225; --pc-solid-work-base:#202225; --pc-solid-settings:#202225;
+  --pc-solid-sidebar:#242629; --pc-solid-panel:#2d3034; --pc-solid-control:#393c40;
+  --pc-solid-selected:#42454a; --pc-solid-highlight:#3e4145; --pc-solid-popover:#292c31; --pc-solid-work-popup:var(--pc-solid-popover);
+  --pc-depth-1:#202225; --pc-depth-15:#242629; --pc-depth-2:#292c31; --pc-depth-25:#2b2e32;
+  --pc-depth-3:#303338; --pc-depth-35:#36393d; --pc-depth-4:#393c40; --pc-depth-5:#484b50;
+  --pc-legacy-fg:#f6f6f8; --pc-legacy-text:#d2d3d7; --pc-legacy-muted:#b1b4bb;
+  --pc-ink:#f6f6f8; --pc-ink-muted:#ced0d5; --pc-ink-subtle:#b1b4bb;
+  --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
+  --pc-divider-strong:#787b80; --pc-button-border:#ffffff30;
+  --pc-glass-matte:clamp(0, var(--glass-matte,.12),1);
+  --pc-glass-tone:color-mix(in srgb,#35383d calc(var(--pc-glass-matte) * 100%),#27292d);
+  --pc-window-solid:linear-gradient(147deg,var(--pc-glass-tone),#1b1d21);
+  --pc-glass-alpha:clamp(.76,calc(.73 + var(--pc-glass-matte) * .22),.95);
+  --pc-window-native:linear-gradient(147deg,rgb(35 37 41/var(--pc-glass-alpha)),rgb(24 26 30/var(--pc-glass-alpha)));
+  --pc-native-stage:rgb(26 28 31/var(--pc-glass-alpha)); --pc-native-material:var(--pc-native-stage);
+  --pc-native-work:var(--pc-native-stage); --pc-native-panel:rgb(45 48 52/.93); --pc-native-settings:var(--pc-native-stage);
+  --pc-native-selected:#ffffff20;
+  --pc-fill-sidebar:rgb(255 255 255/.055); --pc-fill-group:rgb(255 255 255/calc(.07 + var(--pc-glass-matte)*.07));
+  --pc-fill-control:rgb(255 255 255/.12); --pc-fill-hover:rgb(255 255 255/.085);
+  --pc-fill-selected:rgb(255 255 255/.17); --pc-fill-keycap:rgb(255 255 255/.09);
+  --pc-stroke-subtle:rgb(255 255 255/.15); --pc-stroke-edge:rgb(255 255 255/.25); --pc-stroke-keycap:rgb(255 255 255/.23);
+  --pc-control-outline:#a0a3ab;
+  --pc-shadow-popover:0 1px 0 #ffffff17 inset,0 2px 6px #0004,0 12px 30px #0006;
+}
+/* Command-specific hierarchy participates in the same resolved palette. */
+:root:is([data-theme="light"],[data-theme="oled"],[data-theme="seasonal"],[data-theme="liquid-glass"]) {
+  --pc-command-solid:var(--pc-window-solid); --pc-command-native:var(--pc-window-native);
+  --pc-command-plane:var(--pc-fill-popover); --pc-command-active:var(--pc-fill-selected);
+  --pc-command-hover:var(--pc-fill-hover); --pc-command-edge:var(--pc-stroke-subtle);
+  --pc-command-ink:var(--pc-ink); --pc-command-quiet:var(--pc-ink-muted);
+  --pc-command-field:var(--pc-fill-control); --pc-command-shadow:var(--pc-shadow-popover);
+}
+:root[data-theme="light"] { --pc-command-plane:var(--pc-solid-panel); }
+/* A native material is not a theme. Only use translucency after DWM
+   acknowledges it, and only for an effective transparency-allowed theme. */
+@media (forced-colors:none) {
+  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]) {
+    --pc-command-window:var(--pc-command-native); --pc-fill-window:var(--pc-window-native); --pc-stage:var(--pc-native-stage); --pc-material:var(--pc-native-material);
+    --pc-work-canvas:var(--pc-native-work); --pc-work-pane:var(--pc-native-panel);
+    --pc-settings-stage:var(--pc-native-settings); --pc-settings-material:transparent; --pc-selected:var(--pc-native-selected);
+  }
+  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]),
+  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]) body {background:transparent!important;}
+}
+@media (prefers-contrast: more) {
+  :root:not([data-theme="light"]) { --pc-command-quiet:var(--pc-ink-muted); --pc-command-edge:var(--pc-stroke-edge); --pc-command-active:#ffffff22; --pc-ink-muted:#e2e2e6; --pc-ink-subtle:#d3d3d8; --pc-stroke-subtle:#77777e; --pc-stroke-edge:#94949a; --pc-stroke-keycap:#94949a; }
+  :root[data-theme="light"] { --pc-ink-muted:#34343b; --pc-ink-subtle:#414148; --pc-stroke-subtle:#77777d; --pc-stroke-edge:#626269; --pc-stroke-keycap:#626269; }
+}
+@media (prefers-contrast:more),(prefers-reduced-transparency:reduce),(forced-colors:active) {
+  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"]) {
+    --pc-command-window:var(--pc-command-solid); --pc-fill-window:var(--pc-window-solid); --pc-stage:var(--pc-solid-stage); --pc-material:var(--pc-solid-base);
+    --pc-work-canvas:var(--pc-solid-work-base); --pc-work-pane:var(--pc-solid-panel);
+    --pc-settings-stage:var(--pc-solid-settings); --pc-settings-material:var(--pc-solid-settings); --pc-selected:var(--pc-solid-highlight);
+  }
+}
+:root[data-theme="liquid-glass"][data-transparency="off"] {
+  --pc-fill-sidebar:var(--pc-solid-sidebar); --pc-fill-group:var(--pc-solid-panel);
+  --pc-fill-control:var(--pc-solid-control); --pc-fill-hover:var(--pc-solid-highlight); --pc-fill-selected:var(--pc-solid-selected);
+  --pc-window-solid:var(--pc-solid-base);
+}
+@media(prefers-reduced-transparency:reduce) {
+  :root[data-theme="liquid-glass"] {
+    --pc-fill-sidebar:var(--pc-solid-sidebar); --pc-fill-group:var(--pc-solid-panel);
+    --pc-fill-control:var(--pc-solid-control); --pc-fill-hover:var(--pc-solid-highlight); --pc-fill-selected:var(--pc-solid-selected);
+    --pc-window-solid:var(--pc-solid-base);
+  }
+}
+@media(forced-colors:active) {
+  html:root[data-theme], html:root {
+    color-scheme:light dark;
+    --pc-command-solid:Canvas; --pc-command-native:Canvas; --pc-command-window:Canvas; --pc-command-plane:Canvas;
+    --pc-command-active:Highlight; --pc-command-hover:ButtonFace; --pc-command-edge:ButtonText; --pc-command-ink:CanvasText; --pc-command-quiet:CanvasText; --pc-command-field:ButtonFace; --pc-command-shadow:none;
+    --pc-solid-base:Canvas; --pc-solid-stage:Canvas; --pc-solid-work-base:Canvas; --pc-solid-settings:Canvas;
+    --pc-solid-sidebar:Canvas; --pc-solid-panel:Canvas; --pc-solid-control:ButtonFace; --pc-solid-popover:Canvas; --pc-solid-work-popup:Canvas;
+    --pc-solid-selected:Highlight; --pc-solid-highlight:Highlight;
+    --pc-depth-1:Canvas; --pc-depth-15:Canvas; --pc-depth-2:Canvas; --pc-depth-25:Canvas; --pc-depth-3:Canvas; --pc-depth-35:Canvas; --pc-depth-4:ButtonFace; --pc-depth-5:ButtonFace;
+    --pc-legacy-fg:CanvasText; --pc-legacy-text:CanvasText; --pc-legacy-muted:CanvasText;
+    --pc-ink-work:CanvasText; --pc-ink-work-muted:CanvasText; --pc-ink-chrome:CanvasText;
+    --pc-window-solid:Canvas; --pc-window-native:Canvas; --pc-fill-sidebar:Canvas; --pc-fill-group:Canvas; --pc-fill-popover:Canvas;
+    --pc-fill-control:ButtonFace; --pc-fill-keycap:ButtonFace; --pc-fill-hover:ButtonFace; --pc-fill-selected:Highlight;
+    --pc-stroke-subtle:GrayText; --pc-stroke-edge:ButtonText; --pc-stroke-keycap:ButtonText;
+    --pc-control-outline:ButtonText; --pc-focus-visible:Highlight; --pc-selection-mark:HighlightText;
+    --pc-ink:CanvasText; --pc-ink-muted:CanvasText; --pc-ink-subtle:CanvasText; --pc-ink-selected:HighlightText; --pc-focus-ring:Highlight;
+    --pc-danger:CanvasText; --pc-warning:CanvasText; --pc-success:CanvasText; --pc-info:LinkText;
+    --pc-danger-ink:CanvasText; --pc-warning-ink:CanvasText; --pc-success-ink:CanvasText; --pc-info-ink:LinkText;
+    --pc-platform-fabric:CanvasText; --pc-platform-quilt:CanvasText; --pc-platform-forge:CanvasText; --pc-platform-neoforge:CanvasText;
+    --pc-yellow:CanvasText; --pc-purple:CanvasText;
+    --pc-on-danger:Canvas; --pc-on-warning:Canvas; --pc-on-success:Canvas;
+    --pc-halftone-ink:CanvasText; --pc-halftone-accent:Highlight;
+    --pc-chromatic-surface:ButtonFace; --pc-chromatic-ink:ButtonText;
+    --pc-accent-ink:LinkText; --color-brand:Highlight!important; --color-accent-contrast:HighlightText!important;
+    --color-brand-highlight:Highlight!important; --pc-shadow-popover:none; --pc-card-shadow:none; --pc-floating-shadow:none;
+    --color-bg:Canvas; --surface-card:Canvas; --color-button-bg:ButtonFace; --pc-button-border:ButtonText;
+  }
+}
+
+/* Make the local family the actual default in the asynchronously loaded roots,
+   not only a fallback in components. Technical log/code faces stay monospace. */
+html body, body .pc-shell.shell, body .pc-shell.pc-control-window, body .pc-shell .cmd-surface,
+body .pc-shell .page.instance-page {
+  font-family: var(--pc-font-ui);
+  font-optical-sizing: auto;
+  font-kerning: normal;
+  /* Let the native rasterizer choose its normal AA. These are legacy
+     platform-specific overrides, not a way to repair compositor artifacts. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+:where(.pc-type-search) { font:var(--pc-type-search); letter-spacing:var(--pc-track-search); }
+:where(.pc-type-row) { font:var(--pc-type-row); letter-spacing:var(--pc-track-row); }
+:where(.pc-type-meta) { font:var(--pc-type-meta); letter-spacing:var(--pc-track-meta); }
+:where(.pc-type-group) { font:var(--pc-type-group); letter-spacing:var(--pc-track-group); }
+:where(.pc-type-settings-heading) { font:var(--pc-type-settings-heading); letter-spacing:var(--pc-track-settings-heading); }
+:where(.pc-type-parameter) { font:var(--pc-type-parameter); letter-spacing:var(--pc-track-parameter); }
+:where(.pc-type-description) { font:var(--pc-type-description); letter-spacing:var(--pc-track-description); }
+:where(.pc-type-inspector) { font:var(--pc-type-inspector); letter-spacing:var(--pc-track-inspector); }
+:where(.pc-type-shortcut) { font:var(--pc-type-shortcut); letter-spacing:var(--pc-track-shortcut); }
+
+.pc-shortcut { display:inline-flex; align-items:center; gap:.1875rem; flex:none; white-space:nowrap; vertical-align:middle; }
+kbd.pc-keycap, .pc-shell.shell .pc-shortcut > kbd.pc-keycap,
+.pc-shell.pc-control-window .pc-shortcut > kbd.pc-keycap {
+  display:inline-grid; place-items:center; min-inline-size:1.25rem; min-block-size:1.25rem;
+  padding:0 .25rem; border:1px solid var(--pc-stroke-keycap); border-radius:var(--pc-radius-keycap);
+  background:var(--pc-fill-keycap); color:var(--pc-ink-muted);
+  font:var(--pc-type-shortcut); letter-spacing:var(--pc-track-shortcut); font-variant-numeric:tabular-nums;
+  text-align:center; white-space:nowrap; box-shadow:none;
+}
+@media (forced-colors:active) {
+  .pc-shortcut > kbd.pc-keycap { color:ButtonText; }
+  :where(.pc-shell) [role="option"][aria-selected="true"] { color:HighlightText; }
+}
+
+
+/* Shared existing controls: the accent fill always keeps its computed
+   foreground pairing, including hover/press. Brightness filters on the
+   whole button used to change text contrast too. The inset edge is the cue. */
+html body .pc-shell .btn.brand:is(:hover,:active):not(:disabled) {
+  color:var(--color-accent-contrast);background-color:var(--color-brand);filter:none;
+}
+html body .pc-shell .btn.brand:hover:not(:disabled) {
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-accent-contrast) 30%,transparent);
+}
+html body .pc-shell .btn.brand:active:not(:disabled) {
+  box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--color-accent-contrast) 48%,transparent);
+}
+html body .pc-shell :is(.btn,.input):focus-visible {
+  outline:2px solid var(--pc-focus-visible)!important;
+}
+html body .pc-shell .input:focus-visible {outline-offset:-2px;}
+@media (forced-colors:active) {
+  html body .pc-shell .btn.brand:not(:disabled) {background:Highlight;color:HighlightText;}
+}

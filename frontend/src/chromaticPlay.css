@@ -1,0 +1,159 @@
+/*
+ * Planet Craft — Chromatic Play.
+ * Opt in only on the real primary Play button; remove this class for Stop/Cancel.
+ * Existing native button size, click target, label, focus and launch gates are
+ * retained. Both spectral layers are decorative, pointer-transparent and
+ * restricted to the small area beneath the capsule. No JS or extra DOM.
+ */
+:root {
+  --pc-chromatic-edge-opacity:.56;
+  --pc-chromatic-haze-opacity:.48;
+  --pc-chromatic-glow-outline:color-mix(in srgb,var(--pc-control-outline,#93939b) 88%,#101012);
+}
+:root[data-theme="light"] {
+  --pc-chromatic-edge-opacity:.52;
+  --pc-chromatic-haze-opacity:.32;
+  --pc-chromatic-glow-outline:#2b2b30;
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand) {
+  --cg-edge-strength:var(--pc-chromatic-edge-opacity);
+  --cg-haze-strength:var(--pc-chromatic-haze-opacity);
+  --cg-haze-scale:1;
+  --cg-edge-scale:1;
+  --cg-outline:var(--pc-chromatic-glow-outline);
+  --cg-spectrum:linear-gradient(90deg,transparent 1%,#efb87a 15%,#f2d89b 24%,#77d5da 40%,#91adf2 54%,#b5a2eb 68%,#ee9bc7 82%,#eac58a 94%,transparent 100%);
+  position:relative;
+  isolation:isolate;
+  overflow:visible;
+  background:var(--pc-chromatic-surface,#101012);
+  color:var(--pc-chromatic-ink,#fff);
+  border:1px solid var(--cg-outline);
+  border-radius:999px;
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .045);
+  filter:none;
+}
+/* The narrow bottom rim is intentionally not an outline around the button. */
+.pc-chromatic-play::before,.pc-chromatic-play::after {
+  content:"";
+  position:absolute;
+  pointer-events:none;
+  user-select:none;
+  z-index:-1;
+  border-radius:100%;
+  background:var(--cg-spectrum) 50% 50% / 128% 100% no-repeat;
+  transform-origin:center;
+}
+.pc-chromatic-play::before {
+  inset-inline:12%;
+  inset-block-end:-1px;
+  block-size:1.75px;
+  opacity:var(--cg-edge-strength);
+  transform:scaleX(var(--cg-edge-scale));
+}
+.pc-chromatic-play::after {
+  inset-inline:10%;
+  inset-block-end:-5px;
+  block-size:7px;
+  filter:blur(4px);
+  opacity:var(--cg-haze-strength);
+  transform:scale(var(--cg-edge-scale),var(--cg-haze-scale));
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
+  --cg-edge-strength:.72;
+  --cg-haze-strength:.67;
+  background:var(--pc-chromatic-surface,#101012);
+  color:var(--pc-chromatic-ink,#fff);
+  border-color:var(--cg-outline);
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .10);
+  filter:none;
+}
+:root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
+  --cg-haze-strength:.46;
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
+  --cg-edge-strength:.8;
+  --cg-haze-strength:.75;
+  --cg-edge-scale:.78;
+  --cg-haze-scale:.68;
+  background:var(--pc-chromatic-surface,#101012);
+  color:var(--pc-chromatic-ink,#fff);
+  border-color:var(--cg-outline);
+  box-shadow:inset 0 1px 2px rgb(0 0 0 / .55);
+  filter:none;
+}
+:root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
+  --cg-haze-strength:.56;
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
+  outline:2px solid var(--pc-focus-visible,#a0a0a6);
+  outline-offset:2px;
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+  background:var(--pc-fill-control,#252529);
+  color:var(--pc-ink-muted,#a0a0a6);
+  border-color:var(--pc-stroke-edge,#45454a);
+  box-shadow:none;
+  opacity:1;
+}
+.pc-chromatic-play:is(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::before,
+.pc-chromatic-play:is(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::after {
+  display:none;
+  animation:none;
+}
+html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is([aria-invalid="true"],[data-launch-phase="failed"]) {
+  --cg-outline:var(--pc-danger-ink,#d08083);
+}
+/* Existing keyboard hint belongs to the actual capsule; do not make the glyph
+ * or text part of either moving spectral layer. */
+html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
+  color:inherit;
+  background:transparent;
+  border-color:color-mix(in srgb,currentColor 46%,transparent);
+}
+/* Only a tiny fixed-area gradient is painted. Independent slow rates prevent
+ * lockstep motion. No rotation, full-surface animation or animated blur radius.
+ * When paused/off/reduced, the same composition remains visible and static. */
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  html[data-motion="full"]:not([data-paused="true"],[data-effects-paused="true"]) .pc-chromatic-play:not(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::before {
+    animation:pc-chromatic-drift 15s ease-in-out infinite alternate;
+    transition:opacity 220ms ease-out,transform 220ms cubic-bezier(.2,.8,.2,1);
+  }
+  html[data-motion="full"]:not([data-paused="true"],[data-effects-paused="true"]) .pc-chromatic-play:not(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::after {
+    animation:pc-chromatic-drift 19s ease-in-out -7s infinite alternate-reverse;
+    transition:opacity 260ms ease-out,transform 240ms cubic-bezier(.2,.8,.2,1);
+  }
+}
+@keyframes pc-chromatic-drift {
+  0% {background-position:20% 50%;}
+  36% {background-position:57% 50%;}
+  67% {background-position:44% 50%;}
+  100% {background-position:80% 50%;}
+}
+@media (forced-colors:active) {
+  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:enabled,:disabled),
+  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled),
+  :root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled) {
+    forced-color-adjust:auto;
+    color:ButtonText;
+    background:ButtonFace;
+    border-color:ButtonText;
+    box-shadow:none;
+    filter:none;
+  }
+  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+    color:GrayText;
+    border-color:GrayText;
+  }
+  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
+    outline-color:Highlight;
+  }
+  .pc-chromatic-play::before,.pc-chromatic-play::after {
+    display:none;
+    animation:none;
+    transition:none;
+  }
+  html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
+    color:ButtonText;
+    border-color:ButtonText;
+  }
+}

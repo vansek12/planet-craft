@@ -414,6 +414,14 @@ async fn launch_json<T: serde::de::DeserializeOwned>(
     }
 }
 
+fn asset_index_path(base: &Path, id: &str) -> Result<PathBuf> {
+    crate::safe_version_id(id).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(crate::storage::valid_name(id), "Invalid asset index id");
+    let path = base.join("assets").join("indexes").join(format!("{id}.json"));
+    crate::storage::local(base, &path).map_err(anyhow::Error::msg)?;
+    Ok(path)
+}
+
 pub async fn prepare_version(
     client: &reqwest::Client,
     base_dir: &Path,
@@ -523,11 +531,14 @@ pub async fn prepare_version(
             on_log(format!("Подготовка OptiFine ({})...", of.filename));
             let client_dl = &version.downloads.client;
             let vanilla_jar = version_dir.join(format!("{}.jar", version.id));
+            crate::storage::local(base_dir, &vanilla_jar).map_err(anyhow::Error::msg)?;
             download_checked(client, &client_dl.url, &vanilla_jar, Some(&client_dl.sha1)).await?;
 
             let cache_dir = base_dir.join("cache").join("optifine");
+            crate::storage::local(base_dir, &cache_dir).map_err(anyhow::Error::msg)?;
             tokio::fs::create_dir_all(&cache_dir).await?;
             let installer_jar = cache_dir.join(&of.filename);
+            crate::storage::local(base_dir, &installer_jar).map_err(anyhow::Error::msg)?;
             if !installer_jar.exists() {
                 let url1 = format!("https://bmclapi2.bangbang93.com/maven/com/optifine/{}/{}", of.mcversion, of.filename);
                 let url2 = format!("https://bmclapi2.bangbang93.com/optifine/{}/{}/{}", of.mcversion, of.of_type, of.patch);
@@ -542,10 +553,14 @@ pub async fn prepare_version(
                 .join("OptiFine")
                 .join(&ver_tag)
                 .join(format!("OptiFine-{ver_tag}.jar"));
-            if !patched_jar.exists() {
-                if let Some(p) = patched_jar.parent() {
-                    tokio::fs::create_dir_all(p).await?;
-                }
+            crate::storage::local(base_dir, &patched_jar).map_err(anyhow::Error::msg)?;
+            if !is_nonempty_jar(&patched_jar) {
+                let parent = patched_jar.parent().context("Missing OptiFine output directory")?;
+                tokio::fs::create_dir_all(parent).await?;
+                // Never expose partial output when patching fails, is cancelled, or
+                // the JVM hangs. Keep any prior cache until a valid jar is ready.
+                let staging = tempfile::Builder::new().prefix(".patch-").tempdir_in(parent)?;
+                let candidate = staging.path().join("patched.jar");
                 let java_exe = match crate::java::ensure_runtime(client, base_dir, &java_component, on_log, on_progress, concurrency).await {
                     Ok(p) => p,
                     Err(_) => PathBuf::from("java"),
@@ -557,14 +572,16 @@ pub async fn prepare_version(
                     .arg("optifine.Patcher")
                     .arg(&vanilla_jar)
                     .arg(&installer_jar)
-                    .arg(&patched_jar);
+                    .arg(&candidate)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
                 #[cfg(windows)]
                 cmd.creation_flags(0x0800_0000);
-                let out = cmd.kill_on_drop(true).output().await.context("Не удалось запустить Java для OptiFine Patcher")?;
-                if !out.status.success() || !patched_jar.exists() {
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    bail!("Ошибка патчинга OptiFine: {err}");
-                }
+                let (status, _, _, _) = run_bounded_installer(cmd).await.context("OptiFine patcher unavailable")?;
+                anyhow::ensure!(status.success(), "INSTALLER_EXIT: {status}");
+                anyhow::ensure!(is_nonempty_jar(&candidate), "Invalid OptiFine patch output");
+                crate::storage::local(base_dir, &patched_jar).map_err(anyhow::Error::msg)?;
+                tokio::fs::rename(&candidate, &patched_jar).await?;
             }
 
             let lw_jar = extract_optifine_launchwrapper(client, &installer_jar, &libraries_dir).await?;
@@ -593,6 +610,7 @@ pub async fn prepare_version(
                 let mods_dir = game_dir.join("mods");
                 tokio::fs::create_dir_all(&mods_dir).await?;
                 let dest = mods_dir.join(&of.filename);
+                crate::storage::local(base_dir, &dest).map_err(anyhow::Error::msg)?;
                 if !dest.exists() {
                     on_log(format!("Скачивание {} в папку mods...", of.filename));
                     let url1 = format!("https://bmclapi2.bangbang93.com/maven/com/optifine/{}/{}", of.mcversion, of.filename);
@@ -620,8 +638,12 @@ pub async fn prepare_version(
                     (rp, u, None)
                 };
                 let dest = libraries_dir.join(&rel_path);
-                if !dest.exists() {
-                    if let Some(u) = url {
+                // Cached installer libraries bypass the download queue, so
+                // validate their entire path as well, even if already present.
+                crate::storage::local(base_dir, &dest).map_err(anyhow::Error::msg)?;
+                let present = dest.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+                if let Some(u) = url {
+                    if !present || sha1.is_some() {
                         downloads.push(DownloadTask {
                             url: u,
                             path: dest.clone(),
@@ -629,6 +651,8 @@ pub async fn prepare_version(
                             trust_existing: false,
                         });
                     }
+                } else {
+                    anyhow::ensure!(present, "Missing installer-generated library");
                 }
                 loader_classpath.push(dest);
                 loader_lib_keys.insert(maven_group_artifact(&lib.name));
@@ -708,9 +732,7 @@ pub async fn prepare_version(
         }
     }
 
-    let index_path = assets_dir
-        .join("indexes")
-        .join(format!("{}.json", version.asset_index.id));
+    let index_path = asset_index_path(base_dir, &version.asset_index.id)?;
     download_with_sha1(
         client,
         &version.asset_index.url,
@@ -739,6 +761,7 @@ pub async fn prepare_version(
     on_log(format!("Проверка и загрузка файлов ({} шт.)...", downloads.len()));
     let mut checked = HashSet::new();
     for task in &downloads {
+        anyhow::ensure!(task.path.file_name().and_then(|name|name.to_str()).is_some_and(crate::storage::valid_name), "Invalid launch artifact filename");
         if let Some(parent) = task.path.parent() {
             if checked.insert(parent) {
                 crate::storage::local(base_dir, parent).map_err(anyhow::Error::msg)?;
@@ -781,9 +804,13 @@ pub async fn prepare_version(
         .await??;
     }
 
-    for jar in native_jars {
-        extract_natives(&jar, &natives_dir)?;
-    }
+    let extract_to = natives_dir.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        for jar in native_jars {
+            extract_natives(&jar, &extract_to)?;
+        }
+        Ok(())
+    }).await??;
 
     let mut jvm_templates = Vec::new();
     let mut game_templates = Vec::new();
@@ -867,6 +894,181 @@ async fn fetch_loader_profile(
 }
 
 
+// Export uses the same loader metadata selection as launch, but performs no
+// installation and never guesses a fabricated dependency version.
+const EXPORT_METADATA_LIMIT:usize=4*1024*1024;
+async fn export_json<T:serde::de::DeserializeOwned>(request:reqwest::RequestBuilder)->Result<T>{
+    let mut response=request.timeout(Duration::from_secs(8)).send().await?.error_for_status()?;
+    if response.content_length().is_some_and(|n|n>EXPORT_METADATA_LIMIT as u64){bail!("Oversized loader metadata");}
+    let mut data=Vec::new();
+    while let Some(chunk)=response.chunk().await?{
+        if data.len().saturating_add(chunk.len())>EXPORT_METADATA_LIMIT{bail!("Oversized loader metadata");}
+        data.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&data)?)
+}
+async fn export_cached_json<T:serde::de::DeserializeOwned>(base:&Path,path:&Path)->Result<Option<T>>{
+    crate::storage::local(base,path).map_err(anyhow::Error::msg)?;
+    let Ok(meta)=tokio::fs::metadata(path).await else{return Ok(None);};
+    if !meta.is_file()||meta.len()>EXPORT_METADATA_LIMIT as u64{return Ok(None);}
+    let file=tokio::fs::File::open(path).await?;
+    use tokio::io::AsyncReadExt;
+    let mut reader=file.take(EXPORT_METADATA_LIMIT as u64+1);
+    let mut bytes=Vec::new();reader.read_to_end(&mut bytes).await?;
+    if bytes.len()>EXPORT_METADATA_LIMIT{return Ok(None);}
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+fn exact_forge_metadata(json:&serde_json::Value,mc:&str,id:&str,coordinate:&str)->bool{
+    json.get("id").and_then(|v|v.as_str())==Some(id)&&
+        json.get("inheritsFrom").and_then(|v|v.as_str())==Some(mc)&&
+        json.get("libraries").and_then(|v|v.as_array()).is_some_and(|libs|libs.iter().any(|lib|{
+            lib.get("name").and_then(|v|v.as_str()).is_some_and(|name|name==coordinate||name.strip_prefix(coordinate).is_some_and(|suffix|suffix.starts_with(':')))
+        }))
+}
+fn valid_export_loader_version(v:&str)->bool {
+    !v.is_empty()&&v.len()<=128&&v.as_bytes()[0].is_ascii_digit()&&crate::safe_version_id(v).is_ok()
+}
+async fn installed_export_loader(base:&Path,mc:&str,loader:LoaderKind)->Result<Option<String>>{
+    let versions=base.join("versions");
+    crate::storage::local(base,&versions).map_err(anyhow::Error::msg)?;
+    let Ok(mut dirs)=tokio::fs::read_dir(&versions).await else{return Ok(None);};
+    let prefix=match loader{
+        LoaderKind::Forge=>format!("{mc}-forge-"),
+        LoaderKind::NeoForge=>format!("neoforge-{}.",neoforge_prefix_for_mc(mc).context("Unsupported NeoForge version")?),
+        _=>return Ok(None),
+    };
+    let mut found=None;
+    while let Some(entry)=dirs.next_entry().await?{
+        let Some(id)=entry.file_name().to_str().map(str::to_owned) else{continue;};
+        let Some(rest)=id.strip_prefix(&prefix) else{continue;};
+        let v=if loader==LoaderKind::Forge{rest.to_owned()}else{id.trim_start_matches("neoforge-").to_owned()};
+        if !valid_export_loader_version(&v){continue;}
+        let path=entry.path().join(format!("{id}.json"));
+        let Some(json):Option<serde_json::Value>=export_cached_json(base,&path).await? else{continue;};
+        let coordinate=if loader==LoaderKind::Forge{format!("net.minecraftforge:forge:{mc}-{v}")}else{format!("net.neoforged:neoforge:{v}")};
+        if !exact_forge_metadata(&json,mc,&id,&coordinate){continue;}
+        if found.as_ref().is_some_and(|old|old!=&v){return Ok(None);}
+        found=Some(v);
+    }
+    Ok(found)
+}
+pub(crate) async fn resolve_export_version(client:&reqwest::Client,base:&Path,requested:&str,loader:&str)->Result<(String,Option<(&'static str,String)>)>{
+    let result=async{
+        crate::safe_version_id(requested).map_err(anyhow::Error::msg)?;
+        let mc=if requested=="latest"{
+            let path=base.join("versions/version_manifest_v2.json");
+            let manifest:VersionManifest=match export_cached_json(base,&path).await?{
+                Some(manifest)=>manifest,
+                None=>export_json(client.get(MANIFEST_URL)).await?,
+            };
+            manifest.latest.release
+        }else{requested.to_owned()};
+        crate::safe_version_id(&mc).map_err(anyhow::Error::msg)?;
+        let pair=match loader{
+            ""|"vanilla"=>None,
+            "fabric"|"quilt"=>{
+                let (name,api,key)=if loader=="fabric"{("Fabric","https://meta.fabricmc.net/v2","fabric-loader")}else{("Quilt","https://meta.quiltmc.org/v3","quilt-loader")};
+                let cache=base.join("versions").join(&mc).join(format!("{name}-loaders.json"));
+                let cached:Option<Vec<MetaLoaderEntry>>=export_cached_json(base,&cache).await?;
+                let entries=match cached{Some(entries) if !entries.is_empty()=>entries,_=>export_json(client.get(format!("{api}/versions/loader/{mc}"))).await?};
+                let version=entries.into_iter().next().context("No loader version")?.loader.version;
+                Some((key,version))
+            }
+            "forge"=>{
+                if let Some(version)=installed_export_loader(base,&mc,LoaderKind::Forge).await?{Some(("forge",version))}
+                else{
+                    #[derive(Deserialize)]struct Promos{promos:HashMap<String,String>}
+                    let fp:Promos=export_json(client.get("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")).await?;
+                    Some(("forge",fp.promos.get(&format!("{mc}-recommended")).or_else(||fp.promos.get(&format!("{mc}-latest"))).context("No Forge version")?.clone()))
+                }
+            }
+            "neoforge"=>{
+                if let Some(version)=installed_export_loader(base,&mc,LoaderKind::NeoForge).await?{Some(("neoforge",version))}
+                else{
+                    #[derive(Deserialize)]struct Releases{versions:Vec<String>}
+                    let prefix=format!("{}.",neoforge_prefix_for_mc(&mc).context("Unsupported NeoForge version")?);
+                    let versions:Releases=export_json(client.get("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge")).await?;
+                    let available=versions.versions.iter().filter(|v|v.starts_with(&prefix)).collect::<Vec<_>>();
+                    let version=available.iter().rev().find(|v|!v.contains("-beta")).or_else(||available.last()).context("No NeoForge version")?;
+                    Some(("neoforge",(**version).clone()))
+                }
+            }
+            _=>bail!("EXPORT_UNSUPPORTED_LOADER"),
+        };
+        if pair.as_ref().is_some_and(|(_,v)|!valid_export_loader_version(v)){bail!("Invalid loader metadata");}
+        Ok((mc,pair))
+    }.await;
+    result.map_err(|e:anyhow::Error|{
+        if e.to_string()=="EXPORT_UNSUPPORTED_LOADER"{e}else{anyhow::anyhow!("EXPORT_LOADER_VERSION_UNAVAILABLE")}
+    })
+}
+
+#[cfg(test)]
+mod export_version_tests {
+    use super::*;
+    #[tokio::test]
+    async fn installer_output_is_bounded_and_offline_profile_is_exact(){
+        use tokio::io::AsyncWriteExt;
+        let (mut writer,reader)=tokio::io::duplex(8192);
+        let drain=tokio::spawn(drain_installer_output(reader));
+        writer.write_all(&vec![b'a';INSTALLER_LOG_CAP+4096]).await.unwrap();drop(writer);
+        let (retained,truncated)=drain.await.unwrap().unwrap();
+        assert_eq!(retained.len(),INSTALLER_LOG_CAP);assert!(truncated);
+        let base=tempfile::tempdir().unwrap();
+        let id="1.21.1-forge-52.1.0";let dir=base.path().join("versions").join(id);std::fs::create_dir_all(&dir).unwrap();
+        let file=dir.join(format!("{id}.json"));
+        let valid=serde_json::json!({"id":id,"inheritsFrom":"1.21.1","mainClass":"test.Main","libraries":[{"name":"net.minecraftforge:forge:1.21.1-52.1.0"}]});
+        std::fs::write(&file,valid.to_string()).unwrap();
+        assert!(offline_forge_profile(base.path(),"1.21.1",LoaderKind::Forge).await.unwrap().is_some());
+        let mut bad=valid;bad["inheritsFrom"]=serde_json::json!("1.20.1");
+        std::fs::write(&file,bad.to_string()).unwrap();
+        assert!(offline_forge_profile(base.path(),"1.21.1",LoaderKind::Forge).await.unwrap().is_none());
+    }
+    #[tokio::test]
+    async fn selected_forge_profile_does_not_accept_substring_matches_or_wrong_main() {
+        let root=tempfile::tempdir().unwrap();
+        let base=root.path();
+        let mc="1.12.2";
+        let expected="1.12.2-forge-14.23.5.2860";
+        let coordinate="net.minecraftforge:forge:1.12.2-14.23.5.2860";
+        let old="1.12.2-forge1.12.2-14.23.5.2860";
+        let wrong="1.12.2-forge-wrong-14.23.5.2860";
+        let write=|name:&str,inherits:&str,lib:&str,main:Option<&str>|{
+            let dir=base.join("versions").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{name}.json")),serde_json::json!({"id":name,"inheritsFrom":inherits,"mainClass":main,"libraries":[{"name":lib}]}).to_string()).unwrap();
+        };
+        write(expected,"1.12.1",coordinate,Some("fixture.Main"));
+        write(wrong,mc,"net.minecraftforge:forge:1.12.2-14.23.5.28600",Some("fixture.Main"));
+        write(old,mc,coordinate,None);
+        assert!(selected_installed_forge(base,mc,expected,LoaderKind::Forge).await.unwrap().is_none());
+        write(old,mc,coordinate,Some("fixture.Main"));
+        assert_eq!(selected_installed_forge(base,mc,expected,LoaderKind::Forge).await.unwrap().unwrap().id,old);
+        write(wrong,mc,coordinate,Some("fixture.Main"));
+        assert!(selected_installed_forge(base,mc,expected,LoaderKind::Forge).await.is_err());
+        write(expected,mc,coordinate,Some("fixture.Main"));
+        assert_eq!(selected_installed_forge(base,mc,expected,LoaderKind::Forge).await.unwrap().unwrap().id,expected);
+    }
+
+    #[tokio::test]
+    async fn offline_export_loader_metadata_is_exact_or_unavailable(){
+        let root=tempfile::tempdir().unwrap();
+        let cache=root.path().join("versions/1.21.1");std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("Fabric-loaders.json"),r#"[{"loader":{"version":"0.16.14"}},{"loader":{"version":"0.16.12"}}]"#).unwrap();
+        let client=reqwest::Client::new();
+        let (mc,pair)=resolve_export_version(&client,root.path(),"1.21.1","fabric").await.unwrap();
+        assert_eq!(mc,"1.21.1");assert_eq!(pair,Some(("fabric-loader","0.16.14".to_owned())));
+        for v in ["52.1.0","52.1.1"]{
+            let id=format!("1.21.1-forge-{v}");let dir=root.path().join("versions").join(&id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{id}.json")),serde_json::json!({"id":id,"inheritsFrom":"1.21.1","libraries":[{"name":format!("net.minecraftforge:forge:1.21.1-{v}")}]}).to_string()).unwrap();
+            if v=="52.1.0"{assert_eq!(installed_export_loader(root.path(),"1.21.1",LoaderKind::Forge).await.unwrap(),Some(v.into()));}
+        }
+        assert_eq!(installed_export_loader(root.path(),"1.21.1",LoaderKind::Forge).await.unwrap(),None);
+        assert!(!valid_export_loader_version("latest"));assert!(!valid_export_loader_version("../bad"));
+    }
+}
+
 fn neoforge_prefix_for_mc(mc: &str) -> Option<String> {
     if let Some(rest) = mc.strip_prefix("1.") {
         let mut parts = rest.split('.');
@@ -904,6 +1106,102 @@ struct ForgeLibrary {
     downloads: Option<LibraryDownloads>,
 }
 
+// Installed metadata must describe the exact requested Minecraft and loader,
+// not merely a folder containing a similar version substring.
+async fn offline_forge_profile(base:&Path,mc:&str,loader:LoaderKind)->Result<Option<ForgeVersionJson>>{
+    let Some(version)=installed_export_loader(base,mc,loader).await? else{return Ok(None);};
+    let (id,coordinate)=if loader==LoaderKind::Forge{
+        (format!("{mc}-forge-{version}"),format!("net.minecraftforge:forge:{mc}-{version}"))
+    }else if loader==LoaderKind::NeoForge{
+        (format!("neoforge-{version}"),format!("net.neoforged:neoforge:{version}"))
+    }else{return Ok(None);};
+    let path=base.join("versions").join(&id).join(format!("{id}.json"));
+    let Some(json):Option<serde_json::Value>=export_cached_json(base,&path).await? else{return Ok(None);};
+    Ok(verified_forge_profile(json, mc, &id, &coordinate))
+}
+
+fn verified_forge_profile(json: serde_json::Value, mc: &str, id: &str, coordinate: &str) -> Option<ForgeVersionJson> {
+    if !exact_forge_metadata(&json, mc, id, coordinate) { return None; }
+    let profile: ForgeVersionJson = serde_json::from_value(json).ok()?;
+    // A loader without a concrete main class must not silently launch Vanilla.
+    profile.main_class.as_deref().filter(|name| !name.trim().is_empty())?;
+    Some(profile)
+}
+
+async fn selected_installed_forge(base: &Path, mc: &str, expected: &str, loader: LoaderKind) -> Result<Option<ForgeVersionJson>> {
+    let coordinate = match loader {
+        LoaderKind::Forge => {
+            let prefix = format!("{mc}-forge-");
+            let version = expected.strip_prefix(&prefix).context("Invalid expected Forge id")?;
+            format!("net.minecraftforge:forge:{mc}-{version}")
+        }
+        LoaderKind::NeoForge => {
+            let version = expected.strip_prefix("neoforge-").context("Invalid expected NeoForge id")?;
+            format!("net.neoforged:neoforge:{version}")
+        }
+        _ => bail!("Unsupported installer loader"),
+    };
+    let versions = base.join("versions");
+    let canonical = versions.join(expected).join(format!("{expected}.json"));
+    if let Some(json) = export_cached_json::<serde_json::Value>(base, &canonical).await? {
+        if let Some(profile) = verified_forge_profile(json, mc, expected, &coordinate) { return Ok(Some(profile)); }
+    }
+    // Older Forge installers choose a different directory name. Accept only
+    // an exact game/loader Maven coordinate, never first substring match.
+    if loader != LoaderKind::Forge { return Ok(None); }
+    let Ok(mut dirs)=tokio::fs::read_dir(&versions).await else { return Ok(None); };
+    let prefix = format!("{mc}-forge");
+    let mut matched = None;
+    while let Some(entry) = dirs.next_entry().await? {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue; };
+        if name == expected || !name.starts_with(&prefix) || crate::safe_version_id(&name).is_err() || !entry.file_type().await?.is_dir() || crate::is_reparse_or_symlink(&entry.path()) { continue; }
+        let path = entry.path().join(format!("{name}.json"));
+        let Some(json) = export_cached_json::<serde_json::Value>(base, &path).await? else { continue; };
+        if let Some(profile) = verified_forge_profile(json, mc, &name, &coordinate) {
+            anyhow::ensure!(matched.is_none(), "Ambiguous installed Forge profiles");
+            matched = Some(profile);
+        }
+    }
+    Ok(matched)
+}
+const INSTALLER_LOG_CAP:usize=64*1024;
+async fn drain_installer_output<R:tokio::io::AsyncRead+Unpin>(mut reader:R)->std::io::Result<(Vec<u8>,bool)>{
+    use tokio::io::AsyncReadExt;
+    let mut buffer=[0;8192];let mut retained=Vec::new();let mut truncated=false;
+    loop{
+        let n=reader.read(&mut buffer).await?;if n==0{break;}
+        let keep=(INSTALLER_LOG_CAP-retained.len()).min(n);
+        retained.extend_from_slice(&buffer[..keep]);truncated|=keep<n;
+    }
+    Ok((retained,truncated))
+}
+async fn run_bounded_installer(mut cmd:tokio::process::Command)->Result<(std::process::ExitStatus,Vec<u8>,Vec<u8>,bool)>{
+    let mut child=cmd.kill_on_drop(true).spawn()?;
+    let out=child.stdout.take().context("Installer stdout unavailable")?;
+    let err=child.stderr.take().context("Installer stderr unavailable")?;
+    let pipes=async{tokio::try_join!(drain_installer_output(out),drain_installer_output(err))};
+    tokio::pin!(pipes);
+    let mut captured=None;
+    // The installer can legitimately take minutes on first install, but it
+    // must not hold launch/instance locks forever. Only our installed child is
+    // subject to kill-on-drop; no external process enumeration or termination.
+    let status=tokio::time::timeout(Duration::from_secs(10*60),async{
+        tokio::select!{
+            status=child.wait()=>status,
+            data=&mut pipes=>{
+                captured=Some(data?);
+                child.wait().await
+            }
+        }
+    }).await.context("INSTALLER_TIMEOUT")??;
+    if captured.is_none(){
+        // A service/descendant may retain pipe handles after the installer exits.
+        if let Ok(Ok(data))=tokio::time::timeout(Duration::from_millis(1500),&mut pipes).await{captured=Some(data);}
+    }
+    let ((out,o), (err,e))=captured.unwrap_or(((Vec::new(),true),(Vec::new(),true)));
+    Ok((status,out,err,o||e))
+}
+
 async fn install_forge_or_neoforge(
     client: &reqwest::Client,
     base_dir: &Path,
@@ -914,7 +1212,7 @@ async fn install_forge_or_neoforge(
     on_progress: &ProgressFn,
     concurrency: usize,
 ) -> Result<ForgeVersionJson> {
-    let (expected_id, installer_url, display_name) = match loader {
+    let selection:Result<_>=async {Ok(match loader {
         LoaderKind::Forge => {
             #[derive(Deserialize)]
             struct ForgePromos {
@@ -972,21 +1270,40 @@ async fn install_forge_or_neoforge(
             (id, url, format!("NeoForge {nf_ver}"))
         }
         _ => unreachable!(),
+    })}.await;
+    let (expected_id,installer_url,display_name)=match selection{
+        Ok(value)=>value,
+        Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r|r.is_connect()||r.is_timeout()||r.status().is_some_and(|status|status.is_server_error()))=>{
+            if let Some(profile)=offline_forge_profile(base_dir,mc_version,loader).await?{
+                let _loaded=crate::activity::lock(base_dir,&format!("loader-{}",profile.id.to_ascii_lowercase()),false).map_err(anyhow::Error::msg)?;
+                on_log("Loader API unavailable; using exact installed profile".into());
+                return Ok(profile);
+            }
+            return Err(e.context("No unambiguous installed loader profile available offline"));
+        }
+        Err(e)=>return Err(e),
     };
+    crate::safe_version_id(&expected_id).map_err(anyhow::Error::msg)?;
+    // Installer writes shared libraries/profiles: do not run two installers
+    // for the same selected version across instances/launcher processes.
+    let _installation=crate::activity::lock(base_dir,&format!("loader-{}",expected_id.to_ascii_lowercase()),false).map_err(anyhow::Error::msg)?;
 
     let json_path = base_dir.join("versions").join(&expected_id).join(format!("{expected_id}.json"));
     crate::storage::local(base_dir, &json_path).map_err(anyhow::Error::msg)?;
-    if json_path.exists() {
-        let text = tokio::fs::read_to_string(&json_path).await?;
-        if let Ok(parsed) = serde_json::from_str::<ForgeVersionJson>(&text) {
-            return Ok(parsed);
-        }
+    if let Some(profile) = selected_installed_forge(base_dir, mc_version, &expected_id, loader).await? {
+        return Ok(profile);
     }
 
     // Инсталлятор Forge/NeoForge требует файл launcher_profiles.json в корне .minecraft
     let profiles_path = base_dir.join("launcher_profiles.json");
-    if !profiles_path.exists() {
-        tokio::fs::write(&profiles_path, r#"{"profiles":{}}"#).await?;
+    crate::storage::local(base_dir,&profiles_path).map_err(anyhow::Error::msg)?;
+    if !profiles_path.try_exists()? {
+        use tokio::io::AsyncWriteExt;
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&profiles_path).await{
+            Ok(mut file)=>file.write_all(br#"{"profiles":{}}"#).await?,
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+            Err(e)=>return Err(e.into())
+        }
     }
 
     on_log(format!("Скачивание установщика {display_name}..."));
@@ -1011,36 +1328,17 @@ async fn install_forge_or_neoforge(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
 
-    let output = cmd.kill_on_drop(true).output().await.with_context(|| format!("Не удалось запустить установщик {display_name}"))?;
-    let _ = tokio::fs::remove_file(&installer_jar).await;
-
-    if !output.status.success() {
-        let err_txt = String::from_utf8_lossy(&output.stderr);
-        let out_txt = String::from_utf8_lossy(&output.stdout);
-        bail!("Установщик {display_name} завершился с ошибкой:
-{out_txt}
-{err_txt}");
+    let (status,stdout,stderr,truncated)=run_bounded_installer(cmd).await.with_context(||format!("Не удалось завершить установщик {display_name}"))?;
+    let _=tokio::fs::remove_file(&installer_jar).await;
+    if !status.success(){
+        let err_txt=String::from_utf8_lossy(&stderr);
+        let out_txt=String::from_utf8_lossy(&stdout);
+        on_log(format!("Установщик {display_name}: {status}; {}{}",if truncated{"вывод ограничен\n"}else{""},format!("{out_txt}\n{err_txt}")));
+        bail!("INSTALLER_EXIT: {status}");
     }
 
-    if json_path.exists() {
-        let text = tokio::fs::read_to_string(&json_path).await?;
-        return Ok(serde_json::from_str(&text)?);
-    }
-
-    // Для старых версий Forge (1.12.2 и т.д.) имя папки может отличаться
-    let token = expected_id.split('-').last().unwrap_or("");
-    let versions_root = base_dir.join("versions");
-    if let Ok(mut rd) = tokio::fs::read_dir(&versions_root).await {
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(mc_version) && !token.is_empty() && name.contains(token) {
-                let candidate = entry.path().join(format!("{name}.json"));
-                if candidate.exists() {
-                    let text = tokio::fs::read_to_string(&candidate).await?;
-                    return Ok(serde_json::from_str(&text)?);
-                }
-            }
-        }
+    if let Some(profile) = selected_installed_forge(base_dir, mc_version, &expected_id, loader).await? {
+        return Ok(profile);
     }
 
     bail!("После установки {display_name} не найден профиль {expected_id}.json")
@@ -1073,6 +1371,7 @@ pub async fn stream_file(
     limit: u64, mut on_bytes: impl FnMut(u64, u64),
 ) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
+    anyhow::ensure!(path.file_name().and_then(|name|name.to_str()).is_some_and(crate::storage::valid_name), "Invalid download filename");
     if crate::is_reparse_or_symlink(path) { bail!("Linked destination"); }
     if path.try_exists()? {
         // A single blocking job per cached file avoids a Tokio handoff per chunk.
@@ -1147,7 +1446,9 @@ pub async fn run_downloads(
             let Some(task) = pending.next() else { break };
             let client = client.clone();
             set.spawn(async move {
-                if task.trust_existing && task.path.is_file() && !crate::is_reparse_or_symlink(&task.path) {
+                if task.trust_existing && !crate::is_reparse_or_symlink(&task.path)
+                    && task.path.file_name().and_then(|name|name.to_str()).is_some_and(crate::storage::valid_name)
+                    && task.path.metadata().is_ok_and(|m|m.is_file() && m.len()>0) {
                     return Ok(());
                 }
                 for attempt in 1..=3 {
@@ -1246,26 +1547,57 @@ fn maven_name_to_path(name: &str) -> String {
     format!("{group}/{artifact}/{version}/{artifact}-{version}.jar")
 }
 
+const NATIVE_ENTRY_LIMIT: u64 = 128 * 1024 * 1024;
+const NATIVE_ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
+
+fn is_nonempty_jar(path: &Path) -> bool {
+    !crate::is_reparse_or_symlink(path)
+        && std::fs::File::open(path)
+            .ok()
+            .and_then(|f| zip::ZipArchive::new(f).ok())
+            .is_some_and(|archive| !archive.is_empty())
+}
+
 fn extract_natives(zip_path: &Path, dest_dir: &Path) -> Result<()> {
+    extract_natives_bounded(zip_path, dest_dir, NATIVE_ENTRY_LIMIT, NATIVE_ARCHIVE_LIMIT)
+}
+
+fn extract_natives_bounded(zip_path: &Path, dest_dir: &Path, entry_limit: u64, archive_limit: u64) -> Result<()> {
+    use std::io::Read;
     let file = std::fs::File::open(zip_path)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    anyhow::ensure!(archive.len() <= 4096, "Too many native archive entries");
+    let stage = tempfile::Builder::new().prefix(".native-").tempdir_in(dest_dir)?;
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let Some(rel_path) = entry.enclosed_name() else { continue };
-        if rel_path.starts_with("META-INF") {
-            continue;
-        }
-        let out_path = dest_dir.join(rel_path);
-        crate::storage::local(dest_dir, &out_path).map_err(anyhow::Error::msg)?;
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out_path)?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out_file = std::fs::File::create(&out_path)?;
-            std::io::copy(&mut entry, &mut out_file)?;
-        }
+        let rel = entry.enclosed_name().context("Unsafe native archive path")?;
+        if rel.starts_with("META-INF") { continue; }
+        crate::storage::local(dest_dir, &dest_dir.join(&rel)).map_err(anyhow::Error::msg)?;
+        if entry.is_dir() { continue; }
+        anyhow::ensure!(entry.is_file() && seen.insert(rel.to_string_lossy().to_ascii_lowercase()),
+            "Linked or duplicate native archive entry");
+        let remaining = archive_limit.checked_sub(total).context("Oversized native archive")?;
+        let limit = entry_limit.min(remaining);
+        anyhow::ensure!(entry.size() <= limit, "Oversized native archive entry");
+        let target = stage.path().join(&rel);
+        std::fs::create_dir_all(target.parent().context("Missing native path parent")?)?;
+        let mut out = std::fs::File::create_new(&target)?;
+        let count = std::io::copy(&mut (&mut entry).take(limit.saturating_add(1)), &mut out)?;
+        anyhow::ensure!(count == entry.size() && count <= limit, "Invalid native archive entry size");
+        out.sync_all()?;
+        total += count;
+        files.push(rel);
+    }
+    // All entries have been validated and decoded before any existing native
+    // file is replaced. Publication uses same-volume atomic renames.
+    for rel in files {
+        let target = dest_dir.join(&rel);
+        crate::storage::local(dest_dir, &target).map_err(anyhow::Error::msg)?;
+        std::fs::create_dir_all(target.parent().context("Missing native path parent")?)?;
+        std::fs::rename(stage.path().join(&rel), target)?;
     }
     Ok(())
 }
@@ -1297,12 +1629,60 @@ async fn pick_optifine_for_mc(client: &reqwest::Client, mc_version: &str) -> Res
     if matches.is_empty() {
         bail!("OptiFine для Minecraft {mc_version} не найден");
     }
-    Ok(matches
+    let entry = matches
         .iter()
         .rfind(|x| !x.patch.to_lowercase().contains("pre"))
         .or_else(|| matches.last())
         .cloned()
-        .unwrap())
+        .context("OptiFine version unavailable")?;
+    for component in [&entry.mcversion, &entry.of_type, &entry.patch, &entry.filename] {
+        crate::safe_version_id(component).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(crate::storage::valid_name(component), "Invalid OptiFine metadata");
+    }
+    anyhow::ensure!(entry.filename.to_ascii_lowercase().ends_with(".jar"), "Invalid OptiFine filename");
+    Ok(entry)
+}
+
+fn extract_embedded_launchwrapper(installer: &Path, libraries: &Path) -> Result<Option<PathBuf>> {
+    use std::io::Read;
+    let file = std::fs::File::open(installer)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    anyhow::ensure!(zip.len() <= 65536, "Too many OptiFine archive entries");
+    let version = match zip.by_name("launchwrapper-of.txt") {
+        Ok(mut entry) => {
+            anyhow::ensure!(entry.is_file() && entry.size() <= 256, "Invalid launchwrapper metadata");
+            let mut s = String::new();
+            (&mut entry).take(257).read_to_string(&mut s)?;
+            anyhow::ensure!(s.len() <= 256, "Invalid launchwrapper metadata");
+            s.trim().to_owned()
+        }
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if version.is_empty() { return Ok(None); }
+    crate::safe_version_id(&version).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(crate::storage::valid_name(&version), "Invalid launchwrapper version");
+    let filename = format!("launchwrapper-of-{version}.jar");
+    let target = libraries.join("optifine").join("launchwrapper-of").join(&version).join(&filename);
+    crate::storage::local(libraries, &target).map_err(anyhow::Error::msg)?;
+    if is_nonempty_jar(&target) { return Ok(Some(target)); }
+    let mut entry = match zip.by_name(&filename) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    anyhow::ensure!(entry.is_file() && entry.size() <= LIMIT, "Oversized launchwrapper archive");
+    let parent = target.parent().context("Missing launchwrapper directory")?;
+    std::fs::create_dir_all(parent)?;
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let count = std::io::copy(&mut (&mut entry).take(LIMIT + 1), &mut stage)?;
+    anyhow::ensure!(count == entry.size() && count <= LIMIT, "Invalid launchwrapper size");
+    stage.as_file().sync_all()?;
+    anyhow::ensure!(is_nonempty_jar(stage.path()), "Invalid embedded launchwrapper archive");
+    crate::storage::local(libraries, &target).map_err(anyhow::Error::msg)?;
+    stage.persist(&target)?;
+    Ok(Some(target))
 }
 
 async fn extract_optifine_launchwrapper(
@@ -1310,57 +1690,83 @@ async fn extract_optifine_launchwrapper(
     installer_jar: &Path,
     libraries_dir: &Path,
 ) -> Result<PathBuf> {
-    let installer_path = installer_jar.to_path_buf();
-    let lib_dir = libraries_dir.to_path_buf();
-    let extracted: Option<PathBuf> = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>> {
-        use std::io::Read;
-        let file = std::fs::File::open(&installer_path)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        let lw_ver = match zip.by_name("launchwrapper-of.txt") {
-            Ok(mut f) => {
-                let mut s = String::new();
-                f.read_to_string(&mut s)?;
-                s.trim().to_string()
-            }
-            Err(_) => return Ok(None),
-        };
-        if lw_ver.is_empty() {
-            return Ok(None);
-        }
-        let entry_name = format!("launchwrapper-of-{lw_ver}.jar");
-        let out_path = lib_dir
-            .join("optifine")
-            .join("launchwrapper-of")
-            .join(&lw_ver)
-            .join(&entry_name);
-        if out_path.exists() {
-            return Ok(Some(out_path));
-        }
-        if let Ok(mut entry) = zip.by_name(&entry_name) {
-            if let Some(p) = out_path.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            std::fs::write(&out_path, buf)?;
-            return Ok(Some(out_path));
-        }
-        Ok(None)
-    })
-    .await??;
-
-    if let Some(p) = extracted {
-        return Ok(p);
-    }
+    let installer = installer_jar.to_owned();
+    let libraries = libraries_dir.to_owned();
+    let extracted = tokio::task::spawn_blocking(move || extract_embedded_launchwrapper(&installer, &libraries)).await??;
+    if let Some(path) = extracted { return Ok(path); }
     let fallback = libraries_dir.join("net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar");
+    crate::storage::local(libraries_dir, &fallback).map_err(anyhow::Error::msg)?;
     download_checked(
         client,
         "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar",
         &fallback,
         None,
-    )
-    .await?;
+    ).await?;
+    anyhow::ensure!(is_nonempty_jar(&fallback), "Invalid launchwrapper archive");
     Ok(fallback)
+}
+
+
+#[cfg(test)]
+mod native_archive_tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn native_archive_is_staged_and_rejects_traversal_duplicates_and_expansion() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("natives");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("existing.dll"), b"old").unwrap();
+        let file = root.path().join("natives.jar");
+        for bad in [
+            zip_bytes(&[("existing.dll", b"new"), ("../outside.dll", b"evil")]),
+            zip_bytes(&[("existing.dll", b"new"), ("EXISTING.DLL", b"collision")]),
+            zip_bytes(&[("existing.dll", b"new"), ("large.dll", b"123456789")]),
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(extract_natives_bounded(&file, &dir, 8, 12).is_err());
+            assert_eq!(std::fs::read(dir.join("existing.dll")).unwrap(), b"old");
+            assert!(!root.path().join("outside.dll").exists());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        std::fs::write(&file, zip_bytes(&[("existing.dll", b"new"), ("nested/ok.dll", b"yes")])).unwrap();
+        extract_natives_bounded(&file, &dir, 8, 12).unwrap();
+        assert_eq!(std::fs::read(dir.join("existing.dll")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("nested/ok.dll")).unwrap(), b"yes");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn asset_index_and_embedded_launchwrapper_are_confined_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        for bad in ["../escape", "C:\\escape", "file:stream", "CON", "a."] {
+            assert!(asset_index_path(root.path(), bad).is_err(), "{bad}");
+        }
+        assert_eq!(asset_index_path(root.path(), "36").unwrap(), root.path().join("assets/indexes/36.json"));
+        let libs = root.path().join("libraries");
+        std::fs::create_dir(&libs).unwrap();
+        let file = root.path().join("installer.jar");
+        let nested = zip_bytes(&[("test.class", b"fake")]);
+        for bad in ["../escape".to_owned(), "x".repeat(257), "C:\\escape".to_owned()] {
+            std::fs::write(&file, zip_bytes(&[("launchwrapper-of.txt", bad.as_bytes())])).unwrap();
+            assert!(extract_embedded_launchwrapper(&file, &libs).is_err());
+            assert_eq!(std::fs::read_dir(&libs).unwrap().count(), 0);
+        }
+        std::fs::write(&file, zip_bytes(&[("launchwrapper-of.txt", b"2.3"), ("launchwrapper-of-2.3.jar", &nested)])).unwrap();
+        let path = extract_embedded_launchwrapper(&file, &libs).unwrap().unwrap();
+        assert_eq!(path, libs.join("optifine/launchwrapper-of/2.3/launchwrapper-of-2.3.jar"));
+        assert_eq!(std::fs::read(path).unwrap(), nested);
+    }
 }
 
 #[cfg(test)]
@@ -1380,6 +1786,154 @@ mod download_tests {
         assert_eq!(load().await.unwrap().latest.release, "1.21.11");
         std::fs::write(&file, "broken").unwrap();
         assert!(load().await.is_err());
+    }
+
+
+    // Opt-in smoke test for an EXPLICIT isolated cache. Only the version files,
+    // libraries and assets are copied to a fresh temp directory. No account,
+    // worlds, launcher settings or network access are involved.
+    #[tokio::test]
+    #[ignore = "requires PC_TEST_CACHE_PATH and PC_TEST_MC_VERSION for an isolated cache"]
+    async fn real_cached_minecraft_prepares_without_external_network() {
+        let source = PathBuf::from(std::env::var_os("PC_TEST_CACHE_PATH").expect("isolated cache"));
+        let id = std::env::var("PC_TEST_MC_VERSION").expect("Minecraft version");
+        crate::safe_version_id(&id).unwrap();
+        assert!(source.is_absolute() && source.is_dir() && !crate::is_reparse_or_symlink(&source));
+        let root = tempfile::tempdir().unwrap();
+        fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+            anyhow::ensure!(!crate::is_reparse_or_symlink(src), "Linked cache fixture path");
+            std::fs::create_dir_all(dst)?;
+            for item in std::fs::read_dir(src)? {
+                let item=item?;
+                let name=item.file_name();
+                anyhow::ensure!(name.to_str().is_some_and(crate::storage::valid_name), "Invalid fixture filename");
+                let path=item.path();
+                anyhow::ensure!(!crate::is_reparse_or_symlink(&path), "Linked fixture entry");
+                let target=dst.join(name);
+                if item.file_type()?.is_dir() { copy_tree(&path, &target)?; }
+                else { anyhow::ensure!(item.file_type()?.is_file(), "Invalid fixture entry type"); std::fs::copy(path,target)?; }
+            }
+            Ok(())
+        }
+        let base=root.path();
+        copy_tree(&source.join("versions").join(&id), &base.join("versions").join(&id)).unwrap();
+        for folder in ["libraries","assets"] { copy_tree(&source.join(folder), &base.join(folder)).unwrap(); }
+        if std::env::var("PC_TEST_FETCH_MOJANG_ASSETS").as_deref() == Ok("1") {
+            // Explicit optional authorization: only immutable, public, SHA-1
+            // addressed Mojang resources; no metadata APIs, account, redirect or
+            // modification of the original cache. Enforce verified index/size.
+            let metadata:VersionDetails=serde_json::from_slice(&std::fs::read(base.join("versions").join(&id).join(format!("{id}.json"))).unwrap()).unwrap();
+            assert_eq!(metadata.id,id);
+            let path=asset_index_path(base,&metadata.asset_index.id).unwrap();
+            let index_bytes=std::fs::read(path).unwrap();
+            assert_eq!(hex::encode(Sha1::digest(&index_bytes)),metadata.asset_index.sha1.to_ascii_lowercase());
+            let index:serde_json::Value=serde_json::from_slice(&index_bytes).unwrap();
+            let mut tasks=Vec::new();
+            let mut seen=HashSet::new();
+            let mut bytes=0u64;
+            for object in index["objects"].as_object().unwrap().values() {
+                let hash=object["hash"].as_str().unwrap();
+                assert!(hash.len()==40 && hash.bytes().all(|c|c.is_ascii_hexdigit()));
+                let size=object["size"].as_u64().unwrap();
+                let path=base.join("assets/objects").join(&hash[..2]).join(hash);
+                crate::storage::local(base,&path).unwrap();
+                if path.metadata().is_ok_and(|m|m.is_file()&&m.len()==size) || !seen.insert(hash.to_owned()) {continue;}
+                bytes=bytes.checked_add(size).unwrap();
+                tasks.push((format!("https://resources.download.minecraft.net/{}/{}",&hash[..2],hash),path,hash.to_owned(),size));
+            }
+            assert!(tasks.len()<=3000 && bytes<=256*1024*1024);
+            println!("Fetching {} missing immutable Mojang assets ({} bytes) into disposable fixture only",tasks.len(),bytes);
+            let client=reqwest::Client::builder().https_only(true).no_proxy().redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(8)).read_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(40)).build().unwrap();
+            let expected=tasks.len();
+            let result=tokio::time::timeout(Duration::from_secs(240),async{
+                let mut pending=tasks.into_iter();
+                let mut running=JoinSet::new();
+                let mut complete=0;
+                loop {
+                    while running.len()<8 {
+                        let Some((url,path,hash,size))=pending.next() else{break;};
+                        let c=client.clone();
+                        running.spawn(async move{
+                            let count=stream_file(&c,&url,&path,Some(&hash),size,|_,_|{}).await?;
+                            anyhow::ensure!(count==size,"Asset size mismatch");
+                            Ok::<_,anyhow::Error>(())
+                        });
+                    }
+                    let Some(done)=running.join_next().await else{break;};
+                    done??;
+                    complete+=1;
+                    if complete%250==0||complete==expected{println!("Verified assets: {complete}/{expected}");}
+                }
+                Ok::<_,anyhow::Error>(())
+            }).await.expect("Authorized asset prefetch time budget exhausted");
+            result.expect("Official public Mojang asset download unavailable");
+        }
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr=listener.local_addr().unwrap();
+        drop(listener); // explicit loopback-only refused connection
+        let client=reqwest::Client::builder().proxy(reqwest::Proxy::all(format!("http://{proxy_addr}")).unwrap())
+            .connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(5)).build().unwrap();
+        let game=base.join("instances").join("qa-fixture");
+        let log:LogFn=Arc::new(|_|{});
+        let progress:ProgressFn=Arc::new(|_,_,_|{});
+        let version=tokio::time::timeout(Duration::from_secs(90),
+            prepare_version(&client,base,&game,&id,&log,&progress,4)).await.unwrap().unwrap();
+        assert_eq!(version.minecraft_version,id);
+        assert!(version.main_class.ends_with(".Main"));
+        assert!(!version.classpath.is_empty() && version.classpath.iter().all(|p| p.starts_with(base) && p.metadata().is_ok_and(|m|m.is_file() && m.len()>0)));
+        assert!(game.is_dir());
+        println!("Cached real Minecraft {} prepared: {} classpath jars; no external network",version.id,version.classpath.len());
+        if std::env::var("PC_TEST_MC_START").as_deref() != Ok("1") { return; }
+        // A separate isolated game directory, a synthetic offline identity and
+        // loopback-only JVM proxies (no changes to OS/network preferences).
+        // No server is requested, no world is loaded, optional telemetry off.
+        let java=PathBuf::from(std::env::var_os("PC_TEST_JAVA_PATH").expect("Java test path"));
+        std::fs::write(game.join("options.txt"), b"telemetryOptInExtra:false\n").unwrap();
+        let mut version=version;
+        version.game_templates.extend(["--disableMultiplayer".into(), "--disableChat".into()]);
+        let port=proxy_addr.port();
+        let options=crate::runner::LaunchOptions{
+            jvm_args:format!("-Djava.net.useSystemProxies=false -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port} -DsocksProxyHost=127.0.0.1 -DsocksProxyPort={port} -Dhttp.nonProxyHosts="),
+            win_width:Some(640), win_height:Some(360), ..Default::default()
+        };
+        let auth=crate::runner::AuthPayload::default();
+        let (events, mut rows)=tokio::sync::mpsc::unbounded_channel();
+        let log:LogFn=Arc::new(move|line|{
+            let lower=line.to_ascii_lowercase();
+            // Report only curated evidence, never arbitrary game logs or tokens.
+            if lower.contains("backend library") || lower.contains("lwjgl version") { let _=events.send("renderer"); }
+            if lower.contains("sound engine started") || lower.contains("openal initialized") { let _=events.send("sound"); }
+            if lower.contains("created:") && lower.contains("atlas") { let _=events.send("atlas"); }
+            if lower.contains("crash report") || lower.contains("fatal error") { let _=events.send("error"); }
+        });
+        let (stop,rx)=tokio::sync::oneshot::channel();
+        let mut run=Box::pin(crate::runner::launch_game(&version,"PlanetQAFixture",&java,2048,&options,&auth,log,rx,||{}));
+        let readiness=async {
+            let (mut renderer,mut assets,mut sound)=(false,false,false);
+            while let Some(line)=rows.recv().await {
+                match line { "renderer"=>renderer=true, "atlas"=>assets=true, "sound"=>sound=true, "error"=>return Err("Minecraft crash report"), _=>{} }
+                if renderer && assets && sound { return Ok(()); }
+            }
+            Err("Game output closed before graphical initialization")
+        };
+        let ready=tokio::select! {
+            result=run.as_mut()=>panic!("Minecraft exited before graphics were ready: {:?}",result.map_err(|_|"JAVA_EXIT")),
+            result=tokio::time::timeout(Duration::from_secs(60),readiness)=>result.map_err(|_|"Graphics readiness timeout").and_then(|v|v),
+        };
+        // Always stop only our own actual Java child. Keep the runner alive
+        // until it reaps that process; do not enumerate/kill unrelated processes.
+        if ready.is_ok() {
+            tokio::select! {
+                result=run.as_mut()=>panic!("Minecraft exited immediately after graphical initialization: {:?}", result.map_err(|_|"JAVA_EXIT")),
+                _=tokio::time::sleep(Duration::from_secs(2))=>{},
+            }
+        }
+        let _=stop.send(());
+        let outcome=tokio::time::timeout(Duration::from_secs(8), run.as_mut()).await.expect("Minecraft stop deadline").unwrap();
+        assert!(outcome, "Minecraft stop was not acknowledged");
+        ready.expect("Minecraft graphics startup not verified");
+        println!("Real Minecraft offline Java client initialized renderer, atlas and audio; cancellation reaped our process");
     }
 
     async fn local_url(body: &'static [u8]) -> String {

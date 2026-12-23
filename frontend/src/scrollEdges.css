@@ -1,0 +1,52 @@
+/* Native launcher-specific scroll-edge affordance. No global fading mask;
+   this paint-only pair of bands leaves layout, real scrollbars, native drag,
+   virtual focus and Vue/motion row identity intact. */
+[data-pc-scroll-edges] {position:relative;--pc-edge-tint:var(--pc-solid-base,var(--pc-stage));}
+.lib-master[data-pc-scroll-edges],.lib-detail-scroll[data-pc-scroll-edges],
+.friends-list[data-pc-scroll-edges],.ts-body[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-stage,var(--pc-solid-base));}
+.ws-master[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-work-base,var(--pc-solid-base));}
+.ws-detail[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-panel,var(--pc-solid-base));}
+.cc-side-scroll[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-sidebar,var(--pc-solid-base));}
+.cc-pane[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-settings,var(--pc-solid-base));}
+.cmd-overlay .cmd-results[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-popover,var(--pc-solid-base));}
+[data-pc-scroll-edges][data-pc-edge-top]::before,
+[data-pc-scroll-edges][data-pc-edge-bottom]::after {
+  content:"";position:absolute;left:var(--pc-edge-x,0px);width:var(--pc-edge-width,0px);
+  height:var(--pc-edge-depth,24px);z-index:3;pointer-events:none;user-select:none;
+  /* Discrete opacity is a direct function of remaining scroll room. No
+     trailing transition or texture animation during compositor scrolling. */
+  background:linear-gradient(var(--pc-edge-direction),transparent 0%,
+    color-mix(in srgb,var(--pc-edge-tint) 12%,transparent) 44%,
+    color-mix(in srgb,var(--pc-edge-tint) 54%,transparent) 100%);
+}
+[data-pc-scroll-edges][data-pc-edge-top]::before {
+  --pc-edge-direction:to top;top:var(--pc-edge-top-y,0px);opacity:var(--pc-edge-top-alpha,0);
+}
+[data-pc-scroll-edges][data-pc-edge-bottom]::after {
+  --pc-edge-direction:to bottom;top:var(--pc-edge-bottom-y,0px);opacity:var(--pc-edge-bottom-alpha,0);
+}
+/* Each eligible band blends one small real blurred sample into the live
+   content, using a smooth alpha ramp. The scheduler allows at most two
+   scrollers and caps total DPR-adjusted band area. No stacked 8-pass blur. */
+@supports (backdrop-filter:blur(1px)) and (mask-image:linear-gradient(black,transparent)) {
+  html[data-motion="full"]:not([data-paused="true"]):not([data-effects-paused="true"]):not([data-transparency="off"])
+  [data-pc-scroll-edges="blur"][data-pc-edge-top]::before,
+  html[data-motion="full"]:not([data-paused="true"]):not([data-effects-paused="true"]):not([data-transparency="off"])
+  [data-pc-scroll-edges="blur"][data-pc-edge-bottom]::after {
+    backdrop-filter:blur(5px);
+    mask-image:linear-gradient(var(--pc-edge-direction),transparent 0%,rgba(0,0,0,.10) 23%,rgba(0,0,0,.5) 52%,rgba(0,0,0,.85) 81%,#000 100%);
+    background:linear-gradient(var(--pc-edge-direction),transparent 0%,color-mix(in srgb,var(--pc-edge-tint) 44%,transparent) 100%);
+  }
+}
+@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce) {
+  [data-pc-scroll-edges]::before,[data-pc-scroll-edges]::after {backdrop-filter:none!important;mask-image:none!important;}
+}
+:is([inert],[hidden],[aria-hidden="true"],.pc-quick-source,[data-pc-quick-masked]) [data-pc-scroll-edges]::before,
+:is([inert],[hidden],[aria-hidden="true"],.pc-quick-source,[data-pc-quick-masked]) [data-pc-scroll-edges]::after,
+[data-pc-scroll-edges]:is([inert],[hidden],[aria-hidden="true"],[data-pc-quick-masked])::before,
+[data-pc-scroll-edges]:is([inert],[hidden],[aria-hidden="true"],[data-pc-quick-masked])::after,
+html[data-paused="true"] [data-pc-scroll-edges]::before,
+html[data-paused="true"] [data-pc-scroll-edges]::after {content:none!important;}
+@media (forced-colors:active) {
+  [data-pc-scroll-edges]::before,[data-pc-scroll-edges]::after {content:none!important;}
+}

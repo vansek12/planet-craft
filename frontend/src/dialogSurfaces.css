@@ -1,0 +1,111 @@
+/* Forms and confirmations are small native sheets above the current workspace.
+   Do not style command search, notification popovers or the settings window here. */
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) {
+  --ds-fg:var(--pc-work-fg,var(--color-contrast));
+  --ds-muted:var(--pc-work-muted,var(--color-secondary));
+  --ds-rule:var(--pc-work-rule,var(--pc-hairline));
+  --ds-inset:var(--pc-work-inset,var(--surface-4));
+  --ds-hover:var(--pc-work-select,var(--surface-5));
+  box-sizing:border-box;min-width:0;min-height:0;
+  color:var(--ds-fg);background:var(--pc-solid-panel);
+  border:1px solid color-mix(in srgb,var(--ds-fg) 19%,transparent);border-radius:11px;
+  padding:clamp(16px,1.8vw,23px);font-size:.875rem;line-height:1.45;
+  backdrop-filter:none;box-shadow:0 12px 40px rgb(0 0 0/.24),0 2px 6px rgb(0 0 0/.13);
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface){max-height:calc(100dvh - var(--top-bar-height) - 2rem)}
+.pc-shell .modal-back > .modal:not(.cmd-surface) > :not(.app-cl-scroll){flex-shrink:0}
+.pc-shell .modal-back > .modal:not(.cmd-surface) > .row:has(h2){gap:10px;align-items:center}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) h2{
+  color:var(--ds-fg);font-size:1.125rem;font-weight:600;line-height:1.3;letter-spacing:-.012em;
+}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .secondary{color:var(--ds-muted)}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .bold{font-weight:550}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .field{margin-bottom:14px;min-width:0}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .field>label:not(.row){
+  color:var(--ds-fg);font-weight:550;font-size:.84rem;line-height:1.35;margin-bottom:6px;
+}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .input{
+  color:var(--ds-fg);background:var(--ds-inset);border:1px solid var(--ds-rule);border-radius:6px;
+  box-shadow:none;backdrop-filter:none;height:2.1rem;min-height:31px;max-width:100%;
+  font-size:.875rem;line-height:1.35;
+}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .input::placeholder{color:var(--ds-muted)}
+.pc-shell .modal-back > .modal:not(.cmd-surface) select.input{appearance:auto;padding-right:.5rem}
+.pc-shell .modal-back > .modal:not(.cmd-surface) textarea.input{height:auto;min-height:5rem}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .btn{
+  padding:5px 11px;min-height:30px;height:auto;max-width:100%;border-radius:6px;
+  font-size:.8125rem;font-weight:550;line-height:1.35;gap:6px;white-space:normal;
+}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .btn:not(.brand,.red,.red-soft,.quiet){
+  background:var(--ds-inset);color:var(--ds-fg);border:1px solid var(--ds-rule);box-shadow:none;
+}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .btn:not(.brand,.red,.red-soft):hover:not(:disabled){
+  background:var(--ds-hover);color:var(--ds-fg);
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .btn.icon{
+  width:30px;height:30px;min-width:30px;min-height:30px;padding:0;flex-shrink:0;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .btn svg{flex-shrink:0}
+.pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card) .btn:is(.brand,.red):hover:not(:disabled){box-shadow:none}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .pill-group{
+  display:flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--ds-inset);
+  border:1px solid var(--ds-rule);border-radius:7px;box-shadow:none;backdrop-filter:none;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .pill{
+  min-height:27px;padding:3px 9px;border-radius:4px;font-size:.8rem;font-weight:500;
+  color:var(--ds-muted);line-height:1.3;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .pill:hover:not(:disabled){color:var(--ds-fg);background:color-mix(in srgb,var(--ds-fg) 6%,transparent)}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .pill.active{background:var(--ds-hover);color:var(--ds-fg);box-shadow:0 0 0 1px var(--ds-rule);font-weight:600}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .existing-inst-list{gap:0;scrollbar-width:thin}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .existing-inst-row{
+  color:var(--ds-fg);background:none;border:0;border-bottom:1px solid var(--ds-rule);
+  border-radius:0;padding:8px 7px;backdrop-filter:none;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) .existing-inst-row:is(.active,:hover){border-radius:5px;background:var(--ds-hover)}
+.pc-shell .modal-back > .modal:not(.cmd-surface) :is(.create-opt,.inst-icon-box,.skin-preview-box,.icon-editor-preview){box-shadow:none}
+.pc-shell .modal-back > .pc-create-panel .create-divider{font-size:.75rem;color:var(--ds-muted);margin:12px 0}
+.pc-shell .modal-back > .pc-create-panel .create-divider::before,.pc-shell .modal-back > .pc-create-panel .create-divider::after{background:var(--ds-rule)}
+.pc-shell .modal-back > .pc-create-panel .col:has(>.create-opt){gap:0}
+.pc-shell .modal-back > .pc-create-panel .create-opt{
+  display:flex;gap:10px;padding:9px 5px;min-height:43px;line-height:1.3;
+  color:var(--ds-fg);background:none;border:0;border-bottom:1px solid var(--ds-rule);
+  border-radius:0;backdrop-filter:none;
+}
+.pc-shell .modal-back > .pc-create-panel .create-opt:last-child{border-bottom-color:transparent}
+.pc-shell .modal-back > .pc-create-panel .create-opt:hover:not(:disabled){background:var(--ds-inset);border-radius:5px}
+.pc-shell .modal-back > .pc-create-panel .create-opt-ico{width:26px;height:26px;color:var(--ds-muted);background:none}
+.pc-shell .modal-back > .pc-create-panel .create-opt-ico svg{width:18px;height:18px}
+.pc-shell .modal-back > .pc-create-panel .create-opt .xs{font-size:.76rem;line-height:1.32;margin-top:2px}
+.pc-shell .modal-back > .modal:not(.cmd-surface) :is(.ver-dropdown-list,.create-search-results){
+  color:var(--ds-fg);background:var(--pc-solid-popover);border:1px solid var(--ds-rule);border-radius:7px;
+  box-shadow:0 6px 20px #0003;scrollbar-width:thin;backdrop-filter:none;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) :is(.ver-dropdown-item,.create-search-row):hover,
+.pc-shell .modal-back > .modal:not(.cmd-surface) .ver-dropdown-item.active{color:var(--ds-fg);background:var(--ds-hover)}
+.pc-shell .modal-back > .modal:not(.cmd-surface) > .row:last-child:has(.btn){flex-wrap:wrap;row-gap:7px}
+.pc-shell .modal-back > .modal:not(.cmd-surface) > .row:last-child > .row:has(.btn){flex-wrap:wrap;row-gap:5px}
+.pc-shell .modal-back > .modal[role=alertdialog] p{font-size:.9rem;line-height:1.5;margin:0 0 16px}
+.pc-shell .modal-back > .modal[role=status]{align-items:center;justify-content:center;flex-direction:row;gap:9px;min-height:65px}
+
+.pc-shell .onboard-screen{
+  padding:18px;overflow:auto;align-content:safe center;justify-items:center;
+  background:var(--pc-solid-work-base);backdrop-filter:none;
+}
+.pc-shell .onboard-screen > .onboard-card{width:min(100%,26rem);max-height:calc(100dvh - 36px);padding:clamp(18px,2.4vw,27px)}
+.pc-shell .onboard-screen > .onboard-card h2{font-size:1.14rem!important}
+.pc-shell .onboard-screen > .onboard-card .card.row{
+  background:none;border:0;border-block:1px solid var(--ds-rule);border-radius:0;backdrop-filter:none;
+  padding:9px 0!important;box-shadow:none;
+}
+.pc-shell .onboard-screen > .onboard-card .btn.brand{min-height:34px}
+@media(max-width:540px){
+  .pc-shell .modal-back > .modal:not(.cmd-surface){padding:15px;max-width:calc(100vw - 24px)}
+  .pc-shell .modal-back > .modal:not(.cmd-surface) .icon-editor-layout{grid-template-columns:1fr}
+  .pc-shell .modal-back > .modal:not(.cmd-surface) .icon-editor-left{width:100%;max-width:11rem}
+}
+@media(forced-colors:active){
+  .pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card){color:CanvasText;background:Canvas;border:1px solid CanvasText;box-shadow:none}
+  .pc-shell .modal-back > .modal:not(.cmd-surface) :is(.pill.active,.ver-dropdown-item.active,.existing-inst-row.active){outline:1px solid Highlight;outline-offset:-1px}
+}

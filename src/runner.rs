@@ -2,7 +2,7 @@ use crate::versions::{LogFn, PreparedVersion};
 use anyhow::{Context, Result};
 use std::{collections::HashMap, path::Path, process::Stdio};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::Command,
     sync::oneshot,
 };
@@ -143,6 +143,10 @@ pub async fn launch_game(
         }
     }
 
+    let on_log:LogFn=if is_elyby {
+        let target=on_log;let token=auth.access_token.clone();
+        std::sync::Arc::new(move |line|target(redact_known_token(line,&token)))
+    }else{on_log};
     on_log(format!(
         "Запуск {} под ником {username} (ОЗУ: {memory_mb} МБ)...",
         version.id
@@ -171,6 +175,43 @@ pub async fn launch_game(
     run_process(cmd, java_path, on_log, kill_rx, on_started).await
 }
 
+const MAX_GAME_LOG_LINE:usize=64*1024;
+const PIPE_DRAIN_MS:u64=1500;
+fn redact_known_token(line:String,token:&str)->String{
+    if token.is_empty(){line}else{line.replace(token,"[REDACTED]")}
+}
+async fn pump_game_log<R:AsyncRead+Unpin>(input:R,log:LogFn){
+    let mut reader=BufReader::new(input);
+    let mut line=Vec::new();let mut overflow=false;
+    fn emit(line:&mut Vec<u8>,overflow:&mut bool,log:&LogFn){
+        if *overflow{
+            log("[Game log line omitted: exceeds 64 KiB]".to_owned());
+        }else{
+            if line.last()==Some(&b'\r'){line.pop();}
+            log(String::from_utf8_lossy(line).into_owned());
+        }
+        line.clear();*overflow=false;
+    }
+    loop{
+        let chunk=match reader.fill_buf().await{Ok(v)=>v,Err(_)=>break};
+        if chunk.is_empty(){break;}
+        let end=chunk.iter().position(|&b|b==b'\n');
+        let n=end.unwrap_or(chunk.len());
+        if !overflow{
+            if line.len()+n>MAX_GAME_LOG_LINE{line.clear();overflow=true;}else{line.extend_from_slice(&chunk[..n]);}
+        }
+        reader.consume(n+usize::from(end.is_some()));
+        if end.is_some(){emit(&mut line,&mut overflow,&log);}
+    }
+    if overflow||!line.is_empty(){emit(&mut line,&mut overflow,&log);}
+}
+// Descendant processes can retain inherited Windows pipe handles after the JVM
+// exits. Never leave the launch state/close guard waiting indefinitely for EOF.
+async fn finish_game_readers(mut out:tokio::task::JoinHandle<()>,mut err:tokio::task::JoinHandle<()>,limit:std::time::Duration)->bool{
+    if tokio::time::timeout(limit,async{let _=tokio::join!(&mut out,&mut err);}).await.is_ok(){true}
+    else{out.abort();err.abort();false}
+}
+
 async fn run_process(
     mut cmd: Command,
     java_path: &Path,
@@ -190,21 +231,8 @@ async fn run_process(
     let stdout = child.stdout.take().context("Нет stdout")?;
     let stderr = child.stderr.take().context("Нет stderr")?;
 
-    let log_out = on_log.clone();
-    let out_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            log_out(line);
-        }
-    });
-
-    let log_err = on_log.clone();
-    let err_task = tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            log_err(line);
-        }
-    });
+    let out_task=tokio::spawn(pump_game_log(stdout,on_log.clone()));
+    let err_task=tokio::spawn(pump_game_log(stderr,on_log.clone()));
 
     // Если отправитель сброшен без сигнала — просто ждём завершения игры.
     let kill_fut = async move {
@@ -215,17 +243,21 @@ async fn run_process(
     tokio::pin!(kill_fut);
 
     let mut cancelled = false;
-    let status = tokio::select! {
+    let result=tokio::select! {
         biased;
-        s = child.wait() => s?,
-        _ = &mut kill_fut => {
-            on_log("Остановка игры...".to_string());
-            cancelled = true;
-            child.kill().await?;
-            child.wait().await?
+        s=child.wait()=>s,
+        _=&mut kill_fut=>{
+            on_log("Остановка игры...".to_string());cancelled=true;
+            match child.kill().await{Ok(())=>child.wait().await,Err(e)=>Err(e)}
         }
     };
-    let _ = tokio::join!(out_task, err_task);
+    let status=match result{
+        Ok(status)=>status,
+        Err(e)=>{out_task.abort();err_task.abort();return Err(e.into());}
+    };
+    if !finish_game_readers(out_task,err_task,std::time::Duration::from_millis(PIPE_DRAIN_MS)).await {
+        on_log("[Game exited; a child process kept a log pipe open]".into());
+    }
     on_log(format!("Игра завершилась со статусом: {status}"));
 
     if !cancelled && !status.success() {
@@ -246,6 +278,89 @@ fn replace_vars(input: &str, vars: &HashMap<&str, String>) -> String {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn bounded_game_logs_and_pipe_drain_survive_child_processes(){
+        use tokio::io::AsyncWriteExt;
+        let (mut writer,reader)=tokio::io::duplex(8192);
+        let received=Arc::new(std::sync::Mutex::new(Vec::new()));let sink=received.clone();
+        let log:LogFn=Arc::new(move|line|sink.lock().unwrap().push(redact_known_token(line,"TEST_SECRET")));
+        let reader_task=tokio::spawn(pump_game_log(reader,log));
+        writer.write_all(b"first\r\ninvalid \xff TEST_SECRET\n").await.unwrap();
+        writer.write_all(&vec![b'x';MAX_GAME_LOG_LINE+1]).await.unwrap();
+        writer.write_all(b"\nafter\n").await.unwrap();drop(writer);
+        reader_task.await.unwrap();
+        let rows=received.lock().unwrap();
+        assert_eq!(rows.len(),4);assert_eq!(rows[0],"first");assert!(rows[1].contains("[REDACTED]"));
+        assert!(!rows[1].contains("TEST_SECRET"));assert!(rows[2].contains("omitted"));assert_eq!(rows[3],"after");
+        drop(rows);
+        let (_inherited,reader)=tokio::io::duplex(128);
+        let pending=tokio::spawn(pump_game_log(reader,Arc::new(|_|{})));
+        let finished=tokio::spawn(async{});
+        assert!(!finish_game_readers(pending,finished,std::time::Duration::from_millis(30)).await);
+    }
+
+    // Explicit, local JDK opt-in. No game files, accounts or network are needed:
+    // this executes a tiny source-mode Java program through the real launcher.
+    #[tokio::test]
+    #[ignore = "requires PC_TEST_JAVA_PATH pointing at a local trusted JDK 11+"]
+    async fn actual_java_runtime_launch_output_exit_and_cancel() {
+        use std::{path::PathBuf, time::Duration};
+        let java = PathBuf::from(std::env::var_os("PC_TEST_JAVA_PATH").expect("Java test path"));
+        let probe = crate::check_java(java.to_string_lossy().into_owned()).await.unwrap();
+        assert!(probe.starts_with("openjdk") || probe.starts_with("java"));
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("PlanetFixture.java");
+        std::fs::write(&source, r#"
+class PlanetFixture {
+    public static void main(String[] a) throws Exception {
+        System.out.println("PC_JAVA_STARTED " + a[0]);
+        System.err.println("token=" + a[1]);
+        if ("wait".equals(a[2])) Thread.sleep(10000L);
+        if ("fail".equals(a[2])) System.exit(7);
+    }
+}
+"#).unwrap();
+        let token = "PC_QA_TEST_ONLY_CREDENTIAL";
+        let auth = AuthPayload { kind: "elyby".to_owned(), uuid: "fixture".into(), access_token: token.into(), authlib_path: String::new() };
+        for mode in ["success", "fail", "wait"] {
+            let game = PreparedVersion {
+                minecraft_version: "fixture".into(), id: "fixture".into(),
+                main_class: source.to_string_lossy().into_owned(), asset_index_id: "fixture".into(),
+                classpath: vec![], natives_dir: dir.path().to_owned(), assets_dir: dir.path().to_owned(),
+                libraries_dir: dir.path().to_owned(), game_dir: dir.path().to_owned(), jvm_templates: vec![],
+                game_templates: vec!["${auth_player_name}".into(), "${auth_access_token}".into(), mode.into()],
+                java_component: "fixture".into(), game_assets_dir: dir.path().to_owned(),
+            };
+            let rows = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let (visible, mut started_line) = tokio::sync::mpsc::unbounded_channel();
+            let sink = rows.clone();
+            let log:LogFn = Arc::new(move |line| {
+                if line.contains("PC_JAVA_STARTED") { let _=visible.send(()); }
+                sink.lock().unwrap().push(line);
+            });
+            let (stop, rx) = oneshot::channel();
+            let options = LaunchOptions::default();
+            let mut spawned=false;
+            let run = launch_game(&game, "FixtureUser", &java, 512, &options, &auth, log, rx, || spawned=true);
+            let (outcome, _) = tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::join!(run, async {
+                    if mode == "wait" {
+                        // Cancel after Java actually executes, not merely spawn().
+                        started_line.recv().await.expect("Java did not run fixture");
+                        stop.send(()).expect("Java already exited");
+                    }
+                })
+            }).await.expect("Java test deadline");
+            assert!(spawned);
+            if mode == "fail" { assert!(outcome.unwrap_err().to_string().contains("JAVA_EXIT")); }
+            else { assert_eq!(outcome.unwrap(), mode=="wait"); }
+            let rows=rows.lock().unwrap();
+            assert!(rows.iter().any(|r| r.contains("PC_JAVA_STARTED FixtureUser")));
+            assert!(rows.iter().all(|r| !r.contains(token)));
+            if mode != "wait" { assert!(rows.iter().any(|r| r.contains("[REDACTED]"))); }
+        }
+    }
+
     #[tokio::test]
     async fn stop_after_spawn_reaps_the_child() {
         use std::time::Duration;

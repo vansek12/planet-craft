@@ -1,0 +1,116 @@
+/* A single workplane, not one card per setting. The host chooses real material or an opaque fallback. */
+.pc-shell .page.instance-page {
+  --ip-canvas:var(--pc-work-canvas,var(--pc-stage,var(--surface-1)));
+  --ip-pane:var(--pc-work-pane,var(--surface-2));
+  --ip-inset:var(--pc-work-inset,var(--surface-3));
+  --ip-line:var(--pc-work-rule,var(--pc-hairline,var(--surface-4)));
+  --ip-selected:var(--pc-work-select,var(--pc-selected,var(--surface-4)));
+  --ip-muted:var(--pc-ink-muted,var(--pc-work-muted,var(--pc-muted,var(--color-secondary))));
+  min-width:0; width:min(100%,78rem); margin-inline:auto;
+  padding:clamp(12px,1.8vw,22px) clamp(14px,2.4vw,32px) 25px; color:var(--pc-ink,var(--color-base));
+  font:var(--pc-type-meta,400 13px/1.45 var(--pc-font-ui,system-ui));
+}
+.pc-shell .instance-page .inst-header {
+  display:flex; flex-wrap:wrap; align-items:center; gap:7px; padding:0; margin:0 0 15px; border:0;
+}
+.pc-shell .instance-page .inst-header .inst-icon.big {
+  width:36px;height:36px;border-radius:8px;flex-shrink:0;font-weight:550;font-size:17px;line-height:1;color:var(--pc-ink,var(--color-contrast));
+  background:var(--ip-inset);box-shadow:none;
+}
+.pc-shell .instance-page .inst-header .grow { min-width:6.5rem;margin-inline:3px 6px; }
+.pc-shell .instance-page .inst-header .page-title {
+  color:var(--pc-ink,var(--color-contrast)); font:var(--pc-type-inspector,600 22px/1.2 var(--pc-font-ui,system-ui));letter-spacing:var(--pc-track-inspector,-.025em);overflow-wrap:anywhere;
+}
+.pc-shell .instance-page .instance-profile {
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px;color:var(--ip-muted);font-size:12px;line-height:1.35;
+}
+.pc-shell .instance-page .instance-profile .tag-svg,.pc-shell .instance-page .instance-profile .tag-svg svg {width:13px;height:13px}
+.pc-shell .instance-page .instance-profile .loader-dot {width:7px;height:7px}
+.pc-shell .instance-page .btn {
+  height:29px;min-height:0;gap:5px;padding:0 8px;max-width:100%;
+  border:0;border-radius:5px;box-shadow:none;filter:none;background:var(--ip-inset);
+  color:var(--pc-ink,var(--color-contrast));line-height:1.2;font-family:inherit;font-weight:500;font-size:12px;
+}
+.pc-shell .instance-page .btn.brand {background:var(--ip-selected);color:var(--pc-ink,var(--color-contrast))}
+.pc-shell .instance-page .btn.icon,.pc-shell .instance-page .btn.quiet { background:transparent;color:var(--ip-muted) }
+.pc-shell .instance-page .btn.icon { width:27px;padding:0;flex:none }
+.pc-shell .instance-page .btn:hover:not(:disabled) {background:var(--ip-selected);color:var(--pc-ink,var(--color-contrast));filter:none;transform:none}
+.pc-shell .instance-page .btn:disabled {opacity:.46}
+.pc-shell .instance-page .btn.red,.pc-shell .instance-page .btn.red-soft {color:var(--pc-danger-ink,var(--color-red));background:var(--ip-inset)}
+.pc-shell .instance-page .inst-header .btn.lg {height:29px;padding-inline:10px;font-size:12px}
+.pc-shell .instance-page .inst-header .btn.icon.lg {height:29px;width:29px;padding:0}
+.pc-shell .instance-page .inst-header .btn svg {width:15px;height:15px}
+.pc-shell .instance-page .tabs {
+  display:flex;gap:3px;flex-wrap:wrap;padding:0 0 9px;margin:0 0 13px;border:0;border-bottom:1px solid var(--ip-line);
+}
+.pc-shell .instance-page .tabs .tab {
+  min-height:27px;margin:0;padding:4px 10px;border:0;border-radius:5px;
+  color:var(--ip-muted);font:inherit;font-size:12px;font-weight:460;line-height:1.3;
+}
+.pc-shell .instance-page .tabs .tab:hover,.pc-shell .instance-page .tabs .tab.active {background:var(--ip-selected);color:var(--pc-ink,var(--color-contrast))}
+.pc-shell .instance-page .tabs .tab.active {font-weight:550}
+.pc-shell .instance-page .instance-toolbar {
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 8px;
+}
+.pc-shell .instance-page .instance-toolbar .input-icon {min-width:126px;flex:1 1 9rem}
+.pc-shell .instance-page .instance-toolbar .input-icon>svg {left:8px;width:14px;height:14px;color:var(--ip-muted)}
+.pc-shell .instance-page .input {font-family:inherit;font-size:12px;min-height:28px;line-height:1.3;border-radius:5px;background:var(--ip-inset);color:var(--pc-ink,var(--color-contrast));border:1px solid transparent;box-shadow:none}
+.pc-shell .instance-page .instance-toolbar .input-icon input {height:29px;padding:3px 8px 3px 28px}
+.pc-shell .instance-page select.instance-kind {width:auto;max-width:11rem;height:29px;padding:3px 5px}
+.pc-shell .instance-page .input:focus-visible {outline:2px solid var(--pc-focus-ring,var(--color-brand));outline-offset:1px}
+.pc-shell .instance-page .modpack-card,.pc-shell .instance-page .instance-group,.pc-shell .instance-page .opt-card {
+  padding:11px 0;margin:0;background:transparent;border:0;border-radius:0;box-shadow:none;
+}
+.pc-shell .instance-page .instance-group + .instance-group,.pc-shell .instance-page .options .opt-card + .opt-card {border-top:1px solid var(--ip-line)}
+.pc-shell .instance-page .modpack-card {padding-top:0}
+.pc-shell .instance-page .panel-title {font:var(--pc-type-parameter,500 14px/1.38 var(--pc-font-ui,system-ui));color:var(--pc-ink,var(--color-contrast));letter-spacing:var(--pc-track-parameter,-.01em)}
+.pc-shell .instance-page .worlds-grid {display:flex;flex-direction:column;gap:0}
+.pc-shell .instance-page .server-row,.pc-shell .instance-page .world-card {border:0;border-radius:0;background:none;box-shadow:none;padding:7px 2px;gap:9px}
+.pc-shell .instance-page .server-row + .server-row,.pc-shell .instance-page .world-card + .world-card {border-top:1px solid var(--ip-line)}
+.pc-shell .instance-page .world-ico {width:28px;height:28px;border-radius:5px}
+.pc-shell .instance-page .shot-card {display:block;padding:0;text-align:start;color:inherit;background:var(--ip-pane);border:0;border-radius:6px}
+.pc-shell .instance-page .target-banner,.pc-shell .instance-page .crash-banner {border:0;border-inline-start:2px solid var(--ip-line);border-radius:3px;box-shadow:none;background:var(--ip-pane);margin:8px 0;padding:8px 9px;color:var(--pc-ink,var(--color-contrast));font-size:12px}
+.pc-shell .instance-page .target-banner.incompat-banner,.pc-shell .instance-page .target-banner.dep-warn-banner,.pc-shell .instance-page .crash-banner {border-inline-start-color:var(--pc-warning-ink,var(--color-orange))}
+.pc-shell .instance-page .target-banner .bold,.pc-shell .instance-page .crash-banner .bold,.pc-shell .instance-page .world-card .bold,.pc-shell .instance-page .server-row .bold {font-weight:550}
+.pc-shell .instance-page .instance-empty {min-height:clamp(120px,24vh,240px);padding:20px;gap:8px;justify-content:center;color:var(--ip-muted);background:var(--ip-pane);border-radius:7px;font-size:13px}
+.pc-shell .instance-page .instance-empty p {margin:0}
+.pc-shell .instance-page .options {max-width:63rem;gap:0;margin-inline:auto}
+.pc-shell .instance-page .options .opt-card {display:grid;grid-template-columns:minmax(8rem,24%) minmax(0,1fr);align-items:start;gap:5px 16px}
+.pc-shell .instance-page .options .opt-card>.panel-title {grid-row:1;grid-column:1;margin:0;font-size:13px;padding-block:4px}
+.pc-shell .instance-page .options .opt-card>:not(.panel-title) {grid-column:2;min-width:0}
+.pc-shell .instance-page .options .opt-card>.row {flex-wrap:wrap;gap:6px}
+.pc-shell .instance-page .options .opt-card>.row>select {width:auto;max-width:100%}
+.pc-shell .instance-page .ram-slider-wrap {min-width:8rem}
+.pc-shell .instance-page .options .field {gap:4px}
+.pc-shell .instance-page .opt-icon-preview,.pc-shell .instance-page .opt-icon-ph {width:30px;height:30px;border-radius:6px}
+@media(max-width:720px) {
+  .pc-shell .instance-page .inst-header .grow {flex-basis:50%}
+  .pc-shell .instance-page .options .opt-card {display:flex;flex-direction:column;align-items:stretch;gap:4px}
+  .pc-shell .instance-page .instance-toolbar .input-icon {min-width:110px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .instance-page .spin {animation:none}
+  .instance-page .fade-enter-active,.instance-page .fade-leave-active {transition:none}
+}
+@media(forced-colors:active) {
+  .pc-shell .instance-page .tabs .tab.active {outline:1px solid Highlight}
+  .pc-shell .instance-page .input,.pc-shell .instance-page .btn,.pc-shell .instance-page .instance-empty {border:1px solid CanvasText}
+}
+
+.pc-shell.shell .instance-page :is(.input,.btn,.toggle,.tab) {background-image:none;backdrop-filter:none;box-shadow:none;}
+.pc-shell.shell .instance-page .input:is(:hover,:focus) {background:var(--ip-inset);box-shadow:none;}
+.pc-shell.shell .instance-page select option {background:var(--pc-solid-popover,var(--ip-pane));color:var(--pc-ink,var(--color-contrast));}
+.pc-shell.shell .instance-page :is(.inst-header,.tabs) {background:transparent;box-shadow:none;}
+.pc-shell.shell .instance-page .tab[aria-pressed=true] {background:var(--ip-selected);border-bottom-color:transparent;box-shadow:none;}
+.pc-shell.shell .instance-page .world-card:hover {background:var(--ip-inset);}
+.pc-shell.shell .instance-page :is(.target-banner,.crash-banner) {background:var(--ip-pane);}
+.pc-shell.shell .instance-page .target-banner.incompat-banner,.pc-shell.shell .instance-page .target-banner.dep-warn-banner {border-inline-start-color:var(--pc-warning-ink,var(--color-orange));}
+.pc-shell.shell .instance-page .crash-banner {border-inline-start-color:var(--pc-danger-ink,var(--color-red));}
+.pc-shell.shell .instance-page .toggle:not(.on) {background:var(--pc-solid-control,var(--surface-5));border:1px solid var(--pc-stroke-edge,var(--ip-line));}
+.pc-shell.shell .instance-page .toggle.on {background:var(--color-brand);}
+@media(forced-colors:active){
+ .pc-shell.shell .instance-page .tabs .tab[aria-pressed=true],.pc-shell .instance-page .btn.brand{background:Highlight;color:HighlightText;}
+ .pc-shell.shell .instance-page button:disabled{color:GrayText;opacity:1;}
+}
+
+.pc-shell .instance-page .instance-read-error {color:var(--pc-danger-ink,var(--color-red));}

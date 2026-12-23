@@ -2,6 +2,10 @@
 
 #[cfg(windows)]
 mod desktop;
+mod window_material;
+#[cfg(windows)]
+mod window_shape;
+mod window_lifecycle;
 mod storage;
 mod activity;
 mod catalog;
@@ -9,6 +13,7 @@ mod discord;
 mod java;
 mod live_packs;
 mod mod_rollback;
+mod local_input;
 mod runner;
 mod versions;
 
@@ -751,6 +756,39 @@ fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) -> std::io::Re
     Ok(count)
 }
 
+// Directory copy failures used to leave a partially installed target that looked
+// like a real instance. Build only in an owned same-volume staging directory;
+// publish the destination after every file has copied successfully.
+fn stage_instance_copy<T>(dst:&Path,copy:impl FnOnce(&Path)->std::io::Result<T>)->std::io::Result<T>{
+    if is_reparse_or_symlink(dst)||dst.try_exists()?{return Err(std::io::Error::other("Instance already exists"));}
+    let parent=dst.parent().ok_or_else(||std::io::Error::other("Missing instance directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let owner=tempfile::Builder::new().prefix(".instance-copy-").tempdir_in(parent)?;
+    let stage=owner.path().join("instance");
+    std::fs::create_dir(&stage)?;
+    let result=copy(&stage)?;
+    if is_reparse_or_symlink(dst)||dst.try_exists()?{return Err(std::io::Error::other("Instance already exists"));}
+    std::fs::rename(stage,dst)?;
+    Ok(result)
+}
+#[cfg(test)]
+mod instance_copy_tests {
+    use super::*;
+    #[test]
+    fn failed_instance_copy_never_publishes_partial_target(){
+        let root=tempfile::tempdir().unwrap();
+        let dst=root.path().join("target");
+        let failed=stage_instance_copy(&dst,|stage|{
+            std::fs::write(stage.join("partial.jar"),b"data")?;
+            Err::<(),_>(std::io::Error::other("synthetic read failure"))
+        });
+        assert!(failed.is_err());assert!(!dst.exists());assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),0);
+        stage_instance_copy(&dst,|stage|std::fs::write(stage.join("complete.jar"),b"complete")).unwrap();
+        assert_eq!(std::fs::read(dst.join("complete.jar")).unwrap(),b"complete");
+        assert!(stage_instance_copy(&dst,|_|Ok(())).is_err());
+    }
+}
+
 #[tauri::command]
 async fn duplicate_instance(
     state: State<'_, AppState>,
@@ -764,9 +802,12 @@ async fn duplicate_instance(
     let src_dir = state.base_dir.join("instances").join(src_seg);
     let dst_dir = state.base_dir.join("instances").join(dst_seg);
     if dst_dir.exists() { return Err("Instance already exists".into()); }
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        copy_dir_filtered(&src_dir, &dst_dir, &["logs", "crash-reports"])?;
-        Ok(())
+    tokio::task::spawn_blocking(move || {
+        let _guards=(_source,_target);
+        stage_instance_copy(&dst_dir, |stage| {
+            copy_dir_filtered(&src_dir, stage, &["logs", "crash-reports"])?;
+            Ok(())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -787,64 +828,122 @@ async fn import_instance_from_dir(
     }
     let dst_dir = state.base_dir.join("instances").join(dst_seg);
     if dst_dir.exists() { return Err("Instance already exists".into()); }
-    tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
-        std::fs::create_dir_all(&dst_dir)?;
-        let mut total = 0usize;
-        for sub in ["mods", "resourcepacks", "shaderpacks", "config", "saves"] {
-            let s = src_dir.join(sub);
-            if s.is_dir() {
-                total += copy_dir_filtered(&s, &dst_dir.join(sub), &[])?;
+    tokio::task::spawn_blocking(move || {
+        let _operation=_guard;
+        stage_instance_copy(&dst_dir, |stage| {
+        let stage_abs=stage.canonicalize()?;
+        let mut total=0usize;
+        for sub in ["mods","resourcepacks","shaderpacks","config","saves"] {
+            let from=src_dir.join(sub);
+            if from.is_dir(){
+                // Protect against importing a folder containing the selected
+                // launcher data root (and therefore the staging copy itself).
+                if stage_abs.starts_with(from.canonicalize()?){return Err(std::io::Error::other("Import source contains destination"));}
+                total+=copy_dir_filtered(&from,&stage.join(sub),&[])?;
             }
         }
-        for fname in ["options.txt", "servers.dat"] {
-            let f = src_dir.join(fname);
-            if !is_reparse_or_symlink(&f) && f.is_file() {
-                std::fs::copy(&f, dst_dir.join(fname))?;
-                total += 1;
-            }
+        for name in ["options.txt","servers.dat"]{
+            let from=src_dir.join(name);
+            if !is_reparse_or_symlink(&from)&&from.is_file(){std::fs::copy(&from,stage.join(name))?;total+=1;}
         }
         Ok(total)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct ExportReceipt {path:String,file_name:String,size:u64}
+static EXPORT_GATE:std::sync::LazyLock<Arc<tokio::sync::Semaphore>>=
+    std::sync::LazyLock::new(||Arc::new(tokio::sync::Semaphore::new(1)));
+
+fn export_default_path(dir:&Path,name:&str)->Result<PathBuf,String>{
+    let clean=name.trim().chars().take(100).map(|c|if c.is_control()||matches!(c,'\\'|'/'|':'|'*'|'?'|'"'|'<'|'>'|'|'){'_'}else{c}).collect::<String>();
+    let safe=clean.trim().trim_matches('.').trim();
+    let stem=if safe.is_empty()||!storage::valid_name(&format!("{safe}.mrpack")){"modpack"}else{safe};
+    for n in 0..10000 {
+        let file=if n==0{format!("{stem}.mrpack")}else{format!("{stem} ({n}).mrpack")};
+        let candidate=dir.join(file);
+        if !is_reparse_or_symlink(&candidate)&&!candidate.try_exists().map_err(|_|"EXPORT_FAILED")?{return Ok(candidate);}
+    }
+    Err("EXPORT_TARGET_EXISTS".into())
+}
+fn pick_export_path(base:&Path,name:&str)->Result<Option<PathBuf>,String>{
+    let dir=base.join("exports");
+    storage::local(base,&dir).map_err(|_|"EXPORT_UNSAFE_TARGET")?;
+    std::fs::create_dir_all(&dir).map_err(|_|"EXPORT_FAILED")?;
+    let suggested=export_default_path(&dir,name)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Same Windows Forms picker mechanism as the existing directory and Java
+        // controls. Paths are passed as environment values, not interpolated code.
+        let script=r#"
+            $ErrorActionPreference='Stop'
+            [Console]::OutputEncoding=[Text.Encoding]::UTF8
+            Add-Type -AssemblyName System.Windows.Forms
+            $d=New-Object System.Windows.Forms.SaveFileDialog
+            $d.Title='Planet Craft - Export modpack'
+            $d.InitialDirectory=$env:PC_EXPORT_DIR
+            $d.FileName=$env:PC_EXPORT_NAME
+            $d.Filter='Modrinth modpack (*.mrpack)|*.mrpack'
+            $d.DefaultExt='mrpack'
+            $d.AddExtension=$true
+            $d.OverwritePrompt=$false
+            $d.CheckPathExists=$true
+            if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }
+        "#;
+        let output=std::process::Command::new("powershell")
+            .args(["-NoProfile","-STA","-Command",script])
+            .env("PC_EXPORT_DIR",&dir)
+            .env("PC_EXPORT_NAME",suggested.file_name().ok_or("EXPORT_UNSAFE_TARGET")?)
+            .creation_flags(0x0800_0000)
+            .output().map_err(|_|"EXPORT_FAILED")?;
+        if !output.status.success(){return Err("EXPORT_FAILED".into());}
+        let selected=String::from_utf8(output.stdout).map_err(|_|"EXPORT_UNSAFE_TARGET")?;
+        let path=selected.trim_end_matches(['\r','\n']);
+        if path.is_empty(){return Ok(None);}
+        return Ok(Some(PathBuf::from(path)));
+    }
+    #[cfg(not(windows))]
+    Ok(Some(suggested))
+}
+fn safe_export_error(error:anyhow::Error)->String{
+    // Do not surface file paths/transport strings in the diagnostic channel.
+    // The successful receipt contains the user-selected path for display only.
+    let chain=format!("{error:#}");
+    for code in ["EXPORT_TARGET_EXISTS","EXPORT_UNSAFE_TARGET","EXPORT_INVALID_SOURCE","EXPORT_TOO_LARGE","EXPORT_LOADER_VERSION_UNAVAILABLE","EXPORT_UNSUPPORTED_LOADER"]{
+        if chain.contains(code){return code.into();}
+    }
+    "EXPORT_FAILED".into()
+}
 #[tauri::command]
 async fn export_mrpack(
-    state: State<'_, AppState>,
-    instance_id: String,
-    name: String,
-    version: String,
-    loader: String,
-) -> Result<Vec<u8>, String> {
-    let _guard = state.operation(&instance_id)?;
-    let id = safe_segment(&instance_id)?;
-    let inst_dir = state.base_dir.join("instances").join(id);
-    let bytes = catalog::export_mrpack(&state.client, &inst_dir, &name, &version, &loader)
-        .await
-        .map_err(|e| format!("{e:#}"))?;
-    let exports_dir = state.base_dir.join("exports");
-    storage::local(&state.base_dir, &exports_dir)?;
-    tokio::fs::create_dir_all(&exports_dir).await.map_err(|e| e.to_string())?;
-    let safe_name: String = name
-        .trim()
-        .chars()
-        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
-        .collect::<String>()
-        .trim_matches('.')
-        .to_string();
-    let out_name = if safe_name.is_empty() { "modpack".to_string() } else { safe_name };
-    let mut path = exports_dir.join(format!("{out_name}.mrpack"));
-    storage::local(&state.base_dir, &path)?;
-    let mut n = 1;
-    while path.try_exists().map_err(|e| e.to_string())? {
-        path = exports_dir.join(format!("{out_name} ({n}).mrpack"));
-        storage::local(&state.base_dir, &path)?;
-        n += 1;
-    }
-    storage::atomic(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
+    state:State<'_,AppState>,instance_id:String,name:String,version:String,loader:String
+)->Result<Option<ExportReceipt>,String>{
+    let id=safe_segment(&instance_id)?;
+    safe_version_id(&version)?;
+    if name.len()>1024{return Err("EXPORT_TOO_LARGE".into());}
+    if !matches!(loader.as_str(),"vanilla"|""|"fabric"|"quilt"|"forge"|"neoforge"){return Err("EXPORT_UNSUPPORTED_LOADER".into());}
+    let permit=EXPORT_GATE.clone().try_acquire_owned().map_err(|_|"EXPORT_BUSY")?;
+    let base=state.base_dir.clone();let display_name=name.clone();
+    // Cancel returns null without scanning content or contacting any API. The
+    // dialog keeps its own permit even if the initiating renderer disappears.
+    let picked=tokio::task::spawn_blocking(move||->Result<Option<(PathBuf,tokio::sync::OwnedSemaphorePermit)>,String>{
+        let selected=pick_export_path(&base,&display_name)?;
+        if let Some(path)=selected{catalog::checked_export_target(&path).map_err(safe_export_error)?;Ok(Some((path,permit)))}
+        else{Ok(None)}
+    }).await.map_err(|_|"EXPORT_FAILED")??;
+    let Some((destination,permit))=picked else{return Ok(None);};
+    let guard=state.operation(&id)?;
+    let instance=state.base_dir.join("instances").join(id);
+    let size=catalog::export_mrpack(&state.client,&state.base_dir,&instance,&name,&version,&loader,destination.clone(),guard,permit)
+        .await.map_err(safe_export_error)?;
+    let file_name=destination.file_name().and_then(|v|v.to_str()).ok_or("EXPORT_UNSAFE_TARGET")?.to_owned();
+    Ok(Some(ExportReceipt{path:destination.to_string_lossy().into_owned(),file_name,size}))
 }
 
 #[tauri::command]
@@ -1385,6 +1484,7 @@ async fn set_app_dir(state: State<'_, AppState>, path: String) -> Result<String,
     let default_dir = base_dirs.data_dir().join(".minecraft");
     std::fs::create_dir_all(&default_dir).map_err(|e| e.to_string())?;
     let marker = default_dir.join(".planet_craft_dir");
+    storage::local(&default_dir,&marker)?;
     storage::atomic(&marker, trimmed.as_bytes()).map_err(|e| e.to_string())?;
     Ok(trimmed)
 }
@@ -1486,21 +1586,76 @@ async fn pick_java() -> Result<Option<String>, String> {
     Err("Java file dialog requires Windows".into())
 }
 
+// A successful exit from an arbitrary executable is not proof of Java. Match
+// Oracle/OpenJDK and compatible distribution version lines, not generic "version".
+fn java_version_line(text:&str)->Option<&str>{
+    text.lines().map(str::trim).find(|line|{
+        let lower=line.to_ascii_lowercase();
+        let value=lower.strip_prefix("openjdk version ").or_else(||lower.strip_prefix("java version "))
+            .or_else(||lower.strip_prefix("openjdk ")).or_else(||lower.strip_prefix("java "));
+        value.is_some_and(|v|v.trim_start_matches('"').as_bytes().first().is_some_and(|b|b.is_ascii_digit()))
+    })
+}
 #[tauri::command]
-async fn check_java(path: String) -> Result<String, String> {
-    let exe = if path.trim().is_empty() { "java".to_string() } else { path.trim().to_string() };
-    let mut cmd = tokio::process::Command::new(&exe);
-    cmd.arg("-version");
+async fn check_java(path:String)->Result<String,String>{
+    use tokio::io::AsyncReadExt;
+    use std::process::Stdio;
+    let chosen=if path.trim().is_empty(){"java".to_owned()}else{path.trim().to_owned()};
+    let probe=PathBuf::from(&chosen);
+    // javaw is a valid user choice on Windows, but the adjacent console
+    // launcher is the reliable way of obtaining that runtime's version string.
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let out = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.kill_on_drop(true).output())
-        .await.map_err(|_| "Java timeout")?
-        .map_err(|e| format!("Java не найдена ({exe}): {e}"))?;
-    let text = String::from_utf8_lossy(&out.stderr).to_string()
-        + &String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() { return Err(format!("Java: {}", out.status)); }
-    text.lines().find(|line| line.contains("version")).map(|line| line.trim().to_owned())
-        .ok_or_else(|| "Java version unavailable".into())
+    let probe=if probe.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("javaw.exe"))&&probe.with_file_name("java.exe").is_file(){
+        probe.with_file_name("java.exe")
+    }else{probe};
+    let mut cmd=tokio::process::Command::new(&probe);
+    cmd.arg("-version").stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)] cmd.creation_flags(0x0800_0000);
+    let mut child=cmd.spawn().map_err(|e|format!("Java не найдена: {e}"))?;
+    const CAP:u64=64*1024;
+    let mut stdout=child.stdout.take().ok_or("Java stdout unavailable")?.take(CAP+1);
+    let mut stderr=child.stderr.take().ok_or("Java stderr unavailable")?.take(CAP+1);
+    let mut out=Vec::new();let mut err=Vec::new();
+    let result=tokio::time::timeout(std::time::Duration::from_secs(10),async{
+        let (status,_,_)=tokio::try_join!(child.wait(),stdout.read_to_end(&mut out),stderr.read_to_end(&mut err))?;
+        Ok::<_,std::io::Error>(status)
+    }).await.map_err(|_|"Java timeout")?.map_err(|e|e.to_string())?;
+    if !result.success(){return Err(format!("Java: {result}"));}
+    if out.len() as u64>CAP||err.len() as u64>CAP{return Err("Java version output too large".into());}
+    let stderr=String::from_utf8_lossy(&err);let stdout=String::from_utf8_lossy(&out);
+    java_version_line(&stderr).or_else(||java_version_line(&stdout)).map(str::to_owned)
+        .ok_or_else(||"Java version unavailable".into())
+}
+
+#[cfg(windows)]
+fn startup_command_matches(value:&str,exe:&Path)->bool{
+    let value=value.trim();
+    let path=if let Some(inner)=value.strip_prefix('"').and_then(|v|v.strip_suffix('"')){inner}
+        else if !value.chars().any(char::is_whitespace){value}
+        else{return false;};
+    path.eq_ignore_ascii_case(&exe.to_string_lossy())
+}
+#[cfg(test)]
+mod settings_native_tests{
+    use super::*;
+    #[test]
+    fn native_java_version_detection_rejects_non_java_output(){
+        assert_eq!(java_version_line("openjdk version \"21.0.5\" 2024-10-15\nOpenJDK Runtime Environment"),Some("openjdk version \"21.0.5\" 2024-10-15"));
+        assert_eq!(java_version_line("java version \"1.8.0_421\""),Some("java version \"1.8.0_421\""));
+        assert!(java_version_line("openjdk 25 2025-09-16").is_some());
+        assert!(java_version_line("Widget version 1.0").is_none());
+        assert!(java_version_line("java version unavailable").is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_startup_verification_matches_current_executable_not_stale_registration(){
+        let exe=Path::new(r"C:\Program Files\Planet Craft\launcher.exe");
+        assert!(startup_command_matches(r#""C:\Program Files\Planet Craft\launcher.exe""#,exe));
+        assert!(startup_command_matches(r#""c:\program files\PLANET CRAFT\launcher.exe""#,exe));
+        assert!(!startup_command_matches(r#""C:\old\launcher.exe""#,exe));
+        assert!(!startup_command_matches(r#""C:\Program Files\Planet Craft\launcher.exe" --other"#,exe));
+        assert!(!startup_command_matches(r"C:\Program Files\Planet Craft\launcher.exe",exe));
+    }
 }
 
 #[cfg(windows)]
@@ -1529,10 +1684,23 @@ fn startup_setting(change: Option<bool>) -> std::io::Result<bool> {
         },
         None => (),
     }
-    match key.get_raw_value(name) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+    if change==Some(false){
+        return match key.get_raw_value(name){
+            Ok(_)=>Ok(true), // an existing value means disable was not verified
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+            Err(e)=>Err(e),
+        };
+    }
+    let exe=std::env::current_exe()?;
+    match key.get_raw_value(name){
+        Ok(raw)=>{
+            use winreg::{enums::REG_SZ,types::FromRegValue};
+            // Our own command is a REG_SZ quoted path; a malformed value or
+            // unrelated registry type is not an enabled launcher registration.
+            Ok(raw.vtype==REG_SZ&&String::from_reg_value(&raw).is_ok_and(|v|startup_command_matches(&v,&exe)))
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e),
     }
 }
 
@@ -1618,14 +1786,30 @@ fn main() -> anyhow::Result<()> {
         .user_agent(concat!("planet-craft-launcher/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
+    let context = tauri::generate_context!();
+    // Only Windows uses a DWM-backed client area. Keep other platforms and
+    // their store/signing settings unchanged. The splash and fallback stay opaque.
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            main.transparent = true;
+            // Do not install an opaque GDI background brush under WebView2.
+            main.background_color = None;
+        }
+        context
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            window_lifecycle::setup(app);
             #[cfg(windows)]
             desktop::start(app);
             discord::start(app);
             Ok(())
         })
+        .manage(local_input::LocalInputs::default())
         .manage(AppState {
             client,
             base_dir,
@@ -1635,7 +1819,12 @@ fn main() -> anyhow::Result<()> {
             writes: tokio::sync::Mutex::new(()),
             settings_revision: Arc::new(Mutex::new(None)),
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(window_lifecycle::guard(tauri::generate_handler![
+            window_material::set_window_material,
+            window_lifecycle::set_main_window_mode,
+            window_lifecycle::set_command_content_height,
+            window_lifecycle::open_control_window,
+            window_lifecycle::control_window_ready,
             load_launcher_data,
             save_launcher_data,
             launch_instance,
@@ -1647,6 +1836,10 @@ fn main() -> anyhow::Result<()> {
             install_modpack,
             activity::control_pack,
             install_modpack_bytes,
+            local_input::begin_local_input,
+            local_input::append_local_input,
+            local_input::finish_local_input,
+            local_input::cancel_local_input,
             install_mod_file,
             get_tags,
             get_mc_versions,
@@ -1692,8 +1885,8 @@ fn main() -> anyhow::Result<()> {
             set_launch_on_boot,
             set_discord_presence,
             clear_discord_presence
-        ])
-        .run(tauri::generate_context!())
+        ]))
+        .run(context)
         .context("Ошибка запуска Tauri")?;
 
     Ok(())

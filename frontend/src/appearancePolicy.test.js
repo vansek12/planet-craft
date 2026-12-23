@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {resolveAppearance,resolveThemeName} from './appearancePolicy.js'
+import {themes} from './preferences.js'
+test('all six stored themes resolve consistently without changing the user preference',()=>{
+ for(const theme of themes){
+  const settings={theme,motion:'system',accentColor:'#68a9ef'}
+  const dark=resolveAppearance(settings,{light:false}),light=resolveAppearance(settings,{light:true})
+  assert.equal(dark.selectedTheme,theme);assert.equal(light.selectedTheme,theme)
+  assert.equal(dark.theme,theme==='system'?'dark':theme)
+  assert.equal(light.theme,theme==='system'?'light':theme)
+  assert.equal(settings.theme,theme)
+  if(theme==='system')assert.notEqual(dark.signature,light.signature)
+ }
+ assert.equal(resolveThemeName('unsupported',true),'dark')
+})
+test('native material and optical refraction are independent and honor accessibility',()=>{
+ const s={theme:'liquid-glass',motion:'full',glassMatte:22}
+ const full=resolveAppearance(s)
+ assert.equal(full.nativeMaterial,true);assert.equal(full.opticalGlass,true)
+ assert.equal(full.glassOpacity,.22)
+ for(const media of [{forcedColors:true},{reducedTransparency:true}]){
+  const a=resolveAppearance(s,media)
+  assert.equal(a.nativeMaterial,false);assert.equal(a.opticalGlass,false);assert.equal(a.glassOpacity,1);assert.equal(a.transparencyAllowed,false)
+ }
+ assert.equal(resolveAppearance(s,{}, {effectsPaused:true}).opticalGlass,false)
+ assert.equal(resolveAppearance(s,{reducedMotion:true}).opticalGlass,false)
+ assert.equal(resolveAppearance(s,{}, {desktop:false}).nativeMaterial,false)
+ assert.equal(resolveAppearance({...s,glassReduceTransparency:true}).nativeMaterial,false)
+ for(const theme of ['oled','seasonal'])assert.equal(resolveAppearance({...s,theme}).nativeMaterial,false)
+ assert.notEqual(resolveAppearance({...s,theme:'dark'}).signature,full.signature)
+})
+test('motion always respects OS reduced motion and system mode on slow displays',()=>{
+ const prefs={theme:'dark',motion:'system'}
+ assert.equal(resolveAppearance(prefs,{slowDisplay:true}).motionMode,'reduced')
+ assert.equal(resolveAppearance(prefs).motionLevel,'normal')
+ assert.equal(resolveAppearance({...prefs,motion:'full'},{slowDisplay:true}).motionLevel,'max')
+ assert.equal(resolveAppearance({...prefs,motion:'full'},{reducedMotion:true}).motionMode,'reduced')
+ assert.equal(resolveAppearance({...prefs,motion:'off'}).motionMode,'off')
+ assert.equal(resolveAppearance({...prefs,motion:'reduced'}).motionMode,'reduced')
+})
