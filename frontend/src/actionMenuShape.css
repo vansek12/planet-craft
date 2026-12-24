@@ -1,0 +1,25 @@
+/* Paint and hit-test the existing live controls. Never clone the menu or
+   place an opaque input shield over it. All resting dimensions stay intact. */
+.pc-staggered-popup .pc-action-face {
+  position:relative;display:flex;flex-direction:column;min-height:0;
+}
+.pc-staggered-popup .pc-action-sheets,.pc-staggered-popup .pc-action-coat {display:none;pointer-events:none;}
+ .pc-staggered-popup[data-action-sequence="entry"] > .pc-action-sheets {
+  display:block;position:absolute;inset:0;overflow:hidden;border-radius:inherit;
+}
+.pc-staggered-popup .pc-action-sheets > i {position:absolute;inset:0;border-radius:inherit;}
+.pc-staggered-popup .pc-action-sheets > i:first-child {
+  background:color-mix(in srgb,var(--pc-accent) 26%,var(--pc-solid-popover));
+}
+.pc-staggered-popup .pc-action-sheets > i:last-child {
+  background:color-mix(in srgb,var(--pc-accent) 12%,var(--pc-solid-popover));
+}
+ .pc-staggered-popup[data-action-sequence="entry"] .pc-action-face {
+  isolation:isolate;border-radius:inherit;
+}
+ .pc-staggered-popup[data-action-sequence="entry"] .pc-action-coat {
+  display:block;position:absolute;inset:0;z-index:-1;border-radius:inherit;
+  background:var(--pc-action-face,var(--pc-solid-popover));
+}
+.pc-staggered-popup .pc-action-label-line {display:block;flex:1;min-width:0;overflow:hidden;white-space:nowrap;}
+.pc-staggered-popup .pc-action-label {display:block;overflow:hidden;text-overflow:ellipsis;transform-origin:50% 100%;}

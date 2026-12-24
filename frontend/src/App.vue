@@ -1,18 +1,28 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, defineAsyncComponent } from 'vue';
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
+import { ref, shallowRef, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick, defineAsyncComponent, provide } from 'vue';
 import {
   Play, Pause, Compass, Library, Plus, Settings, ChevronLeft, ChevronRight, ChevronDown,
   Search, Download, Heart, Clock, Globe, Monitor, Minus, Square, X, Check,
   FolderOpen, Trash2, RefreshCw, CalendarDays, Code, Bug, BookOpen, MessageCircle,
-  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Pipette, Sliders, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
+  Scale, Box, Info, User, Server, Link as LinkIcon, Languages, ExternalLink, ArrowUpCircle, FileText, Upload, FolderInput, AlertCircle, Copy, Image as ImageIcon, Package, Camera, Archive, Palette, Pipette, Sliders, MoreHorizontal, Coffee, Moon, Sun, Sparkles, RotateCcw, Snowflake, Gauge, PanelRight, AlertTriangle, EyeOff,
 } from 'lucide-vue-next';
 import { rpcDefaults, rpcActivity, visualPreferences, readVisualPreferences, accentPalette, scales, fittedScale, normalizeSettings, parseSnapshot, downloadLimit, recommendedMemory, memory, motions, generation, redact, sessionTime, DEFAULT_ACCENT } from './preferences.js';
+import {effectivePerformance,rememberWorkingPerformance,normalizedBandwidth} from './performancePreferences.js';
 const InstanceContentTable = defineAsyncComponent(() => import('./InstanceContentTable.vue'));
 const InstanceLogViewer = defineAsyncComponent(() => import('./InstanceLogViewer.vue'));
+import {savedWallpaper} from './savedWallpaper.js';
+const SavedWallpaper = defineAsyncComponent(() => import('./SavedWallpaper.vue'));
 const ShotMorphViewer = defineAsyncComponent(() => import('./ShotMorphViewer.vue'));
 const TasksSurface = defineAsyncComponent(() => import('./TasksSurface.vue'));
 import {taskSessions,taskSummary} from './taskActivity.js';
 import CommandSurface from './CommandSurface.vue';
+import CommandActions from './CommandActions.vue';
+import AppChromeMenu from './AppChromeMenu.vue';
+import PopupMotionTransition from './ControlPopupTransition.vue';
+import {hotkeyContext,matchesHotkey,chordFor,hotkeyLabels} from './hotkeys.js';
+import AnimatedCount from './AnimatedCount.vue';
+import {formatCompactCount,formatCount} from './animatedCount.js';
 import {launchActionBlocked} from './launcherHome.js';
 import TaskIndicator from './TaskIndicator.vue';
 import ControlCenter from './ControlCenter.vue';
@@ -35,21 +45,26 @@ import './interactionMotion.css';
 import './compactChrome.css';
 import './launcherHome.css';
 import './commandRefinement.css';
+import './personalization.css';
+import {personalizationPaint,applyPersonalizationPaint} from './personalization.js';
+import {createMetadataReads} from './metadataReads.js';
+import {createSnapshotWrites} from './snapshotWrites.js';
 import './chromaticPlay.css';
 import './launcherMotion.css';
+import './workspaceImmersive.css';
 import {UiButton,IconButton,DialogSheet,Notification} from './uiPrimitives.js';
-import {revealInteraction,cancelInteraction,captureSharedMotion,playSharedMotion,bindPointerMotion,playQuickAperture,cancelQuickAperture,prepareQuickSource,attachQuickSource,revealQuickDestination,observeQuickDestination} from './interactionMotion.js';
+import {slideSelection,disposeMotionContainer,revealInteraction,cancelInteraction,captureSharedMotion,playSharedMotion,bindPointerMotion,playQuickAperture,cancelQuickAperture,prepareQuickSource,attachQuickSource,revealQuickDestination,observeQuickDestination} from './interactionMotion.js';
 import {measureQuickAperture,measureMorphTarget,quickApertureTargets,validAperture} from './quickAperture.js';
 import {materialQueue} from './desktopWindow.js';
-import {watchNativeMinimized} from './nativeVisibility.js';
+import {watchNativeActivity,validNativeActivity,startupArtMayPaint} from './nativeVisibility.js';
 import {ignoreCommandKey} from './commandSearch.js';
 import {versionPickerOwned,canSubmitCreateName} from './formInteraction.js';
 import {resolveAppearance} from './appearancePolicy.js';
 import {windowFamily,familyRequests} from './windowFamily.js';
 import { createPostWriteReads, boundedRead } from './postWriteReads.js';
-import {liveEndpoint,secureFriendsEndpoint,boundLiveIdentity,hasBoundLiveAccount,validFriendsState,sameLiveIdentity,sameFriendsCacheOwner,liveLinkMatch,validLivePack,validLivePackId,validLiveInvite,parseLegacyShare,legacyTarget,legacyPlan,normalizeLogin,liveFailureCode,liveAutoPaused,liveCanResume,mergeLiveFailure} from './liveSession.js';
+import {liveEndpoint,secureFriendsEndpoint,boundLiveIdentity,hasBoundLiveAccount,validFriendsState,sameLiveIdentity,sameFriendsCacheOwner,liveLinkMatch,validLivePack,validLivePackId,validLiveInvite,parseLegacyShare,legacyTarget,legacyPlan,normalizeLogin,liveFailureCode,liveAutoPaused,liveCanResume,mergeLiveFailure,sharedPackEnabled,normalizeInstanceSharing} from './liveSession.js';
 import {resolveContentFolder} from './resolveContentFolder.js';
-import {contentMutationKey,contentViewMatches,catalogSlugForFile,removeCatalogFile} from './contentOwnership.js';
+import {contentMutationKey,contentViewMatches,catalogSlugIndex,normalizedContentFilename,removeCatalogFile} from './contentOwnership.js';
 import {uploadLocalFile} from './localFileInput.js';
 import {readLaunchDependencies,beginStop,stopAttempt,restoreStopFailure} from './launchLifecycle.js';
 import {guardedInvoke,reportDiagnostic,exportDiagnosticText} from './diagnostics.js';
@@ -115,10 +130,14 @@ const defaults = {
   friendsServer: DEFAULT_FRIENDS_SERVER, friendsToken: '',
   friendTag: '', onboarded: false, lastSeenAppVersion: '',
   pcLogin: '', pcToken: '', pcAccountEndpoint:'', pcAccountV2: false, discordRpc: true, discordClientId: '1584317941543866410', ...rpcDefaults,
-  cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50,
+  cacheLimitGb: 5, maxConcurrentDownloads: 10, maxConcurrentWrites: 50, downloadBandwidthMiB: 0,
   uiScale: 100, motion: 'system', sharePlaying: true, glassReduceTransparency: false, glassMatte: 12,
+  immersiveBlurDepth: 80, immersiveBlurStrength: 28,
 };
 const settings = ref(normalizeSettings(defaults, _loadedSettings));
+watch(()=>personalizationPaint(settings.value),value=>applyPersonalizationPaint(document.documentElement,value),{immediate:true,flush:'pre'});
+provide(hotkeyContext,computed(()=>settings.value.hotkeys));
+const savedWallpaperSrc = computed(() => savedWallpaper(settings.value.customBg));
 const appliedScale = ref(100);
 function fitWindow() {
   appliedScale.value = fittedScale(settings.value.uiScale, window.innerWidth, window.innerHeight);
@@ -209,7 +228,7 @@ function commitAccent(event) {
   else settings.value.accentColor = event.target.value;
 }
 function applyAccent(hex, preview = false) {
-  const {color:c,rgb:[r,g,b],foreground}=preview?accentPalette(hex,!appearance.value.dark):appearance.value.accent;
+  const {color:c,rgb:[r,g,b],foreground}=preview?accentPalette(hex,!appearance.value.dark,appearance.value.accentBackdrop):appearance.value.accent;
   const root = document.documentElement.style;
   root.setProperty('--color-brand', c);
   root.setProperty('--color-accent-contrast', foreground);
@@ -220,7 +239,7 @@ function applyAccent(hex, preview = false) {
   clearTimeout(iconTimer);
   pendingColor=c;
   // The splash cache is not the authoritative snapshot: keep the raw committed choice now.
-  save('mcl.splash',{theme:settings.value.theme,accent:settings.value.accentColor});
+  save('mcl.splash',{theme:settings.value.theme,accent:settings.value.accentColor,cornerRadius:settings.value.windowCornerRadius??30});
   iconTimer=setTimeout(()=>{
     renderTintedLogo(c, [r, g, b]);
   }, 280);
@@ -233,12 +252,16 @@ function applyTheme(){
  root.style.colorScheme=appearanceMedia.forcedColors?'light dark':p.dark?'dark':'light';
  applyAccent(settings.value.accentColor);
 }
-watch([()=>appearance.value.selectedTheme,resolvedTheme,()=>settings.value.accentColor,()=>appearanceMedia.forcedColors],applyTheme,{immediate:true,flush:'sync'});
+watch([()=>appearance.value.selectedTheme,resolvedTheme,()=>appearance.value.dark,()=>settings.value.accentColor,()=>appearance.value.accent.color,()=>appearanceMedia.forcedColors],applyTheme,{immediate:true,flush:'sync'});
+watch(()=>settings.value.windowCornerRadius, radius=>{
+  document.documentElement.dataset.cornerRadius=String(radius??30);
+  save('mcl.splash',{theme:settings.value.theme,accent:settings.value.accentColor,cornerRadius:radius??30});
+},{immediate:true,flush:'sync'});
 const glassMatte=computed(()=>appearance.value.glassMatte);
 const glassOpacity=computed(()=>appearance.value.glassOpacity);
-watch([transparencyAllowed,glassOpacity],()=>{
+watch([transparencyAllowed,glassOpacity,()=>settings.value.glassReduceTransparency,()=>settings.value.immersiveBlurDepth,()=>settings.value.immersiveBlurStrength],()=>{
  const root=document.documentElement;
- root.dataset.transparency=transparencyAllowed.value?'on':'off';
+ root.dataset.transparency=transparencyAllowed.value?'on':'off'; root.dataset.pcContentReduceTransparency=String(!!settings.value.glassReduceTransparency);root.dataset.pcImmersiveBlurDepth=String(settings.value.immersiveBlurDepth??80);root.dataset.pcImmersiveBlurStrength=String(settings.value.immersiveBlurStrength??28);
  root.style.setProperty('--glass-matte',String(glassOpacity.value));
 },{immediate:true,flush:'sync'});
 const showSettingsModal = ref(false);
@@ -257,9 +280,16 @@ async function revealSetting(item) {
   if(!item||!isTab(item.tab)||!showSettingsModal.value)return;
   const ticket=++settingRevealTicket;
   settingsTab.value=item.tab;settingsQuery.value='';
-  await nextTick();
-  if(ticket!==settingRevealTicket||!showSettingsModal.value||settingsTab.value!==item.tab)return;
-  focusSetting(item.tab,item.key,t);
+  if(item.tab==='java'){try{await import('./ControlPerformance.vue')}catch(e){if(ticket===settingRevealTicket)notify(e,'error');return;}}
+  // Lazy component resolution may complete before Vue replaces its loading
+  // vnode. Retry only until the actual searchable control is mounted, bounded
+  // by a short deadline and cancelled by navigation/newer reveal.
+  for(let n=0;n<(item.tab==='java'?40:1);n++){
+    await nextTick();
+    if(ticket!==settingRevealTicket||!showSettingsModal.value||settingsTab.value!==item.tab)return;
+    if(focusSetting(item.tab,item.key,t))return;
+    if(item.tab==='java')await new Promise(resolve=>setTimeout(resolve,16));
+  }
 }
 watch(settingsTab,()=>{settingsQuery.value=''});
 const storageError = ref('');
@@ -361,7 +391,7 @@ function leaveSettingsFrame(el,done){
  // A teleported select/picker must unmount with its owner immediately, not
  // remain over a new route. Only an otherwise quiet settings pane is retained.
  if(!settingsBackPending||document.querySelector('.cc-select-menu,.cc-color-pop')){done();return;}
- settingsBackPending.record=prepareQuickSource(el,done);
+ settingsBackPending.record=prepareQuickSource(el,done,{rect:settingsBackPending.box});
 }
 async function openSettings(tab='appearance',settingKey=null,anchor=null){
  tab=isTab(tab)?tab:'appearance';
@@ -383,16 +413,16 @@ async function openSettings(tab='appearance',settingKey=null,anchor=null){
   else settingsHomeVisible.value=false;
  }
  const shared=aperture?null:captureSharedMotion(viewportRef.value,{keys:['workspace-search']});
- closeNav();commandOpen.value=false;
+ closeChromeMenus();commandOpen.value=false;
  settingsTab.value=tab;settingsQuery.value='';
- settingsGeometryPending.value=true;++fitTicket;
+ settingsGeometryPending.value=true;
  showSettingsModal.value=true;
- const resize=appWin?.label==='main'?requestFamily('settings'):undefined;
+ const chrome=appWin?.label==='main'?requestFamily('settings'):undefined;
  await nextTick();
  if(ticket!==settingsSequence||!showSettingsModal.value)return;
  if(aperture){revealQuickDestination(view,view?.querySelector('.cc-frame'));revealQuickDestination(view,view?.querySelector('.titlebar'));}
  if(settingKey)await revealSetting({tab,key:settingKey});
- await resize;
+ await chrome;
  if(ticket!==settingsSequence||!showSettingsModal.value||events.signal.aborted)return;
  settingsGeometryPending.value=false;
  const pane=launcherShell.value?.querySelector('.cc-frame');
@@ -403,12 +433,12 @@ async function closeSettings(){
  if(!showSettingsModal.value)return;
  const ticket=++settingsSequence,entry=settingsEntry,epoch=interactionEpoch;
  cancelQuickAperture(launcherShell.value);clearSettingsMorph();
- const reverse=entry?.apertureKey&&entry.route===route.value&&route.value.name==='home'?{ticket,record:null}:null;
+ const reverse=entry?.apertureKey&&entry.route===route.value&&route.value.name==='home'?{ticket,record:null,box:launcherShell.value?.querySelector('.cc-frame')?.getBoundingClientRect()}:null;
  settingsBackPending=reverse;
  const shared=entry?.apertureKey?null:captureSharedMotion(launcherShell.value?.querySelector('.cc-frame'),{keys:['workspace-search']});
  settingsEntry=null;++settingRevealTicket;
  settingsGeometryPending.value=true;showSettingsModal.value=false;
- const resize=appWin?.label==='main'?requestFamily(familyKey(route.value.name)):undefined;
+ const chrome=appWin?.label==='main'?requestFamily(familyKey(route.value.name)):undefined;
  await nextTick();
  if(ticket!==settingsSequence||showSettingsModal.value||events.signal.aborted){reverse?.record?.stop();if(settingsBackPending===reverse)settingsBackPending=null;return;}
  if(!restoreSettingsSession(entry?.session)&&route.value.name==='home')homeSurface.value?.focusSearch();
@@ -420,7 +450,7 @@ async function closeSettings(){
   }else reverse.record?.stop();
  }else reverse?.record?.stop();
  if(settingsBackPending===reverse)settingsBackPending=null;
- await resize;
+ await chrome;
  if(ticket!==settingsSequence||showSettingsModal.value||events.signal.aborted)return;
  settingsGeometryPending.value=false;
  if(entry?.route===route.value&&interactionEpoch===epoch){restoreSettingsSession(entry.session,{focus:false});if(shared?.anchors?.length&&viewportRef.value)playSharedMotion(shared,viewportRef.value); }
@@ -488,6 +518,16 @@ const elySkinUrl = computed(() => {
   if (settings.value.accountType !== 'elyby' || !settings.value.elyby?.username) return '';
   return `https://skinsystem.ely.by/skins/${encodeURIComponent(settings.value.elyby.username)}.png?t=${skinBust.value}`;
 });
+// The Home avatar represents the actual game identity used by launch_instance.
+ // Planet Craft social sign-in is shown separately; no account/token store is added.
+const homeAccount=computed(()=>{
+ const s=settings.value,ely=s.accountType==='elyby'&&!!s.elyby?.username&&!!s.elyby?.accessToken;
+ const name=activeUsername.value,provider=ely?'elyby':'offline';
+ return {key:provider+':'+name,name,avatar:s.customAvatar||(ely?elySkinUrl.value:offlineAvatarUrl.value),
+   avatarKind:!s.customAvatar&&ely?'skin':'image',
+   providerLabel:ely?'Ely.by':(lang.value==='ru'?'Локальный аккаунт':'Local account'),
+   authenticated:ely,socialLabel:isPcSignedIn.value?'@'+s.pcLogin:''};
+});
 async function doElybyLogin() {
   elyForm.value.error = '';
   elyForm.value.loading = true;
@@ -529,7 +569,7 @@ function t(key, vars = {}) {
 }
 
 const localInstances = load('mcl.instances', []);
-const instances = ref(Array.isArray(localInstances) ? localInstances.filter(i => i?.id && typeof i.name === 'string') : []);
+const instances = ref(Array.isArray(localInstances) ? localInstances.filter(i => i?.id && typeof i.name === 'string').map(normalizeInstanceSharing) : []);
 const PALETTE = ['#1bd96a', '#4f9cff', '#c78aff', '#ffa347', '#ff496e', '#42e686', '#facc15', '#90c4ff'];
 const newId = () => 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const colorFor = (id) => PALETTE[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % PALETTE.length];
@@ -561,33 +601,22 @@ async function confirmRecoveryDirectory(){
  if(!rootUnavailable.value||!path||recoveryBusy.value||recoveryDone.value)return;
  recoveryBusy.value=true;try{const saved=await invoke('set_app_dir',{path});pendingDirectory.value=saved;recoveryDone.value=true;recoveryDirectory.value='';}catch(e){notify(e,'error');}finally{recoveryBusy.value=false;}
 }
-let writeQueue = Promise.resolve(true);
-let lastSaved = '';
+const snapshotWrites=createSnapshotWrites({
+  capture(){
+    const data={settings:normalizeSettings(defaults,settings.value),instances:instances.value,selectedId:selectedId.value,servers:pinnedServers.value};
+    return {data,json:JSON.stringify(data)};
+  },
+  async write({data,json}){
+    if(tauri)await invoke('save_launcher_data',{json});
+    else if(!Object.entries(data).every(([key,value])=>save('mcl.'+(key==='selectedId'?'selected':key),value)))throw new Error('localStorage');
+  },
+  onError(e){notify(String(e).includes('STALE_SETTINGS')?t('staleSettings'):t('saveFailed',{error:String(e)}),'error','persistence');}
+});
 function persistToDisk(immediate = false) {
-  if (!diskReady) return Promise.resolve(false);
+  if(!diskReady)return Promise.resolve(false);
   clearTimeout(saveDiskTimer);
-  if (!immediate) {
-    saveDiskTimer = setTimeout(() => persistToDisk(true), 200);
-    return;
-  }
-  writeQueue = writeQueue.then(async () => {
-    const data = {
-      settings: normalizeSettings(defaults, settings.value),
-      instances: instances.value, selectedId: selectedId.value, servers: pinnedServers.value,
-    };
-    const json = JSON.stringify(data);
-    if (json === lastSaved) return true;
-    if (tauri) await invoke('save_launcher_data', { json });
-    else if (!Object.entries(data).every(([key, value]) => save('mcl.' + (key === 'selectedId' ? 'selected' : key), value))) {
-      throw new Error('localStorage');
-    }
-    lastSaved = json;
-    return true;
-  }).catch(e => {
-    notify(String(e).includes('STALE_SETTINGS') ? t('staleSettings') : t('saveFailed', { error: String(e) }), 'error', 'persistence');
-    return false;
-  });
-  return writeQueue;
+  if(!immediate){saveDiskTimer=setTimeout(()=>persistToDisk(true),200);return;}
+  return snapshotWrites.request();
 }
 async function hydrateFromDisk() {
   if (!tauri) { diskReady = true; return; }
@@ -602,7 +631,7 @@ async function hydrateFromDisk() {
       selectedId.value = data.selectedId;
       targetId.value = data.selectedId;
       pinnedServers.value = data.servers;
-      lastSaved = raw;
+      snapshotWrites.remember(raw);
     }
   } catch (e) {
     reportDiagnostic('storage',e,{operation:'hydrate'});
@@ -625,6 +654,26 @@ async function hydrateFromDisk() {
   persistToDisk(true);
 }
 watch(settings, () => persistToDisk(), { deep: true });
+// Hydrated preference only; one serialized update for the latest committed
+// bandwidth value, never a polling loop or an out-of-order native write.
+const bandwidthApplied=ref(null),bandwidthError=ref('');
+let bandwidthDesired=null,bandwidthRunning=false;
+const bandwidthKey=v=>v?`${v.mib}:${v.concurrency}`:'';
+async function applyDownloadBandwidth(mib=settings.value.downloadBandwidthMiB,concurrency=settings.value.maxConcurrentDownloads){
+ if(!tauri||!diskReady||events.signal.aborted)return;
+ bandwidthDesired={mib:normalizedBandwidth(mib),concurrency:downloadLimit(concurrency)};
+ if(bandwidthRunning)return;
+ bandwidthRunning=true;
+ try{
+  while(!events.signal.aborted&&bandwidthKey(bandwidthDesired)!==bandwidthKey(bandwidthApplied.value)){
+   const target=bandwidthDesired;
+   try{await invoke('set_download_bandwidth',target);bandwidthApplied.value=target;bandwidthError.value='';}
+   catch(e){bandwidthError.value=safeLog(e);if(bandwidthKey(bandwidthDesired)===bandwidthKey(target))break;}
+  }
+ }finally{bandwidthRunning=false;}
+}
+watch([homeDataReady,()=>settings.value.downloadBandwidthMiB,()=>settings.value.maxConcurrentDownloads],([ready,mib,concurrency])=>{if(ready)void applyDownloadBandwidth(mib,concurrency)},{flush:'post'});
+
 watch(instances, () => persistToDisk(), { deep: true });
 watch(pinnedServers, () => persistToDisk(), { deep: true });
 
@@ -662,8 +711,7 @@ async function playRouteShared(el){
  if(Date.now()-pending.snapshot.capturedAt>700){sharedPending=null;return false;}
  const available=[...el.querySelectorAll('[data-pc-shared]')].some(node=>pending.snapshot.anchors.some(a=>a.key===node.dataset.pcShared));
  if(!available){if(route.value.name!=='project'){sharedPending=null;revealInteraction(el,'page',{direction:viewDirection.value,view:visualRoute(route.value.name)});}return false;}
- // Animation is optional: never postpone mounting/focus just to match native geometry.
- if(appWin?.label==='main')await requestFamily(familyKey(route.value.name));
+ // The shared HWND never moves on navigation. Start content motion without waiting for native chrome.
  if(sharedPending!==pending||pending.ticket!==routeTicket||pending.epoch!==interactionEpoch||Date.now()-pending.snapshot.capturedAt>700||!el.isConnected||events.signal.aborted)return false;
  sharedPending=null;
  const played=playSharedMotion(pending.snapshot,el);
@@ -688,10 +736,10 @@ function enterPage(el){
  revealInteraction(el,'page',{direction:viewDirection.value,view:visualRoute(route.value.name)});
 }
 function leavePage(el,done){
- el.inert=true;cancelInteraction(el);
+ cancelInteraction(el);
  if(apertureRouteTicket===routeTicket){attachQuickSource(launcherShell.value,prepareQuickSource(el,done));return;}
- if(pendingApertureBack?.ticket===routeTicket){pendingApertureBack.source?.stop();pendingApertureBack.source=prepareQuickSource(el,done);return;}
- done();
+ if(pendingApertureBack?.ticket===routeTicket){pendingApertureBack.source?.stop();pendingApertureBack.source=prepareQuickSource(el,done,{rect:pendingApertureBack.box});return;}
+ el.inert=true;done();
 }
 
 function go(name, params = {},anchor=null) {
@@ -711,6 +759,7 @@ function go(name, params = {},anchor=null) {
 }
 function back() {
  if(showSettingsModal.value){void closeSettings();return;}
+ if(route.value.name==='browse'&&catalogResults.value?.backToResults())return;
  if(histIdx.value>0){
   const from=histIdx.value,link=quickRouteLinks.get(from),next=hist.value[from-1];
   histIdx.value--;
@@ -738,7 +787,7 @@ function applyRoute(r,direction=1,skipSave=false,quick={}) {
     apertureRouteTicket=ticket;
     observeQuickDestination(launcherShell.value,viewportRef.value,viewportRef.value?.firstElementChild);
   }
-  if(quick.reverseKey&&r.name==='home')pendingApertureBack={ticket,key:quick.reverseKey,epoch:interactionEpoch};
+  if(quick.reverseKey&&r.name==='home')pendingApertureBack={ticket,key:quick.reverseKey,epoch:interactionEpoch,box:[...viewportRef.value?.children||[]].find(el=>!el.inert)?.getBoundingClientRect()};
   const snapshot=apertureRouteTicket===ticket||pendingApertureBack?null:routeSharedScope(r);
   sharedPending=snapshot?{snapshot,ticket,epoch:interactionEpoch}:null;
   pendingScroll={ticket,key:viewKey(r)};
@@ -938,8 +987,18 @@ function saveCurrentLog() {
 }
 
 const toastTimers = new Map();
+function dismissToast(id){
+  clearTimeout(toastTimers.get(id));toastTimers.delete(id);
+  toasts.value=toasts.value.filter(x=>x.id!==id);
+}
+function diagnosticDetail(error,context){
+  // The diagnostic recorder returns allowlisted metadata, not request bodies,
+  // full paths, exception strings, credentials or account data.
+  const rec=reportDiagnostic('notification',error,{...diagnosticContext(),...context});
+  return rec?JSON.stringify(rec,null,2):'';
+}
 function notify(text, type = 'info', replaceKey = null, diagnosticAlready = false) {
-  if(type==='error'&&!diagnosticAlready)reportDiagnostic('notification',text,{...diagnosticContext(),operation:'toast'});
+  const detail=type==='error'&&!diagnosticAlready?diagnosticDetail(text,{operation:'toast'}):'';
   const str = safeLog(text);
   replaceKey ||= type + ':' + str;
   const ttl = type === 'error' ? 9000 : 4500;
@@ -948,21 +1007,19 @@ function notify(text, type = 'info', replaceKey = null, diagnosticAlready = fals
     if (existing) {
       existing.text = str;
       existing.type = type;
-      clearTimeout(toastTimers.get(existing.id));
-      if (type !== 'error') toastTimers.set(existing.id, setTimeout(() => {
-        toasts.value = toasts.value.filter(x => x.id !== existing.id);
-        toastTimers.delete(existing.id);
-      }, ttl));
+      existing.detail = type==='error'?(detail||existing.detail):'';
+      clearTimeout(toastTimers.get(existing.id));toastTimers.delete(existing.id);
+      if (type !== 'error') toastTimers.set(existing.id,setTimeout(()=>dismissToast(existing.id),ttl));
       return;
     }
   }
   const id = Math.random();
-  const next = [...toasts.value, { id, key: replaceKey, text: str, type }];
-  toasts.value = next.length > 4 ? next.slice(-4) : next;
-  if (type !== 'error') toastTimers.set(id, setTimeout(() => {
-    toasts.value = toasts.value.filter(x => x.id !== id);
-    toastTimers.delete(id);
-  }, ttl));
+  const next = [...toasts.value, { id, key: replaceKey, text: str, type, detail }];
+  // Evicted transient notifications must not retain an orphan timer.
+  const keep=next.slice(-4);
+  for(const old of next.slice(0,Math.max(0,next.length-4))){clearTimeout(toastTimers.get(old.id));toastTimers.delete(old.id);}
+  toasts.value=keep;
+  if(type!=='error')toastTimers.set(id,setTimeout(()=>dismissToast(id),ttl));
 }
 async function withBusy(fn) {
   busyCount.value++;
@@ -1070,7 +1127,7 @@ function finishTask(id, ok = true, errMsg = '') {
   if (!tItem) return;
   if (!ok) {
     tItem.status = 'error';
-    if (errMsg) tItem.error = safeLog(errMsg);
+    if (errMsg) {tItem.error=safeLog(errMsg);tItem.errorDetail=diagnosticDetail(errMsg,{operation:'toast'});}
     return;
   }
   if (tItem.total > 0) tItem.done = tItem.total;
@@ -1103,7 +1160,10 @@ function fmtPlaytime(ms) {
   if (mins < 60) return t('playtimeMins', { m: mins || '< 1' });
   return t('playtimeHours', { h: Math.floor(mins / 60), m: mins % 60 });
 }
-const libraryList=computed(()=>filterLibraryInstances(instances.value,{query:libSearch.value,loader:libLoader.value,version:libVersion.value,lang:lang.value,loaderLabel:loaderName}));
+const libraryList=computed(previous=>{
+ const next=filterLibraryInstances(instances.value,{query:libSearch.value,loader:libLoader.value,version:libVersion.value,lang:lang.value,loaderLabel:loaderName});
+ return previous?.length===next.length&&next.every((item,i)=>item===previous[i])?previous:next;
+});
 
 /* create-instance modal */
 const showCreate = ref(false);
@@ -1264,7 +1324,7 @@ function createFromName(e){
   e.preventDefault();createInstance();
 }
 function createInstance() {
-  if(!showCreate.value||createStep.value!=='custom'||!diskReady)return;
+  if(!showCreate.value||createStep.value!=='custom'||!diskReady||loadingVersions.value)return;
   if(createValidation.value){notify(createValidation.value,'error');return;}
   const id = newId();
   instances.value.push({
@@ -1310,9 +1370,14 @@ const liveViews = ref({});
 const liveRequests = new Map();
 const liveTransfers = reactive(new Set());
 const liveSyncErrors = ref({});
+const liveActionStates = ref({});
+const liveWriteLocks = reactive(new Set());
+const liveReadLocks = reactive(new Set());
+const liveToggleBusy = reactive(new Set());
+const liveReviewChecked = reactive(new Set());
 const liveHistory = ref(null);
 const liveTimers = new Map();
-const liveCreating = new Map();
+const liveCreating = reactive(new Map());
 const liveApplyCount = ref(0);
 const discardLiveChanges = ref(null);
 const SHARE_CODE = /^MCL2:([a-f0-9]{32}):([a-f0-9]{48})$/;
@@ -1323,7 +1388,8 @@ function sameLiveSession(account, socket=fws) {
   try{return !!socket && liveConnection?.socketRef===socket && socket.readyState===1 &&
     sameLiveIdentity(liveConnection,account) && sameLiveIdentity(account,liveAccount());}catch{return false;}
 }
-function liveUnavailable(inst) {
+function liveUnavailable(inst,allowPaused=false) {
+  if(inst?.livePack&&!sharedPackEnabled(inst)&&!allowPaused)return 'LIVE_SHARING_PAUSED';
   let account;
   try{account=liveAccount();}catch(e){return liveFailureCode(e)||'LIVE_ENDPOINT_INVALID';}
   if(friendsStatus.value==='auth_required')return 'LIVE_AUTH_REQUIRED';
@@ -1333,7 +1399,7 @@ function liveUnavailable(inst) {
   return '';
 }
 function liveReady(inst) {return !liveUnavailable(inst);}
-function requireLiveSession(inst) {const error=liveUnavailable(inst);if(error)throw Error(error);return liveAccount();}
+function requireLiveSession(inst,allowPaused=false) {const error=liveUnavailable(inst,allowPaused);if(error)throw Error(error);return liveAccount();}
 function invalidateLiveConnection(reason='LIVE_TRANSFER_NETWORK') {
   liveConnection=null;liveViews.value={};
   legacyPending.clear();legacyAttempted.clear();
@@ -1357,7 +1423,7 @@ function recordLiveView(pack) {
   if (!validLivePack(pack) || !liveReady()) return;
   const account=liveAccount();
   for (const inst of instances.value) {
-    if (inst.livePack?.id === pack.id && liveReady(inst) && pack.revision >= (liveViews.value[pack.id]?.revision || 0)) {
+    if (sharedPackEnabled(inst) && inst.livePack?.id === pack.id && liveReady(inst) && pack.revision >= (liveViews.value[pack.id]?.revision || 0)) {
       inst.livePack.role = pack.role;
       // The exact pack was confirmed by this authenticated secure server.
       // Only now repair an old http:// alias written by the previous normalizer.
@@ -1369,10 +1435,11 @@ function recordLiveView(pack) {
   if (!old || pack.revision >= old.revision) liveViews.value[pack.id] = pack;
 }
 
-function trackLivePack(inst, pack, revision) {
+function trackLivePack(inst, pack, revision, enabled=true) {
   const { endpoint, login } = requireLiveSession();
   if(!validLivePack(pack))throw Error('LIVE_RESPONSE_INVALID');
   inst.livePack = { id: pack.id, endpoint, login, revision, dirty: 0, role: pack.role };
+  inst.sharedEnabled=enabled;inst.liveReviewRequired=!enabled;
   recordLiveView(pack);
 }
 
@@ -1395,6 +1462,11 @@ function liveError(error) {
   if(message==='LIVE_REVISION_REGRESSED')return local('Сохранённая версия сервера старее локальной. Синхронизация остановлена; локальная копия сохранена.','The stored server revision is older than the local one. Sync stopped; the local copy is preserved.');
   if(message==='LIVE_INVITE_UNAVAILABLE')return local('Сервер не вернул действительный код приглашения.','The server did not return a valid invitation.');
   if(message==='LIVE_BUSY')return t('liveBusy');
+  if(message==='LIVE_SHARING_PAUSED')return t('liveModePausedError');
+  if(message==='LIVE_REVIEW_REQUIRED')return t('liveModeReviewChanges');
+  if(message==='LIVE_PROFILE_CONFLICT')return t('liveModeProfileConflict');
+  const recoveryErrors={LIVE_LOCAL_SOURCE_MISSING:'liveLocalSourceMissing',LIVE_LOCAL_SOURCE_EMPTY:'liveLocalSourceEmpty',LIVE_LOCAL_SAVE_FAILED:'liveLocalSaveFailed',LIVE_RECOVERY_UNCERTAIN:'liveRecoverUncertain',LIVE_RECOVERY_OWNER:'liveRecoverOwner',LIVE_RECOVERY_AVAILABLE:'liveRecoverAvailable',LIVE_LOCAL_SOURCE_CHANGED:'liveLocalSourceChanged',LIVE_LOCAL_SOURCE_INVALID:'liveLocalSourceInvalid',LIVE_LOCAL_IO:'liveLocalIo',LIVE_LOCAL_RECOVERY_REQUIRED:'liveLocalRecoveryRequired',LIVE_ARCHIVE_INVALID:'liveArchiveInvalid'};
+  if(recoveryErrors[message])return t(recoveryErrors[message]);
   if (message === 'LIVE_TOO_LARGE') return t('liveTooLarge');
   if (message === 'LIVE_SERVER_LIMIT') return t('liveServerLimit');
   if (message === 'LIVE_CONFLICT') return t('liveConflict');
@@ -1412,136 +1484,281 @@ function liveError(error) {
   return safeLog(message).slice(0,320);
 }
 
-function liveTransferArgs(inst, revision) {
-  const {endpoint,login,token}=requireLiveSession(inst);
+function liveTransferArgs(inst, revision,allowPaused=false) {
+  const {endpoint,login,token}=requireLiveSession(inst,allowPaused);
   return { endpoint,login,token, packId: inst.livePack.id, instanceId: inst.id, revision };
 }
 
 function queueLiveSync(inst) {
-  if (!inst?.livePack || !liveReady(inst)||liveAutoPaused(liveSyncErrors.value[inst.id],inst.livePack)) return;
+  if (!sharedPackEnabled(inst) || inst.liveReviewRequired || !liveReady(inst)||liveAutoPaused(liveSyncErrors.value[inst.id],inst.livePack)) return;
   clearTimeout(liveTimers.get(inst.id));
   liveTimers.set(inst.id, setTimeout(() => {
     liveTimers.delete(inst.id);
-    syncLivePack(inst);
+    if(sharedPackEnabled(inst)&&!inst.liveReviewRequired)syncLivePack(inst);
   }, 650));
 }
 
-function reportLiveSyncError(inst, error, phase, discard) {
+function liveActionLabel(action){return t({retry:'liveRetry',sync:'liveSync',publish:'livePublish',recover:'liveRecover',history:'liveHistory',toggle:'liveSharing',reconcile:'liveModeApplyRemote'}[action]||'liveSync');}
+function liveOptionsVisible(inst){return route.value.name==='instance'&&routeInstance.value?.id===inst?.id&&instTab.value==='options'&&!showSettingsModal.value&&!document.hidden;}
+function dismissLiveToast(inst){const toast=toasts.value.find(x=>x.key==='live-'+inst?.id);if(toast)dismissToast(toast.id);}
+function liveNotify(inst,text,type='info',diagnosticAlready=false){if(liveOptionsVisible(inst)){dismissLiveToast(inst);return;}notify(text,type,'live-'+inst.id,diagnosticAlready);}
+function liveActionState(inst,action,state,details,extra={}){
+  if(instById(inst?.id)!==inst)return;
+  liveActionStates.value[inst.id]={action,state,details,...extra};
+  if(liveOptionsVisible(inst))dismissLiveToast(inst);
+}
+function liveFeedback(inst){
+  const action=liveActionStates.value[inst.id],error=liveSyncErrors.value[inst.id];
+  if(!sharedPackEnabled(inst))return action?.action==='toggle'?action:null;
+  return action||(error?{action:null,heading:t(error.phase),state:'error',details:error.details}:inst.liveReviewRequired?{action:null,heading:t('liveSharing'),state:'info',details:t('liveModeReview')}:null);
+}
+function liveFeedbackTitle(feedback){return feedback.heading||liveActionLabel(feedback.action);}
+
+function liveActionPending(inst,action,phase){liveActionState(inst,action,'pending',t(phase),{phase});}
+function liveActionFailure(inst,action,error){liveActionState(inst,action,'error',liveError(error));}
+function liveActionSuccess(inst,action,message='liveSynced',extra={}){liveActionState(inst,action,'success',t(message),extra);liveNotify(inst,t(message),'success');}
+function liveActionLocked(inst){return !inst||liveTransfers.has(inst.id)||liveCreating.has(inst.id)||liveReadLocks.has(inst.id);}
+function liveModeLocked(inst){return liveActionLocked(inst)||liveWriteLocks.has(inst.id)||liveToggleBusy.has(inst.id)||liveFilesBusy(inst)||savingVersion.value||shareBusy.value;}
+function liveFilesBusy(inst){return inst.installing||isRunning(inst.id)||busyCount.value>0||!!modOperation.value||liveApplyCount.value>0;}
+function reportLiveSyncError(inst, error, phase, discard, action=null) {
   const details=liveError(error),code=liveFailureCode(error),packId=inst.livePack?.id;
   const previous=liveSyncErrors.value[inst.id],next={phase,details,discard,code,packId};
-  if(previous?.details===details&&previous.phase===phase&&previous.packId===packId&&previous.code===code)return;
-  // Terminal status remains visible while transient attempts fail. Do not
-  // clear the diagnosis merely because a different operation became idle.
-  liveSyncErrors.value[inst.id]=mergeLiveFailure(previous,next,inst.livePack);
-  if(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID'].includes(code)&&packId)delete liveViews.value[packId];
-  reportDiagnostic('network',error,{operation:phase==='livePhaseUpload'?'publish_live_pack':phase==='livePhaseDownload'?'apply_live_pack':'live-request',route:route.value.name});
-  notify(details,'error','live-'+inst.id,true);
+  if(action)liveActionFailure(inst,action,error);
+  const same=previous?.details===details&&previous.phase===phase&&previous.packId===packId&&previous.code===code;
+  if(!same){
+    if(!action&&liveActionStates.value[inst.id]?.state!=='pending')delete liveActionStates.value[inst.id];
+    // Keep the terminal auto-pause diagnosis distinct from an explicit
+    // button's latest attempt, which may instead fail because of offline/busy.
+    liveSyncErrors.value[inst.id]=mergeLiveFailure(previous,next,inst.livePack);
+    if(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID'].includes(code)&&packId)delete liveViews.value[packId];
+    reportDiagnostic('network',error,{operation:phase==='livePhaseUpload'?'publish_live_pack':phase==='livePhaseDownload'?'apply_live_pack':'live-request',route:route.value.name});
+  }
+  if(!same||action)liveNotify(inst,details,'error',true);
 }
 
-async function syncLivePack(inst, discard = false, manual = false) {
+function checkedLivePublication(pack,id,expected){
+  if(!validLivePack(pack,id)||pack.revision!==expected+1||!['owner','editor'].includes(pack.role)||pack.snapshotAvailable===false)throw Error('LIVE_RESPONSE_INVALID');
+  return pack;
+}
+async function syncLivePack(inst, discard = false, manual = false, action = 'sync') {
   inst=instById(inst?.id);
-  if(!inst)return;
-  const link = inst.livePack;
-  if (!link || !instById(inst.id)||(!manual&&liveAutoPaused(liveSyncErrors.value[inst.id],link))) return;
+  if(!inst)return false;
+  const link = inst.livePack,visibleAction=manual?action:null;
+  if(inst.liveReviewRequired&&discard&&action!=='reconcile')discard=false;
+  if (!link || !sharedPackEnabled(inst) || (!manual&&(inst.liveReviewRequired||liveAutoPaused(liveSyncErrors.value[inst.id],link)))) return false;
   const unavailable=liveUnavailable(inst);
-  if (unavailable || liveTransfers.has(inst.id) || liveCreating.has(inst.id) || isRunning(inst.id) || busyCount.value > 0) {
-    if (manual) reportLiveSyncError(inst, unavailable||'LIVE_BUSY', 'livePhaseStatus', discard);
-    return;
+  if (unavailable || liveActionLocked(inst) || liveFilesBusy(inst)) {
+    if (manual) reportLiveSyncError(inst, unavailable||'LIVE_BUSY', 'livePhaseStatus', discard,visibleAction);
+    return false;
   }
   const account=requireLiveSession(inst);
-  const current=()=>sameLiveSession(account)&&instById(inst.id)===inst&&inst.livePack===link;
+  const current=()=>sameLiveSession(account)&&instById(inst.id)===inst&&inst.livePack===link&&sharedPackEnabled(inst);
   liveTransfers.add(inst.id);
-  let phase = 'livePhaseStatus';
+  let phase = 'livePhaseStatus';if(manual)liveActionPending(inst,action,phase);
   try {
     let remote = liveViews.value[link.id];
     if (!remote || discard || manual) {
       remote = await liveRequest('live_status', { id: link.id });
       if(!current())throw Error('LIVE_TRANSFER_NETWORK');
       recordLiveView(remote);
-      if (busyCount.value || isRunning(inst.id)) {
-        if (manual) reportLiveSyncError(inst, t('liveBusy'), phase, discard);
-        return;
-      }
+      if(liveFilesBusy(inst))throw Error('LIVE_BUSY');
     }
     if(remote.revision<link.revision)throw Error('LIVE_REVISION_REGRESSED');
     if(remote.revision>0&&remote.snapshotAvailable===false)throw Error('LIVE_SNAPSHOT_MISSING');
+    if(inst.liveReviewRequired&&!discard){
+      if(!manual)return false;liveReviewChecked.add(inst.id);
+      if(remote.revision!==link.revision||link.dirty||remote.version!==inst.version||remote.loader!==inst.loader){
+        liveActionState(inst,action,'info',t('liveModeReviewChanges'));return false;
+      }
+      inst.liveReviewRequired=false;
+    }
+    if(!discard&&link.dirty&&(remote.version!==inst.version||remote.loader!==inst.loader))throw Error('LIVE_PROFILE_CONFLICT');
     if(!discard&&link.dirty&&!['owner','editor'].includes(remote.role))throw Error('LIVE_FORBIDDEN');
     if(!discard&&link.dirty&&remote.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
     if (!discard && link.dirty && ['owner', 'editor'].includes(remote.role)) {
-      if (remote.revision !== link.revision) {
-        throw 'LIVE_CONFLICT';
-      }
-      phase = 'livePhaseUpload';
+      if (remote.revision !== link.revision) throw Error('LIVE_CONFLICT');
+      phase = 'livePhaseUpload';if(manual)liveActionPending(inst,action,phase);
       const generation = link.dirty;
-      const published = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, link.revision) });
+      liveWriteLocks.add(inst.id);
+      const published = checkedLivePublication(await invoke('publish_live_pack', { transfer: {...liveTransferArgs(inst, link.revision),requireExisting:true} }),link.id,remote.revision);
+      if(!current())throw Error('LIVE_TRANSFER_NETWORK');
       link.revision = published.revision;
       if (link.dirty === generation) link.dirty = 0;
-      if(current()){delete liveSyncErrors.value[inst.id];recordLiveView(published);if (link.dirty) queueLiveSync(inst);
-      if (manual) notify(t('liveSynced'), 'success', 'live-' + inst.id);}
-      return;
+      delete liveSyncErrors.value[inst.id];delete inst.livePausedStatus;delete liveActionStates.value[inst.id];recordLiveView(published);if (link.dirty) queueLiveSync(inst);
+      if (manual) liveActionSuccess(inst,action);
+      return true;
     }
     if (remote.revision > link.revision || discard) {
-      phase = 'livePhaseDownload';
+      phase = 'livePhaseDownload';if(manual)liveActionPending(inst,action,phase);
       await applyLiveRevision(inst, remote);
-      if(current()){delete liveSyncErrors.value[inst.id];if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);}
+      if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+      inst.liveReviewRequired=false;delete inst.livePausedStatus;delete liveSyncErrors.value[inst.id];delete liveActionStates.value[inst.id];if (liveViews.value[link.id]?.revision > link.revision) queueLiveSync(inst);
+      if(manual)liveActionSuccess(inst,action,'liveApplied');
     } else if(current()) {
-      delete liveSyncErrors.value[inst.id];
-      if(manual)notify(t('liveSynced'), 'success', 'live-' + inst.id);
+      delete liveSyncErrors.value[inst.id];delete inst.livePausedStatus;delete liveActionStates.value[inst.id];
+      if(manual)liveActionSuccess(inst,action);
     }
+    return true;
   } catch (e) {
-    const code=String(e?.message||e);
-    // A snapshot HTTP 403 can mean metadata disappeared after the cached
-    // status. Resolve the real authenticated metadata status once; never
-    // retry writes or recreate a missing pack automatically.
-    if(current() && ['LIVE_FORBIDDEN','LIVE_SNAPSHOT_MISSING','LIVE_CONFLICT'].includes(code)){
+    if(current() && ['LIVE_FORBIDDEN','LIVE_SNAPSHOT_MISSING','LIVE_CONFLICT'].includes(liveFailureCode(e))){
       try{recordLiveView(await liveRequest('live_status',{id:link.id}));}
-      catch(statusError){if(['LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_INVALID_ID','LIVE_AUTH_REQUIRED'].includes(String(statusError?.message||statusError)))e=statusError;}
+      catch(statusError){if(['LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_INVALID_ID','LIVE_AUTH_REQUIRED'].includes(liveFailureCode(statusError)))e=statusError;}
     }
-    if(instById(inst.id)===inst && inst.livePack===link)reportLiveSyncError(inst,e,phase,discard);
+    if(instById(inst.id)===inst && inst.livePack===link)reportLiveSyncError(inst,e,phase,discard,visibleAction);
+    return false;
   } finally {
-    liveTransfers.delete(inst.id);
+    liveWriteLocks.delete(inst.id);liveTransfers.delete(inst.id);
   }
 }
 
+async function preflightLiveLocal(inst,nonempty=false){
+  const info=await invoke('inspect_live_pack_source',{instanceId:inst.id});
+  if(!Number.isSafeInteger(info?.files)||info.files<0||!Number.isSafeInteger(info?.bytes)||info.bytes<0)throw Error('LIVE_RESPONSE_INVALID');
+  if(nonempty&&(!info.files||!info.bytes))throw Error('LIVE_LOCAL_SOURCE_EMPTY');
+  return info;
+}
+async function recoveryClientKey(inst,link){
+  const direct='recover-'+link.id+'-'+inst.id;
+  if(direct.length<=64)return direct;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(direct));
+  return 'recover-'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('').slice(0,56);
+}
+function validRecoveryCandidate(pack,id,inst){return validLivePack(pack,id)&&pack.role==='owner'&&pack.version===inst.version&&pack.loader===inst.loader;}
+async function recoverMissingLivePack(inst,link,account,current){
+  if(link.role!=='owner')throw Error('LIVE_RECOVERY_OWNER');
+  liveActionPending(inst,'recover','livePhaseLocal');
+  const info=await preflightLiveLocal(inst,true);
+  if(!current()||liveFilesBusy(inst))throw Error('LIVE_BUSY');
+  liveActionPending(inst,'recover','livePhaseConfirmRecovery');
+  const accepted=await confirmAction(t('liveRecoverConfirm',{files:info.files,size:fmtSize(info.bytes)}),t('liveRecover'));
+  if(!accepted){liveActionState(inst,'recover','info',t('liveRecoverCancelled'));return false;}
+  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+  if(liveFilesBusy(inst))throw Error('LIVE_BUSY');
+  // Recheck the exact old authenticated pack after the user's confirmation.
+  // A timeout/outage/reappearing old pack must never create a new share.
+  try{
+    const old=await liveRequest('live_status',{id:link.id});recordLiveView(old);throw Error('LIVE_RECOVERY_AVAILABLE');
+  }catch(error){if(liveFailureCode(error)!=='LIVE_PACK_MISSING')throw error;}
+  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+  await preflightLiveLocal(inst,true);
+  const clientKey=await recoveryClientKey(inst,link);
+  let receipt=inst.liveRecoveryReceipt;
+  if(receipt?.fromId!==link.id||receipt?.clientKey!==clientKey)inst.liveRecoveryReceipt={fromId:link.id,clientKey,newId:null,uploadStarted:false,dirty:0};
+  receipt=inst.liveRecoveryReceipt;
+  if(!await persistToDisk(true))throw Error('LIVE_LOCAL_SAVE_FAILED');
+  if(!current()||liveFilesBusy(inst))throw Error('LIVE_BUSY');
+  liveWriteLocks.add(inst.id);liveActionPending(inst,'recover','livePhaseCreate');
+  const created=await liveRequest('live_create',{name:inst.name,version:inst.version,loader:inst.loader,clientKey});
+  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+  if(!validRecoveryCandidate(created,undefined,inst)||created.id===link.id||receipt.newId&&receipt.newId!==created.id)throw Error('LIVE_RECOVERY_UNCERTAIN');
+  receipt.newId=created.id;
+  if(!await persistToDisk(true))throw Error('LIVE_LOCAL_SAVE_FAILED');
+  let candidate=await liveRequest('live_status',{id:created.id});
+  if(!current()||!validRecoveryCandidate(candidate,created.id,inst))throw Error('LIVE_RECOVERY_UNCERTAIN');
+  if(candidate.revision===0){
+    if(candidate.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
+    if(liveFilesBusy(inst))throw Error('LIVE_BUSY');
+    await preflightLiveLocal(inst,true);
+    receipt.uploadStarted=true;receipt.dirty=Number(link.dirty)||0;
+    if(!await persistToDisk(true))throw Error('LIVE_LOCAL_SAVE_FAILED');
+    if(!current()||liveFilesBusy(inst))throw Error('LIVE_BUSY');
+    liveActionPending(inst,'recover','livePhaseUpload');
+    let uploadError=null;
+    try{checkedLivePublication(await invoke('publish_live_pack',{transfer:{...liveTransferArgs(inst,0),packId:created.id,requireExisting:true,requireNonEmpty:true}}),created.id,0)}catch(e){uploadError=e;}
+    if(!current())throw Error('LIVE_TRANSFER_NETWORK');
+    // Only read after an ambiguous acknowledgement. Never re-PUT a new head.
+    try{candidate=await liveRequest('live_status',{id:created.id});}catch(e){throw uploadError||e;}
+    if(uploadError&&!(validRecoveryCandidate(candidate,created.id,inst)&&candidate.revision===1&&candidate.snapshotAvailable===true))throw uploadError;
+  }
+  if(!current()||!validRecoveryCandidate(candidate,created.id,inst)||candidate.revision!==1||candidate.snapshotAvailable!==true||receipt.uploadStarted!==true)throw Error('LIVE_RECOVERY_UNCERTAIN');
+  // The old link has survived every preceding failure. Only verified new
+  // server metadata and a durable local commit can replace it now.
+  const next={id:candidate.id,endpoint:account.endpoint,login:account.login,revision:candidate.revision,role:'owner',dirty:(Number(link.dirty)||0)===receipt.dirty?0:Math.max(1,Number(link.dirty)||0)};
+  inst.livePack=next;delete inst.liveRecoveryReceipt;
+  if(!await persistToDisk(true)){
+    if(instById(inst.id)===inst&&inst.livePack.id===next.id){inst.livePack=link;inst.liveRecoveryReceipt=receipt;}
+    throw Error('LIVE_LOCAL_SAVE_FAILED');
+  }
+  if(instById(inst.id)===inst&&inst.livePack.id===next.id){inst.liveReviewRequired=false;delete inst.livePausedStatus;delete liveSyncErrors.value[inst.id];recordLiveView(candidate);liveActionSuccess(inst,'recover','liveRecovered',{recovered:true});}
+  return true;
+}
+async function publishLocalLivePack(inst){
+  inst=instById(inst?.id);if(!sharedPackEnabled(inst))return false;
+  const link=inst.livePack;let action=liveSyncErrors.value[inst.id]?.code==='LIVE_PACK_MISSING'&&link.role==='owner'?'recover':'publish',phase='livePhaseStatus';
+  const unavailable=liveUnavailable(inst);
+  if(unavailable||liveActionLocked(inst)||liveFilesBusy(inst)){reportLiveSyncError(inst,unavailable||'LIVE_BUSY',phase,false,action);return false;}
+  const account=requireLiveSession(inst),current=()=>sameLiveSession(account)&&instById(inst.id)===inst&&inst.livePack===link&&sharedPackEnabled(inst);
+  liveTransfers.add(inst.id);liveActionPending(inst,action,phase);
+  try{
+    let remote;
+    try{remote=await liveRequest('live_status',{id:link.id});}
+    catch(e){
+      if(liveFailureCode(e)!=='LIVE_PACK_MISSING'||!current())throw e;
+      reportLiveSyncError(inst,e,phase,false);
+      action='recover';return await recoverMissingLivePack(inst,link,account,current);
+    }
+    if(!current())throw Error('LIVE_TRANSFER_NETWORK');recordLiveView(remote);action='publish';
+    function validateRemote(p){
+      if(!['owner','editor'].includes(p.role))throw Error('LIVE_FORBIDDEN');
+      if(p.revision<link.revision)throw Error('LIVE_REVISION_REGRESSED');
+      if(p.revision!==link.revision)throw Error('LIVE_CONFLICT');
+      if(p.version!==inst.version||p.loader!==inst.loader)throw Error('LIVE_PROFILE_CONFLICT');
+      if(p.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
+    }
+    validateRemote(remote);
+    if(inst.liveReviewRequired){
+      if(!await confirmAction(t('liveModePublishConfirm'),t('livePublish'))){liveActionState(inst,action,'info',t('liveModeReview'));return false;}
+      if(!current())throw Error('LIVE_TRANSFER_NETWORK');remote=await liveRequest('live_status',{id:link.id});if(!current())throw Error('LIVE_TRANSFER_NETWORK');validateRemote(remote);recordLiveView(remote);
+    }
+    if(liveFilesBusy(inst))throw Error('LIVE_BUSY');
+    phase='livePhaseLocal';liveActionPending(inst,action,phase);await preflightLiveLocal(inst);
+    if(!current()||liveFilesBusy(inst))throw Error('LIVE_BUSY');
+    phase='livePhaseUpload';liveActionPending(inst,action,phase);liveWriteLocks.add(inst.id);
+    const generation=link.dirty;
+    const published=checkedLivePublication(await invoke('publish_live_pack',{transfer:{...liveTransferArgs(inst,remote.revision),requireExisting:true}}),link.id,remote.revision);
+    if(!current())throw Error('LIVE_TRANSFER_NETWORK');link.revision=published.revision;if(link.dirty===generation)link.dirty=0;
+    inst.liveReviewRequired=false;delete inst.livePausedStatus;delete liveSyncErrors.value[inst.id];recordLiveView(published);if(link.dirty)queueLiveSync(inst);liveActionSuccess(inst,action,'livePublished');return true;
+  }catch(error){
+    if(instById(inst.id)===inst&&inst.livePack===link)reportLiveSyncError(inst,error,liveActionStates.value[inst.id]?.phase||phase,false,action);
+    return false;
+  }finally{liveWriteLocks.delete(inst.id);liveTransfers.delete(inst.id);}
+}
+
+function checkedLiveHistory(pack,link){
+  if(!validLivePack(pack,link.id)||!Array.isArray(pack.history)||pack.history.some(e=>!e||!Number.isSafeInteger(e.revision)||e.revision<1||e.revision>pack.revision))throw Error('LIVE_RESPONSE_INVALID');
+  return pack.history;
+}
 async function openLiveHistory(inst) {
-  const dialog = reactive({ inst, busy: true, error: '', entries: [], head: 0, selected: null });
+  inst=instById(inst?.id);if(!sharedPackEnabled(inst)||liveActionLocked(inst)||liveToggleBusy.has(inst.id))return;
+  liveReadLocks.add(inst.id);
+  const link=inst.livePack,dialog = reactive({ inst, link, busy: true, error: '', entries: [], head: 0, selected: null, role:'' });
   liveHistory.value = dialog;
   try {
-    const pack = await liveRequest('live_history', { id: inst.livePack.id });
-    recordLiveView(pack);
-    dialog.head = pack.revision;
-    dialog.entries = pack.history;
+    const account=requireLiveSession(inst);
+    const pack = await liveRequest('live_history', { id: link.id });
+    if(liveHistory.value!==dialog||instById(inst.id)!==inst||inst.livePack!==link||!sharedPackEnabled(inst)||!sameLiveSession(account))throw Error('LIVE_TRANSFER_NETWORK');
+    dialog.entries = checkedLiveHistory(pack,link);
+    recordLiveView(pack);dialog.head = pack.revision;dialog.role=pack.role;
   } catch (error) {
     dialog.error = liveError(error);
+    if(liveFailureCode(error)==='LIVE_PACK_MISSING'&&instById(inst.id)===inst&&inst.livePack===link)reportLiveSyncError(inst,error,'livePhaseStatus',false);
   } finally {
-    dialog.busy = false;
+    dialog.busy = false;liveReadLocks.delete(inst.id);
   }
 }
-
 async function rollbackLiveHistory() {
-  const dialog = liveHistory.value;
-  const inst = dialog?.inst;
-  if (!inst?.livePack || !dialog.selected || dialog.busy || liveTransfers.has(inst.id)) return;
-  if (inst.livePack.dirty || isRunning(inst.id) || busyCount.value) {
-    dialog.error = t(inst.livePack.dirty ? 'liveRollbackDirty' : 'liveBusy');
-    return;
-  }
-  dialog.busy = true;
-  dialog.error = '';
+  const dialog = liveHistory.value,inst=dialog?.inst,link=dialog?.link;
+  if (!link || !sharedPackEnabled(inst) || inst.liveReviewRequired || !dialog.selected || dialog.busy || instById(inst.id)!==inst || inst.livePack!==link || dialog.role!=='owner'||!dialog.entries.some(e=>e.revision===dialog.selected)) return;
+  if (link.dirty || liveActionLocked(inst)||liveFilesBusy(inst)) {dialog.error=t(link.dirty?'liveRollbackDirty':'liveBusy');return;}
+  dialog.busy = true;dialog.error = '';liveReadLocks.add(inst.id);liveWriteLocks.add(inst.id);
   try {
-    const pack = await liveRequest('live_rollback', {
-      id: inst.livePack.id, revision: dialog.selected, expectedRevision: dialog.head,
-    });
-    recordLiveView(pack);
-    dialog.entries = pack.history;
-    dialog.head = pack.revision;
-    dialog.selected = null;
-    await syncLivePack(inst, false, true);
-  } catch (error) {
-    dialog.error = liveError(error);
-  } finally {
-    dialog.busy = false;
-  }
+    const account=requireLiveSession(inst);
+    const pack = await liveRequest('live_rollback', {id:link.id,revision:dialog.selected,expectedRevision:dialog.head});
+    if(instById(inst.id)!==inst||inst.livePack!==link||!sharedPackEnabled(inst)||!sameLiveSession(account))throw Error('LIVE_TRANSFER_NETWORK');
+    dialog.entries=checkedLiveHistory(pack,link);recordLiveView(pack);dialog.head=pack.revision;dialog.role=pack.role;dialog.selected=null;
+    liveReadLocks.delete(inst.id);
+    if(!await syncLivePack(inst,false,true)&&liveHistory.value===dialog)dialog.error=liveActionStates.value[inst.id]?.details||t('liveServerError');
+  } catch (error) {dialog.error=liveError(error);} finally {dialog.busy=false;liveReadLocks.delete(inst.id);liveWriteLocks.delete(inst.id);}
 }
 
 const postWriteReads = createPostWriteReads();
@@ -1566,7 +1783,7 @@ async function applyLiveRevision(inst, remote) {
     inst.loader = remote.loader;
     invalidateUpdatesCache(inst.id);
     scannedInstances.delete(inst.id);
-    notify(t('liveApplied'), 'success', 'live-' + inst.id);
+    liveNotify(inst,t('liveApplied'),'success');
   }, () => { liveApplyCount.value--; }, valid=>refreshWrittenMetadata(inst,valid,true), e=>notify(e,'error'));
 }
 
@@ -1574,66 +1791,95 @@ async function resumeLivePacks() {
   const session=liveConnection;
   for (const inst of instances.value) {
     if(!sameLiveSession(session)||events.signal.aborted)return;
-    if (!inst.livePack || !liveReady(inst)) continue;
-    const link=inst.livePack;
+    if (!sharedPackEnabled(inst) || inst.liveReviewRequired || !liveReady(inst)||liveActionLocked(inst)) continue;
+    const link=inst.livePack;liveReadLocks.add(inst.id);
     try {
       const pack=await liveRequest('live_status',{id:link.id});
-      if(!sameLiveSession(session)||instById(inst.id)!==inst||inst.livePack!==link)continue;
+      if(!sameLiveSession(session)||instById(inst.id)!==inst||inst.livePack!==link||!sharedPackEnabled(inst))continue;
       recordLiveView(pack);
       if(link.dirty&&pack.storageWritable===false)reportLiveSyncError(inst,'LIVE_STORAGE_UNAVAILABLE','livePhaseStatus',false);
       else queueLiveSync(inst);
     } catch(e) {
-      if(sameLiveSession(session)&&instById(inst.id)===inst&&inst.livePack===link)
+      if(sameLiveSession(session)&&instById(inst.id)===inst&&inst.livePack===link&&sharedPackEnabled(inst))
         reportLiveSyncError(inst,e,'livePhaseStatus',false);
-    }
+    }finally{liveReadLocks.delete(inst.id);}
     // A reconnect may have many linked packs; stay below the server's
     // per-socket burst limit and never send a batch on a replacement socket.
     await new Promise(resolve=>setTimeout(resolve,350));
   }
 }
 
-async function ensureLiveCode(inst) {
-  requireLiveSession(inst);
-  const pending = liveCreating.get(inst.id);
-  if (pending) return pending;
-  if(liveTransfers.has(inst.id))throw Error('LIVE_BUSY');
-  const publication = publishLiveCode(inst);
-  liveCreating.set(inst.id, publication);
-  try {
-    return await publication;
-  } finally {
-    liveCreating.delete(inst.id);
+async function ensureLiveCode(inst,enable=false) {
+  inst=instById(inst?.id);if(!inst)throw Error('LIVE_BUSY');
+  if(inst.livePack&&!sharedPackEnabled(inst)&&!enable)throw Error('LIVE_SHARING_PAUSED');
+  if(!inst.livePack&&!enable){
+    if(!await confirmAction(t('liveModeCreateConfirm'),t('liveModeOn')))return null;
+    enable=true;
   }
+  requireLiveSession(inst,enable);
+  const pending = liveCreating.get(inst.id);if(pending)return pending;
+  if(liveTransfers.has(inst.id)||liveReadLocks.has(inst.id))throw Error('LIVE_BUSY');
+  const publication=publishLiveCode(inst,enable);liveCreating.set(inst.id,publication);liveWriteLocks.add(inst.id);
+  try{return await publication;}finally{liveCreating.delete(inst.id);liveWriteLocks.delete(inst.id);}
 }
-
-async function publishLiveCode(inst) {
-  inst=instById(inst?.id);
-  if(!inst)throw Error('LIVE_BUSY');
-  const account=requireLiveSession(inst);
-  const current=()=>sameLiveSession(account)&&instById(inst.id)===inst;
-  if (!inst.livePack) {
-    const pack = await liveRequest('live_create', {
-      name: inst.name, version: inst.version, loader: inst.loader,
-    });
+async function publishLiveCode(inst,enable=false) {
+  inst=instById(inst?.id);if(!inst)throw Error('LIVE_BUSY');
+  const account=requireLiveSession(inst,enable),current=()=>sameLiveSession(account)&&instById(inst.id)===inst&&(enable||sharedPackEnabled(inst));
+  if(!inst.livePack){
+    const raw='share-'+inst.id,clientKey=raw.length<=64?raw:'share-'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),x=>x.toString(16).padStart(2,'0')).join('').slice(0,58);
     if(!current())throw Error('LIVE_TRANSFER_NETWORK');
-    trackLivePack(inst, pack, 0);
+    const pack=await liveRequest('live_create',{name:inst.name,version:inst.version,loader:inst.loader,clientKey});
+    if(!current()||!validRecoveryCandidate(pack,undefined,inst)||pack.revision!==0)throw Error('LIVE_RECOVERY_UNCERTAIN');
+    trackLivePack(inst,pack,0,false);inst.liveEnablePending=true;
+    if(!await persistToDisk(true))throw Error('LIVE_LOCAL_SAVE_FAILED');
   }
-  const link = inst.livePack;
-  let pack = await liveRequest('live_status', { id: link.id });
-  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
-  recordLiveView(pack);
-  if (pack.role !== 'owner') throw new Error(t('liveOwnerOnly'));
+  const link=inst.livePack;let pack=await liveRequest('live_status',{id:link.id});
+  if(!current()||inst.livePack!==link)throw Error('LIVE_TRANSFER_NETWORK');recordLiveView(pack);
+  if(pack.role!=='owner')throw Error('LIVE_FORBIDDEN');
   if(pack.revision<link.revision)throw Error('LIVE_REVISION_REGRESSED');
   if(pack.revision>0&&pack.snapshotAvailable===false)throw Error('LIVE_SNAPSHOT_MISSING');
   if(pack.storageWritable===false)throw Error('LIVE_STORAGE_UNAVAILABLE');
-  if (!pack.revision) {
-    pack = await invoke('publish_live_pack', { transfer: liveTransferArgs(inst, 0) });
-    link.revision = pack.revision;
+  if(!pack.revision){
+    if(inst.liveReviewRequired&&!inst.liveEnablePending)throw Error('LIVE_REVIEW_REQUIRED');
+    if(liveFilesBusy(inst)||pack.version!==inst.version||pack.loader!==inst.loader)throw Error('LIVE_PROFILE_CONFLICT');
+    inst.liveEnableUploadStarted=true;if(!await persistToDisk(true))throw Error('LIVE_LOCAL_SAVE_FAILED');
+    if(!current()||inst.livePack!==link)throw Error('LIVE_TRANSFER_NETWORK');
+    const published=checkedLivePublication(await invoke('publish_live_pack',{transfer:liveTransferArgs(inst,0,enable)}),link.id,0);
+    if(!current()||inst.livePack!==link)throw Error('LIVE_TRANSFER_NETWORK');pack=published;link.revision=pack.revision;
   }
-  if(!current())throw Error('LIVE_TRANSFER_NETWORK');
-  recordLiveView(pack);
-  if(!validLivePack(pack,link.id)||!validLiveInvite(pack.invite)||pack.revision===0)throw Error('LIVE_INVITE_UNAVAILABLE');
-  return `MCL2:${pack.id}:${pack.invite}`;
+  if(inst.liveEnablePending){
+    if(!inst.liveEnableUploadStarted||pack.revision!==1||pack.snapshotAvailable!==true)throw Error('LIVE_RECOVERY_UNCERTAIN');
+    const wasRevision=link.revision;link.revision=pack.revision;inst.sharedEnabled=true;inst.liveReviewRequired=false;delete inst.liveEnablePending;delete inst.liveEnableUploadStarted;
+    if(!await persistToDisk(true)){inst.sharedEnabled=false;inst.liveReviewRequired=true;inst.liveEnablePending=true;inst.liveEnableUploadStarted=true;link.revision=wasRevision;throw Error('LIVE_LOCAL_SAVE_FAILED');}
+    delete liveSyncErrors.value[inst.id];
+  }
+  if(!current()||!sharedPackEnabled(inst)||!validLivePack(pack,link.id)||!validLiveInvite(pack.invite)||pack.revision===0)throw Error('LIVE_INVITE_UNAVAILABLE');
+  recordLiveView(pack);return `MCL2:${pack.id}:${pack.invite}`;
+}
+async function toggleSharedPack(inst){
+  inst=instById(inst?.id);if(!inst||liveModeLocked(inst))return;
+  liveToggleBusy.add(inst.id);liveReviewChecked.delete(inst.id);
+  try{
+    const before={sharedEnabled:inst.sharedEnabled,liveReviewRequired:inst.liveReviewRequired,livePausedStatus:inst.livePausedStatus,dirty:inst.livePack?.dirty},link=inst.livePack;
+    if(sharedPackEnabled(inst)){
+      clearTimeout(liveTimers.get(inst.id));liveTimers.delete(inst.id);dismissLiveToast(inst);
+      const previous=liveSyncErrors.value[inst.id];if(previous?.code&&previous.packId===link.id)inst.livePausedStatus={code:previous.code,phase:previous.phase,discard:!!previous.discard,packId:link.id};
+      // Even external edits while local cannot be observed reliably. Retain
+      // the original revision; require explicit local-vs-server review.
+      inst.sharedEnabled=false;inst.liveReviewRequired=true;link.dirty=Math.max(1,Number(link.dirty)||0);delete liveActionStates.value[inst.id];
+    }else if(link&&!inst.liveEnablePending){
+      inst.sharedEnabled=true;inst.liveReviewRequired=true;link.dirty=Math.max(1,Number(link.dirty)||0);
+      const prior=inst.livePausedStatus;if(!liveSyncErrors.value[inst.id]&&prior?.packId===link.id&&/^LIVE_[A-Z_]+$/.test(prior.code||''))liveSyncErrors.value[inst.id]={...prior,details:liveError(prior.code)};
+      liveActionState(inst,'toggle','info',t('liveModeReview'));
+    }else{
+      if(!await confirmAction(t('liveModeCreateConfirm'),t('liveModeOn'))){liveActionState(inst,'toggle','info',t('liveModeCreateCancelled'));return;}
+      liveActionPending(inst,'toggle','livePhaseCreate');await ensureLiveCode(inst,true);liveActionSuccess(inst,'toggle','liveModeSaved');return;
+    }
+    if(!await persistToDisk(true)){
+      inst.sharedEnabled=before.sharedEnabled;inst.liveReviewRequired=before.liveReviewRequired;if(before.livePausedStatus===undefined)delete inst.livePausedStatus;else inst.livePausedStatus=before.livePausedStatus;if(link)link.dirty=before.dirty;
+      throw Error('LIVE_LOCAL_SAVE_FAILED');
+    }
+  }catch(error){liveActionFailure(inst,'toggle',error);liveNotify(inst,liveError(error),'error');}finally{liveToggleBusy.delete(inst.id);}
 }
 
 async function importLiveCode(code) {
@@ -1643,9 +1889,11 @@ async function importLiveCode(code) {
   shareBusy.value = true;
   try {
     const account=requireLiveSession();
+    const paused=instances.value.find(inst=>inst.livePack?.id===match[1]&&!sharedPackEnabled(inst)&&liveLinkMatch(inst.livePack,account));
+    if(paused){go('instance',{id:paused.id,tab:'options'});showCreate.value=false;shareInput.value='';liveActionState(paused,'toggle','info',t('liveModePaused'));return true;}
     const pack = await liveRequest('live_join', { id: match[1], invite: match[2] });
     if(!sameLiveSession(account))throw Error('LIVE_TRANSFER_NETWORK');
-    const existing = instances.value.find(inst => inst.livePack?.id === pack.id && liveReady(inst));
+    const existing = instances.value.find(inst => inst.livePack?.id === pack.id && liveLinkMatch(inst.livePack,account));
     recordLiveView(pack);
     if (existing) {
       go('instance', { id: existing.id, tab: 'content' });
@@ -1677,9 +1925,10 @@ async function importLiveCode(code) {
 }
 
 async function changeLiveRole(inst, login, role) {
-  try {
-    recordLiveView(await liveRequest('live_role', { id: inst.livePack.id, login, role }));
-  } catch (e) { notify(String(e), 'error'); }
+  inst=instById(inst?.id);if(!sharedPackEnabled(inst)||liveActionLocked(inst)||liveToggleBusy.has(inst.id)||inst.liveReviewRequired)return;
+  const link=inst.livePack;liveReadLocks.add(inst.id);
+  try {const account=requireLiveSession(inst);const pack=await liveRequest('live_role',{id:link.id,login,role});if(sharedPackEnabled(inst)&&instById(inst.id)===inst&&inst.livePack===link&&sameLiveSession(account))recordLiveView(pack);}
+  catch(e){liveNotify(inst,liveError(e),'error');}finally{liveReadLocks.delete(inst.id);}
 }
 
 const keyForShare = (value) => String(value || '').trim().toLowerCase();
@@ -1706,6 +1955,7 @@ function pushBuildSync(inst) {
     }, 650));
     return;
   }
+  if(!sharedPackEnabled(inst)||inst.liveReviewRequired){inst.liveReviewRequired=true;inst.livePack.dirty=(Number(inst.livePack.dirty)||0)+1;return;}
   const view = liveViews.value[inst.livePack.id];
   if (view?.role === 'viewer' || (!view && !['owner', 'editor'].includes(inst.livePack.role))) return;
   inst.livePack.dirty = (inst.livePack.dirty || 0) + 1;
@@ -1791,11 +2041,11 @@ async function drainLegacyInbox(){
 }
 async function copyShareCode(inst) {
   try {
-    const code = await ensureLiveCode(inst);
+    const code = await ensureLiveCode(inst);if(!code)return;
     await navigator.clipboard.writeText(code);
     notify(t('liveCopied'), 'success');
   } catch (e) {
-    notify(liveError(e), 'error', 'live-transfer');
+    if(instById(inst?.id)===inst){liveActionFailure(inst,'toggle',e);liveNotify(inst,liveError(e),'error');}else notify(liveError(e),'error','live-transfer');
   }
 }
 async function importShareCode(codeArg, fromOwner = '') {
@@ -2110,7 +2360,7 @@ function friendsConnect() {
     if(m.t==='live_changed'){
       if(!fHelloAcked||!validLivePack(m.pack)||!liveReady())return;
       recordLiveView(m.pack);
-      for(const inst of instances.value)if(inst.livePack?.id===m.pack?.id&&(inst.livePack.dirty||inst.livePack.revision<m.pack.revision))queueLiveSync(inst);
+      for(const inst of instances.value)if(sharedPackEnabled(inst)&&!inst.liveReviewRequired&&inst.livePack?.id===m.pack?.id&&(inst.livePack.dirty||inst.livePack.revision<m.pack.revision))queueLiveSync(inst);
       return;
     }
     if(m.t==='state'){
@@ -2190,7 +2440,7 @@ watch([shareBusy,activeIds,busyCount,liveApplyCount],()=>{if(!shareBusy.value&&!
 watch([activeIds, busyCount], () => {
   if (busyCount.value) return;
   for (const inst of instances.value) {
-    if (inst.livePack && (inst.livePack.dirty || liveViews.value[inst.livePack.id]?.revision > inst.livePack.revision)) {
+    if (sharedPackEnabled(inst) && !inst.liveReviewRequired && (inst.livePack.dirty || liveViews.value[inst.livePack.id]?.revision > inst.livePack.revision)) {
       queueLiveSync(inst);
     }
   }
@@ -2223,8 +2473,8 @@ async function sendBuildToFriend(f, instOverride = null) {
   try {
     const channel=fws;
     if(friendsStatus.value!=='online'||channel?.readyState!==1){notify(t('friendsStatus_error'),'error');return;}
-    const code = await ensureLiveCode(inst);
-    if(channel!==fws){notify(t('friendsStatus_error'),'error');return;}
+    const code = await ensureLiveCode(inst);if(!code)return;
+    if(channel!==fws||!sharedPackEnabled(inst)){notify(t('friendsStatus_error'),'error');return;}
     const queued=sendSocialAction({
       t: 'share', to: f.name, code, instName: inst.name, mcVersion: inst.version,
       loader: inst.loader, modsCount: Object.keys(inst.installedFiles || {}).length,
@@ -2306,7 +2556,7 @@ async function duplicateCurrentInstance(inst) {
     instances.value.push({
       ...JSON.parse(JSON.stringify(inst)),
       id: nid,
-      livePack: undefined,
+      livePack: undefined,liveRecoveryReceipt:undefined,sharedEnabled:false,liveReviewRequired:false,livePausedStatus:undefined,liveEnablePending:undefined,liveEnableUploadStarted:undefined,
       syncId: undefined,
       syncFrom: undefined,
       syncedTo: undefined,
@@ -2350,11 +2600,13 @@ async function exportCurrentMrpack(inst) {
 const importDirPath = ref('');
 async function openImportStep() {
   createStep.value = 'import';
+  void onLoaderChange(newInst.value);
   if (!importDirPath.value) {
     try { importDirPath.value = await invoke('get_default_mc_dir'); } catch { /* ignore */ }
   }
 }
 async function runImportInstance() {
+  if(loadingVersions.value)return;
   const src = importDirPath.value.trim();
   if (!src) return;
   const id = newId();
@@ -2425,7 +2677,7 @@ async function installPreLaunchDepsAndPlay() {
 }
 function launchInputsBlocked(){return bootPending.value || !homeDataReady.value || !diskReady || savingVersion.value || !!backingUpWorld.value || !!modOperation.value || liveApplyCount.value>0}
 async function play(inst, serverOverride = '', skipDepCheck = false, confirmVersion = null) {
-  if (!inst || inst.installing || launchInputsBlocked() || isRunning(inst.id)) return;
+  if (!inst || inst.installing || launchInputsBlocked() || isRunning(inst.id) || hasLocalContentWrite(inst.id)) return;
   const id = inst.id;
   const operation = newId();
   launches[id] = { operation, rpcGame: { name: inst.name, version: inst.version, loader: inst.loader }, phase: 'checking', sent: false, stopped: false, spawned: false };
@@ -2453,17 +2705,18 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
     crashDismissed.value = { ...crashDismissed.value, [id]: false };
     launch.phase = 'preparing';
     launch.sent = true;
+    const launchPerformance=effectivePerformance(settings.value,inst);
+    const launchSpec=specOf(inst);
     const outcome = await invoke('launch_instance', {
       operation, confirmVersion, concurrency: downloadLimit(settings.value.maxConcurrentDownloads),
-      spec: specOf(inst),
+      spec: launchSpec,
       username: activeUsername.value.trim() || 'Steve',
       instanceId: inst.id,
-      memoryMb: memory(Number(inst.memoryMb || settings.value.memoryMb)),
-      javaPath: inst.javaPath || settings.value.javaPath || '',
+      memoryMb: launchPerformance.memoryMb,
+      javaPath: launchPerformance.javaPath,
       sharedData: settings.value.sharedData !== false,
       launchOpts: {
-        jvm_args: inst.jvmArgs || settings.value.defaultJvmArgs || '',
-        env_vars: settings.value.defaultEnvVars || '',
+        ...launchPerformance.launchOpts,
         win_width: Number(inst.winWidth) || null,
         win_height: Number(inst.winHeight) || null,
         server_address: serverOverride || inst.serverAddress || '',
@@ -2474,6 +2727,7 @@ async function play(inst, serverOverride = '', skipDepCheck = false, confirmVers
     });
     if (outcome.started != null) {
       sessionTime(inst, outcome);
+      if(instById(id)===inst)rememberWorkingPerformance(inst,launchPerformance,outcome,launchSpec);
       persistToDisk(true);
     }
     if (outcome.error) throw new Error(outcome.error);
@@ -2573,7 +2827,7 @@ function safeSvg(source) {
   }
   return root.outerHTML;
 }
-const tagIcons = ref({});
+const tagIcons = shallowRef({});
 const allHitTags = (hit) => (hit.display_categories?.length ? hit.display_categories : hit.categories || [])
   .filter(c => !HIDDEN_TAGS.has(c));
 const visibleTags = (hit) => allHitTags(hit).slice(0, 4);
@@ -2589,11 +2843,12 @@ function envLabel(h) {
 /* ------------------------------------------------------------------ */
 /* Tags (game versions, categories, loaders)                           */
 /* ------------------------------------------------------------------ */
-const gameVersions = ref([]);
-const categoryTags = ref([]);
-const loaderTags = ref([]);
-const mcList = ref([]);
-const mcCache = Object.create(null);
+const gameVersions = shallowRef([]);
+const categoryTags = shallowRef([]);
+const loaderTags = shallowRef([]);
+const mcList = shallowRef([]);
+const mcReads=createMetadataReads(loader=>invoke('get_mc_versions',{loader}),{cacheable:(_loader,versions)=>versions.length>0});
+let mcListLoader=null;
 const mcRequest = generation();
 const loadingVersions = ref(false);
 const releaseVersions = computed(() => {
@@ -2605,15 +2860,19 @@ const releaseVersions = computed(() => {
 async function loadMcVersions(loader) {
   const current = mcRequest();
   loadingVersions.value = true;
+  if(mcListLoader!==loader){mcListLoader=loader;mcList.value=[];}
   try {
-    if (!mcCache[loader]) mcCache[loader] = await invoke('get_mc_versions', { loader });
-    if (!current()) return false;
-    mcList.value = mcCache[loader];
+    const versions=await mcReads.get(loader);
+    if (!current()||events.signal.aborted) return false;
+    mcList.value=versions;
     return true;
   } catch (e) {
-    if (current()) {
+    if (current()&&!events.signal.aborted) {
       mcList.value = [];
       notify(t('errLoadVersions', { e }), 'error');
+      // Preserve the established offline/version fallback without making
+      // an ordinary Home launch fetch every catalog filter.
+      if(!gameVersions.value.length)void loadTags();
     }
     return false;
   } finally { if (current()) loadingVersions.value = false; }
@@ -2628,17 +2887,30 @@ watch(showSnapshots, () => {
   const target = newInst.value;
   if (target && releaseVersions.value.length && !releaseVersions.value.includes(target.version)) target.version = releaseVersions.value[0];
 });
-async function loadTags() {
-  const get = (kind) => invoke('get_tags', { kind }).catch(() => []);
-  const [gv, cat, ld] = await Promise.all([get('game_version'), get('category'), get('loader')]);
-  gameVersions.value = gv;
-  categoryTags.value = cat;
-  loaderTags.value = ld;
-  const icons = {};
-  [...cat, ...ld].forEach(item => { const s = safeSvg(item.icon); if (s) icons[item.name] = s; });
-  tagIcons.value = icons;
-  if (!gv.length) notify(t('errLoadFilters'), 'error');
+const tagReads=createMetadataReads(kind=>invoke('get_tags',{kind}),{limit:3,cacheable:(kind,rows)=>kind!=='game_version'||rows.length>0});
+let tagsFlight=null;
+function loadTags({warn=false}={}){
+  if(!tagsFlight){
+    tagsFlight=Promise.all(['game_version','category','loader'].map(kind=>tagReads.get(kind).catch(()=>null))).then(([gv,cat,ld])=>{
+      if(events.signal.aborted)return false;
+      const changed=(cat!==null&&cat!==categoryTags.value)||(ld!==null&&ld!==loaderTags.value);
+      if(gv!==null)gameVersions.value=gv;
+      if(cat!==null)categoryTags.value=cat;
+      if(ld!==null)loaderTags.value=ld;
+      if(changed){
+        const icons={};
+        for(const item of [...categoryTags.value,...loaderTags.value]){const svg=safeSvg(item.icon);if(svg)icons[item.name]=svg;}
+        tagIcons.value=icons;
+      }
+      return gameVersions.value.length>0;
+    }).finally(()=>{tagsFlight=null;});
+  }
+  return tagsFlight.then(ok=>{
+    if(!ok&&warn&&!events.signal.aborted&&route.value.name==='browse')notify(t('errLoadFilters'),'error');
+    return ok;
+  });
 }
+watch(()=>route.value.name,page=>{if(['project','instance'].includes(page))void loadTags();},{flush:'post'});
 
 /* ------------------------------------------------------------------ */
 /* Browse (Discover content)                                           */
@@ -2658,6 +2930,33 @@ watch(lang, () => {
   }
 });
 const query = ref('');
+const catalogResults=ref(null),catalogSearchInput=ref(null),catalogMenuTrigger=ref(null),catalogSearchTrigger=ref(null),catalogMenuPanel=ref(null);
+const catalogSearchOpen=ref(false),catalogMenuOpen=ref(false);
+function closeCatalogHeader(restore=false){
+  const button=catalogSearchOpen.value?catalogSearchTrigger.value:catalogMenuTrigger.value;
+  catalogSearchOpen.value=catalogMenuOpen.value=false;
+  if(restore)nextTick(()=>button?.focus({preventScroll:true}));
+}
+function toggleCatalogSearch(force=false){
+  if(catalogSearchOpen.value&&!force){closeCatalogHeader(true);return;}
+  catalogResults.value?.backToResults(false);
+  catalogMenuOpen.value=false;catalogSearchOpen.value=true;
+  nextTick(()=>catalogSearchInput.value?.focus({preventScroll:true}));
+}
+function toggleCatalogMenu(){
+  if(catalogMenuOpen.value){closeCatalogHeader(true);return;}
+  catalogSearchOpen.value=false;catalogMenuOpen.value=true;
+  nextTick(()=>catalogMenuPanel.value?.querySelector('select,button')?.focus({preventScroll:true}));
+}
+function catalogOutside(e){
+  if(!e.target?.closest?.('.cat-floating-head'))closeCatalogHeader(false);
+}
+function catalogHeaderEscape(e){
+  if(!catalogSearchOpen.value&&!catalogMenuOpen.value)return;
+  e.preventDefault();e.stopPropagation();closeCatalogHeader(true);
+}
+watch(()=>route.value.name,name=>{if(name!=='browse')closeCatalogHeader(false);});
+
 const serverSource = ref('all');
 const localServerSearch = computed(() => projectType.value === 'minecraft_java_server'
   && ['planet', 'saved'].includes(serverSource.value));
@@ -2943,7 +3242,8 @@ const openSec = ref({ v: true });
 const targetId = ref(load('mcl.selected', null));
 const targetInstance = computed(() => instById(targetId.value) || activeInstance.value);
 let browseReady = false;
-let tagsPromise = Promise.resolve();
+let browseLoadGeneration=0;
+const preparingBrowse=ref(false);
 
 const currentType = computed(() => PROJECT_TYPES.value.find(item => item.id === projectType.value));
 const canInstallHere = computed(() => !!currentType.value?.folder);
@@ -3012,10 +3312,22 @@ function scheduleSearch() {
 }
 let cisServerCache = null;
 let cisServerCacheKey = '';
+let browseResultsType='';
+const catalogReads=new Map();
+// Coalesce only identical *pending* read-only provider requests. Don't cache
+// completed search results or let an old query commit into a newer view.
+function readCatalogHits(args){
+ const key=JSON.stringify(args),pending=catalogReads.get(key);
+ if(pending)return pending;
+ const task=Promise.resolve().then(()=>invoke('search_mods',args)).finally(()=>{if(catalogReads.get(key)===task)catalogReads.delete(key)});
+ catalogReads.set(key,task);return task;
+}
 async function searchMods() {
-  const seq = ++searchSeq;
+  const seq = ++searchSeq,type=projectType.value;
   browseLoadError.value=''; loadingHits.value = true;
-  hits.value=[]; totalHits.value=0;
+  // Same-kind results stay mounted and inert behind the explicit busy state
+  // until the authoritative response arrives. Changed type/error clears them.
+  if(browseResultsType!==type){hits.value=[];totalHits.value=0}
   try {
     const isSrv = projectType.value === 'minecraft_java_server';
     const facets = buildFacets();
@@ -3026,7 +3338,7 @@ async function searchMods() {
       const matches = list.filter(matchesServer);
       const size = Number(limit.value);
       hits.value = matches.slice(page.value * size, (page.value + 1) * size);
-      totalHits.value = matches.length;
+      totalHits.value = matches.length;browseResultsType=type;
       if (!saved) loadServerMeta(hits.value);
       return;
     }
@@ -3035,7 +3347,7 @@ async function searchMods() {
       if (!cisServerCache || cisServerCacheKey !== cacheKey) {
         const queries = ['funtime', 'снг', 'aormio', 'prostotrainer', 'майнкрафт', 'анархия', 'гриф', 'выживание', 'сервер'];
         const results = await Promise.all(
-          queries.map(q => invoke('search_mods', { query: q, facets, index: 'follows', limit: 15, offset: 0 }).catch(() => ({ hits: [] })))
+          queries.map(q => readCatalogHits({ query: q, facets, index: 'follows', limit: 15, offset: 0 }).catch(() => ({ hits: [] })))
         );
         if (seq !== searchSeq) return;
         const byId = new Map();
@@ -3068,12 +3380,12 @@ async function searchMods() {
       const perPage = Number(limit.value);
       const start = page.value * perPage;
       hits.value = cisServerCache.slice(start, start + perPage);
-      totalHits.value = cisServerCache.length;
+      totalHits.value = cisServerCache.length;browseResultsType=type;
       return;
     }
 
     const effectiveIndex = isSrv && sortBy.value === 'relevance' ? 'follows' : sortBy.value;
-    const res = await invoke('search_mods', {
+    const res = await readCatalogHits({
       query: query.value, facets, index: effectiveIndex,
       limit: Number(limit.value), offset: page.value * Number(limit.value),
     });
@@ -3091,7 +3403,7 @@ async function searchMods() {
       }
     }
     hits.value = outHits;
-    totalHits.value = outTotal;
+    totalHits.value = outTotal;browseResultsType=type;
     if (isSrv) loadServerMeta(outHits);
   } catch (e) {
     if (seq === searchSeq) {browseLoadError.value=safeLog(t('errSearch',{e}));hits.value=[];totalHits.value=0;notify(browseLoadError.value,'error');}
@@ -3120,6 +3432,15 @@ function installCatalogHit(hit) {
   if (loadingHits.value || !hits.value.some(h => h.slug===hit?.slug) || (hit.project_type && hit.project_type!==projectType.value)) return;
   if (projectType.value==='modpack') return openModpackInstall(hit.slug,hit.title,null,hit.icon_url||'');
   if (canInstallHere.value) return onInstallClick(hit.slug,projectType.value,hit.title,hit.icon_url||'');
+}
+function manageInstalledCatalogHit(hit){
+  const inst=targetInstance.value,kind=currentType.value?.folder;
+  if(loadingHits.value||!inst||!kind||!hit||!installedSet.value.has(hit.slug)||!hits.value.some(item=>item.slug===hit.slug))return;
+  const file=inst.installedFiles?.[hit.slug];if(!file)return;
+  // Existing content management remains authoritative for available updates.
+  // Show the exact installed file, then the existing updater/rollback UI.
+  contentKind.value=kind;contentSearch.value=file.replace(/\.disabled$/i,'');
+  go('instance',{id:inst.id,tab:'content'});
 }
 function setType(id) {
   if (projectType.value === id) return;
@@ -3167,13 +3488,19 @@ async function scanInstalled(inst = targetInstance.value, showToast = false, for
 }
 
 async function ensureBrowse() {
-  if (!browseReady) {
-    browseReady = true;
-    await tagsPromise;
+  if(browseReady)return;
+  const ticket=++browseLoadGeneration,current=()=>ticket===browseLoadGeneration&&route.value.name==='browse'&&!events.signal.aborted;
+  preparingBrowse.value=true;
+  try{
+    await loadTags({warn:true});
+    if(!current())return;
+    if(!gameVersions.value.length&&!mcList.value.length)await loadMcVersions('vanilla');
+    if(!current())return;
+    browseReady=true;
     applyInstanceFilters();
     scanInstalled(targetInstance.value);
     searchMods();
-  }
+  }finally{if(ticket===browseLoadGeneration)preparingBrowse.value=false;}
 }
 function openBrowse(instId = null, type = null, sort = null, aperture = null) {
   if (instId) { targetId.value = instId; browseReady = false; }
@@ -3672,10 +3999,12 @@ const routeInstance = computed(() => route.value.name === 'instance' ? instById(
 const instTab = ref('content');
 const contentKind = ref('mods');
 const contentList = ref([]);
-const contentLoading = ref(false),contentError=ref(false),contentOwner=ref('');
+const contentLoading=ref(false),contentError=ref(false),contentOwner=ref('');
+const contentRefreshing=ref(false),contentRefreshError=ref(false);
 const currentContentKey=computed(()=>routeInstance.value?JSON.stringify([routeInstance.value.id,contentKind.value]):'');
-const contentReady=computed(()=>!!currentContentKey.value&&contentOwner.value===currentContentKey.value&&!contentLoading.value&&!contentError.value);
-function contentTableCurrent(view){return !!routeInstance.value&&contentReady.value&&instTab.value==='content'&&view==='files:'+routeInstance.value.id+':'+contentKind.value;}
+const contentVisible=computed(()=>!!currentContentKey.value&&contentOwner.value===currentContentKey.value&&!contentLoading.value&&!contentError.value);
+const contentReady=computed(()=>contentVisible.value&&!contentRefreshing.value&&!contentRefreshError.value);
+function contentTableCurrent(view,write=true){return !!routeInstance.value&&(write?contentReady.value:contentVisible.value)&&instTab.value==='content'&&view==='files:'+routeInstance.value.id+':'+contentKind.value;}
 const contentSearch = ref('');
 const CONTENT_KINDS = computed(() => [
   { id: 'mods', label: t('kindMods'), type: 'mod' },
@@ -3700,24 +4029,26 @@ function resetVersionDraft() {
   if (inst && instTab.value === 'options' && !showCreate.value) loadMcVersions(versionDraft.value.loader);
 }
 watch([() => routeInstance.value?.id, () => routeInstance.value?.version, () => routeInstance.value?.loader], resetVersionDraft, { immediate: true });
+watch([()=>route.value.name,()=>routeInstance.value?.id,instTab,showSettingsModal],()=>{const inst=routeInstance.value;if(inst&&liveOptionsVisible(inst))dismissLiveToast(inst);},{flush:'post'});
 watch(showCreate, open => {
   if (!open && instTab.value === 'options' && routeInstance.value) loadMcVersions(versionDraft.value.loader);
 });
 async function saveVersionDraft() {
   const inst = routeInstance.value;
   const draft = versionDraft.value;
-  if (!inst || !versionChanged.value || inst.livePack || isBusy.value || savingVersion.value || loadingVersions.value) return;
+  if (!inst || !versionChanged.value || sharedPackEnabled(inst) || liveToggleBusy.has(inst.id) || isBusy.value || savingVersion.value || loadingVersions.value) return;
   savingVersion.value = true;
   try {
     if (!await persistToDisk(true)) return;
     if (draft.backup && !await backupBeforeChange(inst)) return;
-    if (versionDraft.value !== draft || routeInstance.value !== inst || inst.livePack || isBusy.value) return;
+    if (versionDraft.value !== draft || routeInstance.value !== inst || sharedPackEnabled(inst) || liveToggleBusy.has(inst.id) || isBusy.value) return;
     const previous = { version: inst.version, loader: inst.loader };
     Object.assign(inst, { version: draft.version, loader: draft.loader });
     if (!await persistToDisk(true)) {
       Object.assign(inst, previous);
       return;
     }
+    if(inst.livePack&&!sharedPackEnabled(inst))pushBuildSync(inst);
     invalidateUpdatesCache(inst.id);
     if (routeInstance.value !== inst) return;
     updatesList.value = [];
@@ -3738,11 +4069,16 @@ const tabUpdates = computed(() => {
 const tabIncompatible = computed(() => incompatibleList.value.filter(x => x.folder === contentKind.value));
 const tabEnabledIncompatible = computed(() => tabIncompatible.value.filter(x => x.enabled));
 
-const updateForFile = (fileName) =>
-  tabUpdates.value.find(u => u.old_file === fileName);
-
-const incompatForFile = (fileName) =>
-  tabIncompatible.value.find(x => x.file_name === fileName);
+function firstByFile(rows,key){
+ const index=new Map();
+ for(const row of rows)if(!index.has(row[key]))index.set(row[key],row);
+ return index;
+}
+const updatesByFile=computed(()=>firstByFile(tabUpdates.value,'old_file'));
+const incompatibleByFile=computed(()=>firstByFile(tabIncompatible.value,'file_name'));
+const updateForFile=fileName=>updatesByFile.value.get(fileName);
+const incompatForFile=fileName=>incompatibleByFile.value.get(fileName);
+const catalogSlugsByFile=computed(()=>catalogSlugIndex(routeInstance.value,contentKind.value,folderFor));
 
 // Shared read-only public catalogue metadata: Library previews and the
 // existing file table use one bounded cache/queue. Never send local paths or
@@ -3755,8 +4091,10 @@ function rememberProjectMeta(key,record){
   const old=projectMetaCache.get(key);
   const title=typeof record.title==='string'?record.title.trim().slice(0,256):'';
   const icon=typeof record.icon==='string'&&record.icon.startsWith('https://')?record.icon:'';
+  const next={title:title||old?.title||'',icon:icon||old?.icon||'',resolved:!!(record.resolved||old?.resolved)};
+  if(old&&old.title===next.title&&old.icon===next.icon&&old.resolved===next.resolved)return;
   projectMetaCache.delete(key);
-  projectMetaCache.set(key,{title:title||old?.title||'',icon:icon||old?.icon||'',resolved:!!(record.resolved||old?.resolved)});
+  projectMetaCache.set(key,next);
   while(projectMetaCache.size>4096)projectMetaCache.delete(projectMetaCache.keys().next().value);
 }
 function iconForFile(fileName) {
@@ -3821,7 +4159,7 @@ function slugForFile(fileName) {
   const inst = routeInstance.value;
   if (!inst || !fileName) return '';
   const clean = fileName.replace(/\.disabled$/, '');
-  const known=catalogSlugForFile(inst,contentKind.value,fileName,folderFor);
+  const known=catalogSlugsByFile.value.get(normalizedContentFilename(fileName));
   if(known)return known;
   const u = updateForFile(fileName) || updateForFile(clean);
   if (u?.slug) return u.slug;
@@ -3853,6 +4191,7 @@ async function onInstanceDrop(e) {
   await importContentFiles(inst, Array.from(e.dataTransfer?.files || []));
 }
 const localContentInput = ref(null);
+const installedFiltersHost = ref(null);
 async function pickLocalContent(event) {
   const files = Array.from(event.target.files);
   event.target.value = '';
@@ -3867,12 +4206,12 @@ async function importContentFiles(inst, files) {
     try {
       if (low.endsWith('.mrpack')) {
         if (file.size > 256 * 1024 ** 2) throw new Error(t('packLarge'));
-        if (inst.livePack) {
+        if (sharedPackEnabled(inst)) {
           notify(t('liveImportPackSeparately'), 'error');
           continue;
         }
         if(!await confirmExternalPack())continue;
-        if(events.signal.aborted||instById(inst.id)!==inst||inst.installing||isRunning(inst.id)||inst.livePack)return;
+        if(events.signal.aborted||instById(inst.id)!==inst||inst.installing||isRunning(inst.id)||sharedPackEnabled(inst)||liveToggleBusy.has(inst.id))return;
         const taskId = startTask(file.name, t('downloadingContent'));
         try {
           const res = await installWithPresence(() => uploadLocalFile(invoke,file,{
@@ -3998,7 +4337,8 @@ async function disableAllIncompatible(inst = routeInstance.value) {
 
 async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSync = false) {
   if (!inst || updatingFiles.value.includes(u.old_file)) return false;
-  updatingFiles.value.push(u.old_file);
+  const mutation=contentMutationKey(inst.id,u.folder,u.old_file);if(contentMutations.has(mutation))return false;
+  contentMutations.add(mutation);updatingFiles.value.push(u.old_file);
   const taskId = startTask(u.title, u.new_version_number || t('downloadingContent'), u.icon_url || '', u.old_file);
   customStatus.value = t('downloadingMod', { title: u.title });
   try {
@@ -4006,6 +4346,7 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
     const cleanNew = newFile.replace(/\.disabled$/, '');
     inst.installedFiles = { ...(inst.installedFiles || {}), [u.slug]: cleanNew };
     if (routeInstance.value?.id === inst.id) {
+      if(contentKind.value===u.folder&&contentOwner.value===JSON.stringify([inst.id,u.folder]))contentList.value=contentList.value.map(file=>file.file_name===u.old_file?{...file,file_name:newFile}:file);
       updatesList.value = updatesList.value.filter(x => !(x.folder === u.folder && x.old_file === u.old_file));
     }
     invalidateUpdatesCache(inst.id);
@@ -4025,6 +4366,7 @@ async function applyUpdate(u, inst = routeInstance.value, silent = false, skipSy
     if (!silent) notify(t('errInstall', { e: reason }), 'error');
     return false;
   } finally {
+    contentMutations.delete(mutation);
     updatingFiles.value = updatingFiles.value.filter(f => f !== u.old_file);
     const mp = { ...modProgress.value };
     delete mp[u.old_file];
@@ -4090,12 +4432,12 @@ async function restoreMods() {
 }
 
 const updatePreviewModal = ref(null);
-function openUpdatePreview(inst = routeInstance.value) {
-  if (!inst || modOperation.value || !tabUpdates.value.length) return;
+function openUpdatePreview(inst=routeInstance.value,selectedUpdates=tabUpdates.value){
+  if(!inst||modOperation.value||!selectedUpdates.length)return;
   updatePreviewModal.value = {
     inst,
     backup: false,
-    items: tabUpdates.value.map(u => ({ ...u, selected: true })),
+    items:selectedUpdates.map(u=>({...u,selected:true})),
   };
 }
 async function confirmUpdateSelected() {
@@ -4133,74 +4475,170 @@ async function runUpdateForNewVersion(inst) {
   await checkUpdates(inst, true);
 }
 
-const filteredContent = computed(() => {
-  const words=contentSearch.value.trim().toLocaleLowerCase(lang.value).split(/\s+/).filter(Boolean);
-  return contentList.value.filter(c=>{
-    const hay=[c.file_name,titleForFile(c.file_name),slugForFile(c.file_name)].filter(Boolean).join(' ').toLocaleLowerCase(lang.value);
-    return words.every(word=>hay.includes(word));
-  });
+// File metadata and case-folded search strings only change with the actual
+// files, catalogue metadata, or language, not on each edit to the query.
+const contentSearchIndex=computed(()=>contentList.value.map(file=>({
+ file,hay:[file.file_name,titleForFile(file.file_name),slugForFile(file.file_name)].filter(Boolean).join(' ').toLocaleLowerCase(lang.value)
+})));
+const filteredContent=computed(previous=>{
+ const words=contentSearch.value.trim().toLocaleLowerCase(lang.value).split(/\s+/).filter(Boolean);
+ if(!words.length)return contentList.value;
+ const matched=[];
+ for(const item of contentSearchIndex.value)if(words.every(word=>item.hay.includes(word)))matched.push(item.file);
+ if(matched.length===contentList.value.length)return contentList.value;
+ return previous?.length===matched.length&&matched.every((file,i)=>file===previous[i])?previous:matched;
 });
 const newContentRequest = generation();
-async function refreshContent(scan = true) {
-  const inst = routeInstance.value;
-  const kind = contentKind.value;
-  if (!inst) return;
-  const current = newContentRequest(),key=JSON.stringify([inst.id,kind]);
-  const valid = () => current() && currentContentKey.value===key;
-  if(contentOwner.value!==key)contentList.value=[];
-  contentOwner.value='';contentError.value=false;contentLoading.value=true;
-  try {
+async function refreshContent(scan=true){
+  const inst=routeInstance.value,kind=contentKind.value;
+  if(!inst)return;
+  const current=newContentRequest(),key=JSON.stringify([inst.id,kind]);
+  const valid=()=>current()&&currentContentKey.value===key;
+  // Do not unmount the same table during refresh after an update/toggle.
+  // Stable rows retain focus, selection, grouping and the measured scrollport.
+  const preserve=contentOwner.value===key&&!contentError.value;
+  if(!preserve){contentList.value=[];contentOwner.value='';contentLoading.value=true}
+  else {contentLoading.value=false;contentRefreshing.value=true}
+  contentError.value=false;contentRefreshError.value=false;
+  try{
     const list=await metadataWait(invoke('list_content',{folder:'instances/'+inst.id+'/'+kind}));
-    if (!valid()) return;
+    if(!valid())return;
     if(!Array.isArray(list))throw Error('invalid content list');
     contentList.value=list;contentOwner.value=key;
-    if (scan) scanInstalled(inst);
-  } catch (e) {
-    if (!valid()) return;
-    contentList.value=[];contentError.value=true;
-    notify(e, 'error');
-  } finally {
-    if (current()) contentLoading.value = false;
-  }
+    if(scan)scanInstalled(inst);
+  }catch(e){
+    if(!valid())return;
+    if(preserve)contentRefreshError.value=true;else{contentList.value=[];contentError.value=true}
+    notify(e,'error');
+  }finally{if(current()){contentLoading.value=false;contentRefreshing.value=false}}
 }
-const contentMutations=new Set();
+const contentMutations=reactive(new Set()),bulkContentBusy=ref(false),bulkContentOwner=ref('');
+const mutatingContentFiles=computed(()=>{
+  const inst=routeInstance.value;if(!inst)return [];
+  return contentList.value.filter(c=>contentMutations.has(contentMutationKey(inst.id,contentKind.value,c.file_name))).map(c=>c.file_name);
+});
 function currentContentView(inst,kind){return contentViewMatches(routeInstance.value?.id,contentKind.value,instTab.value,inst.id,kind);}
-async function toggleContent(c) {
+function hasLocalContentWrite(id){
+  if(bulkContentBusy.value&&bulkContentOwner.value===id)return true;
+  const prefix=JSON.stringify([id]).slice(0,-1)+',';
+  return [...contentMutations].some(key=>key.startsWith(prefix));
+}
+async function toggleContent(c,{deferRefresh=false,bulk=false}={}){
   const inst=routeInstance.value,kind=contentKind.value,file=c?.file_name;
-  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value)return;
-  const key=contentMutationKey(inst.id,kind,file);if(contentMutations.has(key))return;
+  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value||bulkContentBusy.value&&!bulk)return false;
+  const live=contentList.value.find(entry=>entry.file_name===file);
+  if(!live||live.enabled!==c.enabled)return false;
+  const key=contentMutationKey(inst.id,kind,file);if(contentMutations.has(key))return false;
   contentMutations.add(key);
   try{
     await withBusy(()=>invoke('toggle_content',{folder:'instances/'+inst.id+'/'+kind,fileName:file}));
-    const nextEnabled=!c.enabled,nextName=nextEnabled?file.replace(/\.disabled$/,''):file+'.disabled';
-    invalidateUpdatesCache(inst.id);pushBuildSync(inst);
+    const nextEnabled=!c.enabled,nextName=nextEnabled?file.replace(/\.disabled$/i,''):file+'.disabled';
+    invalidateUpdatesCache(inst.id);
+    if(!deferRefresh)pushBuildSync(inst);
     if(currentContentView(inst,kind)){
+      // The write succeeded; update only the exact file identity first.
+      contentList.value=contentList.value.map(x=>x.file_name===file?{...x,enabled:nextEnabled,file_name:nextName}:x);
       incompatibleList.value=incompatibleList.value.map(x=>x.folder===kind&&x.file_name===file?{...x,enabled:nextEnabled,file_name:nextName}:x);
       updatesList.value=updatesList.value.map(u=>u.folder===kind&&u.old_file===file?{...u,enabled:nextEnabled,old_file:nextName}:u);
-      await refreshContent();
+      if(!deferRefresh)await refreshContent();
     }
-  }catch(e){notify(e,'error');}
-  finally{contentMutations.delete(key);}
+    return true;
+  }catch(e){if(!bulk)notify(e,'error');return false}
+  finally{contentMutations.delete(key)}
 }
-async function removeContent(c) {
+async function removeContent(c){
   const inst=routeInstance.value,kind=contentKind.value,file=c?.file_name;
-  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value)return;
+  if(!inst||!file||!contentReady.value||isRunning(inst.id)||isBusy.value||bulkContentBusy.value)return;
   const key=contentMutationKey(inst.id,kind,file);if(contentMutations.has(key))return;
   contentMutations.add(key);
   try{
     if(!settings.value.skipMinorConfirm&&!await confirmAction(t('uninstallModalTitle',{title:file})+' '+t('recoverContent'),t('recoverMove')))return;
-    if(!contentReady.value||!currentContentView(inst,kind)||instById(inst.id)!==inst||isRunning(inst.id)||isBusy.value)return;
+    if(!contentReady.value||!currentContentView(inst,kind)||instById(inst.id)!==inst||isRunning(inst.id)||isBusy.value||bulkContentBusy.value||!contentList.value.some(x=>x.file_name===file))return;
     await withBusy(()=>invoke('remove_content',{folder:'instances/'+inst.id+'/'+kind,fileName:file}));
     const {files,types}=removeCatalogFile(inst,kind,file,folderFor);
     inst.installedFiles=files;inst.installedTypes=types;
     invalidateUpdatesCache(inst.id);pushBuildSync(inst);
     if(currentContentView(inst,kind)){
+      contentList.value=contentList.value.filter(x=>x.file_name!==file);
       incompatibleList.value=incompatibleList.value.filter(x=>!(x.folder===kind&&x.file_name===file));
       updatesList.value=updatesList.value.filter(u=>!(u.folder===kind&&u.old_file===file));
       await refreshContent();
     }
-  }catch(e){notify(e,'error');}
-  finally{contentMutations.delete(key);}
+  }catch(e){notify(e,'error')}
+  finally{contentMutations.delete(key)}
+}
+async function bulkContent(action,names,view){
+  if(!['enable','disable','update'].includes(action)||!contentTableCurrent(view)||bulkContentBusy.value||isBusy.value||!Array.isArray(names))return;
+  const inst=routeInstance.value,kind=contentKind.value;
+  if(!inst||isRunning(inst.id)||inst.installing)return;
+  // Trust only currently visible, exact names from the captured instance/folder.
+  const requested=new Set(names.filter(name=>typeof name==='string'));
+  if(action==='update'){
+    const selected=tabUpdates.value.filter(u=>u.folder===kind&&requested.has(u.old_file)&&contentList.value.some(file=>file.file_name===u.old_file));
+    if(selected.length)openUpdatePreview(inst,selected);return;
+  }
+  const enabled=action==='enable',todo=contentList.value.filter(c=>requested.has(c.file_name)&&c.enabled!==enabled);
+  if(!todo.length)return;
+  bulkContentBusy.value=true;bulkContentOwner.value=inst.id;
+  let changed=0,failed=0;
+  try{
+    for(const c of todo){
+      // A route change, launch, or unrelated write stops the remainder. No
+      // action ever follows the newly visible instance or file kind.
+      if(!currentContentView(inst,kind)||instById(inst.id)!==inst||isRunning(inst.id)||isBusy.value||!contentReady.value)break;
+      if(await toggleContent(c,{deferRefresh:true,bulk:true}))changed++;else failed++;
+    }
+    if(changed)pushBuildSync(inst);
+    if(currentContentView(inst,kind))await refreshContent();
+    const skipped=todo.length-changed-failed;
+    const message=(lang.value==='ru'?'Изменено: ':'Changed: ')+changed+(failed?(lang.value==='ru'?' · Ошибок: ':' · Failed: ')+failed:'')+(skipped?(lang.value==='ru'?' · Пропущено: ':' · Skipped: ')+skipped:'');
+    notify(message,failed||skipped?'error':'success','bulk-content-'+inst.id);
+  }finally{bulkContentBusy.value=false;bulkContentOwner.value=''}
+}
+const instanceMenu=ref(''),instanceMenuOwner=ref(''),instanceHeaderMenuButton=ref(null),instanceFilesMenuButton=ref(null),instanceTabs=ref(null);
+const instanceOwnerKey=()=>JSON.stringify([routeInstance.value?.id||'',instTab.value,contentKind.value]);
+const instanceMenuOptions=computed(()=>{
+ const inst=routeInstance.value;if(!inst)return [];
+ if(instanceMenu.value==='header')return [
+  {key:'share',label:t('shareCodeBtn'),icon:LinkIcon},
+  {key:'folder',label:t('openFolder'),icon:FolderOpen}
+ ];
+ if(instanceMenu.value==='files')return [
+  {key:'file',label:lang.value==='ru'?'Из файла':'From file',icon:FolderInput,disabled:isBusy.value||isRunning(inst.id)||bulkContentBusy.value},
+  ...(contentKind.value==='mods'&&modSnapshotId.value===inst.id?[{key:'rollback',label:t('rollbackMods'),icon:RotateCcw,disabled:isRunning(inst.id)||isBusy.value||updatingFiles.value.length>0||bulkContentBusy.value}]:[])
+ ];
+ return [];
+});
+function closeInstanceMenu(restore=true){
+ const prior=instanceMenu.value,button=prior==='header'?instanceHeaderMenuButton.value:instanceFilesMenuButton.value;
+ instanceMenu.value='';instanceMenuOwner.value='';
+ if(restore&&prior)nextTick(()=>button?.isConnected&&button.focus({preventScroll:true}));
+}
+function toggleInstanceMenu(name){
+ if(instanceMenu.value===name){closeInstanceMenu();return}
+ instanceMenuOwner.value=instanceOwnerKey();instanceMenu.value=name;
+}
+function instanceOutside(e){if(instanceMenu.value&&!e.target?.closest?.('[data-instance-menu-anchor]'))closeInstanceMenu(false)}
+function runInstanceMenu(option){
+ const inst=routeInstance.value,current=instanceMenuOptions.value.find(item=>item.key===option?.key);
+ if(!inst||!current||current.disabled||instanceMenuOwner.value!==instanceOwnerKey()){closeInstanceMenu(false);return}
+ closeInstanceMenu(current.key==='share'||current.key==='folder');
+ if(current.key==='share')copyShareCode(inst);
+ else if(current.key==='folder')openFolder('instances/'+inst.id);
+ else if(current.key==='file')localContentInput.value?.click();
+ else if(current.key==='rollback')rollbackTarget.value=inst;
+}
+watch([()=>routeInstance.value?.id,instTab,contentKind],()=>closeInstanceMenu(false));
+watch([instanceTabs,instTab],([el,id],[prior]=[])=>{
+ if(prior&&prior!==el)disposeMotionContainer(prior);
+ if(el)slideSelection(el,el.querySelector('[aria-pressed=true]'),id);
+},{flush:'post',immediate:true});
+function instanceTabKey(e){
+ if(ignoreCommandKey(e)||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+ const items=[...e.currentTarget.querySelectorAll('.tab')],keys=['content','worlds','servers','logs','options'],index=items.indexOf(e.target.closest('.tab'));
+ if(index<0)return;e.preventDefault();
+ const n=e.key==='Home'?0:e.key==='End'?keys.length-1:Math.max(0,Math.min(keys.length-1,index+(e.key==='ArrowRight'?1:-1)));
+ setInstTab(keys[n]);nextTick(()=>items[n]?.focus({preventScroll:true}));
 }
 function setContentKind(k) { contentKind.value = k; refreshContent(); }
 function setInstTab(tabName) {
@@ -4307,21 +4745,26 @@ async function backupBeforeChange(inst) {
   if (isBusy.value || backingUpWorld.value) { notify(t('busyHint')); return false; }
   const sharedData = settings.value.sharedData !== false;
   backingUpWorld.value = '*';
+  const taskId=startTask(inst.name,t('backingUp'),inst.iconUrl||'');
   try {
     const n = await invoke('backup_instance_worlds', { instanceId: inst.id, sharedData });
     if (n > 0) {
       inst.lastWorldBackup = Date.now();
       notify(t('backupsCompleted', { n }), 'success');
     } else notify(t('noWorlds'));
+    finishTask(taskId,true);
     return sharedData === settings.value.sharedData;
   } catch (e) {
-    notify(String(e).includes('WORLD_BUSY') ? t('worldBusy') : t('backupStopped', { error: safeLog(e) }), 'error');
+    const reason=String(e).includes('WORLD_BUSY')?t('worldBusy'):t('backupStopped',{error:safeLog(e)});
+    finishTask(taskId,false,reason);
+    notify(reason,'error');
     return false;
   } finally { backingUpWorld.value = ''; }
 }
 async function doBackupWorld(inst, folder) {
   if (!inst || isBusy.value || backingUpWorld.value) return;
   backingUpWorld.value = folder;
+  const taskId=startTask(inst.name+' · '+folder,t('backingUp'),inst.iconUrl||'');
   try {
     const file = await invoke('backup_world', {
       instanceId: inst.id,
@@ -4329,9 +4772,11 @@ async function doBackupWorld(inst, folder) {
       sharedData: settings.value.sharedData !== false,
     });
     inst.lastWorldBackup = Date.now();
+    finishTask(taskId,true);
     notify(t('backupCreated', { file }), 'success');
   } catch (e) {
-    notify(String(e).includes('WORLD_BUSY') ? t('worldBusy') : String(e), 'error');
+    const reason=String(e).includes('WORLD_BUSY')?t('worldBusy'):safeLog(e);
+    finishTask(taskId,false,reason);notify(reason,'error');
   } finally {
     backingUpWorld.value = '';
   }
@@ -4353,23 +4798,94 @@ function removeServer(inst, idx) {
 
 /* App auto-updater */
 const aboutOpen=ref(false);
-const appUpdate = ref(null);
-const checkingAppUpdate = ref(false);
-const installingAppUpdate = ref(false);
+const appUpdate=shallowRef(null), checkingAppUpdate=ref(false), installingAppUpdate=ref(false);
+const downloadingAppUpdate=ref(false), confirmingAppUpdate=ref(false), verifyingAppUpdate=ref(false);
+const appUpdateProgress=ref(null);
+let updateRevision=-1, updateObservation=0, updateAttempt=0;
+const appUpdatePhase=computed(()=>installingAppUpdate.value?'installing':downloadingAppUpdate.value?'downloading':appUpdate.value?.ready?'ready':'available');
+const appUpdateCaption=computed(()=>t(appUpdatePhase.value==='installing'?'appUpdateInstalling':appUpdatePhase.value==='downloading'?(verifyingAppUpdate.value?'appUpdateVerifying':'appUpdateDownloading'):appUpdatePhase.value==='ready'?'appUpdateReady':'appUpdateAvailable'));
+const homeUpdate=computed(()=>appUpdate.value?{
+  phase:appUpdatePhase.value,version:appUpdate.value.version,progress:appUpdateProgress.value,verifying:verifyingAppUpdate.value,
+  title:`${appUpdateCaption.value} · v${appUpdate.value.version}`,
+}:null);
+// Both the manual check and the native background observer use the same
+// revisioned status. A late observation must not regress a verified package.
+function acceptAppUpdateStatus(payload) {
+  const wrapped=payload&&Object.hasOwn(payload,'update');
+  const revision=wrapped?Number(payload.revision):null;
+  if(wrapped&&(!Number.isSafeInteger(revision)||revision<updateRevision))return false;
+  const info=wrapped?payload.update:payload;
+  if(info&&typeof info.version!=='string')return false;
+  if(!wrapped&&appUpdate.value?.ready&&info?.version===appUpdate.value.version&&!info.ready)return false;
+  if(wrapped)updateRevision=revision;
+  ++updateObservation;
+  if(appUpdate.value?.version!==info?.version||!info?.ready)appUpdateProgress.value=null;
+  appUpdate.value=info?{version:info.version,body:typeof info.body==='string'?info.body:'',ready:info.ready===true}:null;
+  return true;
+}
+let updateMenuAnchor=null;
+function openUpdateMenu(anchor){
+  if(!appUpdate.value)return;
+  if(anchor instanceof HTMLElement)updateMenuAnchor=anchor;
+  aboutOpen.value=true;
+  nextTick(()=>{if(aboutOpen.value)document.querySelector('.pc-about-sheet button:not(:disabled)')?.focus({preventScroll:true});});
+}
 async function checkAppUpdate(manual = false) {
-  if (!tauri || checkingAppUpdate.value) return;
-  checkingAppUpdate.value = true;
+  if(!tauri||checkingAppUpdate.value||downloadingAppUpdate.value||installingAppUpdate.value)return;
+  checkingAppUpdate.value=true;
+  const observation=updateObservation;
   try {
-    const info = await invoke('check_app_update', { english: lang.value === 'en' });
-    appUpdate.value = info || null;
-    if(manual){if(info)aboutOpen.value=true;else notify(t('appUpdateLatest'),'info')}
-  } catch (e) {
-    if (manual) notify(t('appUpdateErr', { e }), 'error');
-  } finally {
-    checkingAppUpdate.value = false;
+    const info=await invoke('check_app_update',{english:lang.value==='en'});
+    if(events.signal.aborted||downloadingAppUpdate.value||installingAppUpdate.value||observation!==updateObservation)return;
+    acceptAppUpdateStatus(info);
+    if(manual){if(appUpdate.value)openUpdateMenu();else notify(t('appUpdateLatest'),'info');}
+  }catch(e){
+    if(manual&&!String(e).includes('UPDATE_SUPERSEDED')&&!String(e).includes('UPDATE_BUSY'))notify(t('appUpdateErr',{e}),'error');
+  }finally{checkingAppUpdate.value=false;}
+}
+async function downloadAppUpdate(){
+  if(!tauri||!appUpdate.value||appUpdate.value.ready||preventClose.value||downloadingAppUpdate.value||installingAppUpdate.value)return;
+  const version=appUpdate.value.version,attempt=++updateAttempt;
+  ++updateObservation;downloadingAppUpdate.value=true;verifyingAppUpdate.value=false;appUpdateProgress.value=null;
+  let changed=false;
+  try{
+    const result=await invoke('download_app_update',{expected:version,attempt});
+    if(events.signal.aborted||attempt!==updateAttempt)return;
+    if(result?.update?.version!==version||result.update.ready!==true||!acceptAppUpdateStatus(result))throw Error('UPDATE_CHANGED');
+    appUpdateProgress.value=100;
+  }catch(e){
+    appUpdateProgress.value=null;
+    changed=String(e).includes('UPDATE_CHANGED');
+    if(!events.signal.aborted)notify(changed?t('appUpdateChanged'):t('appUpdateDownloadError',{e}),'error');
+  }finally{
+    if(attempt===updateAttempt){downloadingAppUpdate.value=false;verifyingAppUpdate.value=false;}
+    if(changed&&!events.signal.aborted)void checkAppUpdate(false);
   }
 }
+function onAppUpdateProgress(payload){
+  if(!downloadingAppUpdate.value||payload?.attempt!==updateAttempt||payload.version!==appUpdate.value?.version)return;
+  if(payload.stage==='verify'){verifyingAppUpdate.value=true;return;}
+  if(payload.stage!=='download'||verifyingAppUpdate.value)return;
+  const received=payload.received,total=payload.total;
+  if(Number.isFinite(received)&&Number.isFinite(total)&&received>=0&&total>0&&received<=total){
+    const progress=Math.floor(100*received/total);
+    appUpdateProgress.value=Math.max(appUpdateProgress.value??0,progress);
+  }
+}
+function openUpdateNotes(){
+  if(!appUpdate.value)return;
+  aboutOpen.value=false;void openAppChangelog(appUpdate.value.version,appUpdate.value.body);
+}
 const appChangelogModal = ref(null);
+watch([aboutOpen,appChangelogModal,safety],([open,notes,confirm])=>{
+  if(open||notes||confirm||!updateMenuAnchor)return;
+  nextTick(()=>{
+    if(aboutOpen.value||safety.value||appChangelogModal.value)return;
+    const anchor=updateMenuAnchor;updateMenuAnchor=null;
+    if(anchor?.isConnected)anchor.focus({preventScroll:true});
+  });
+});
+let appChangelogRequest=0;
 let parserImport;
 watch([project, changelogModal, appChangelogModal], ([detail, log, release]) => {
   if ((!detail && !log && !release) || parserImport) return;
@@ -4385,9 +4901,10 @@ function fmtReleaseDate(iso) {
   } catch { return ''; }
 }
 async function openAppChangelog(ver = appVersion.value, preloadedBody = '', isPostUpdate = false) {
+  const request=++appChangelogRequest;
   const cleanVer = String(ver || appVersion.value || '').replace(/^v/i, '');
   const fallbackList = preloadedBody
-    ? [{ version: cleanVer, date: new Date().toISOString(), body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` }]
+    ? [{ version: cleanVer, date: '', body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` }]
     : [];
   appChangelogModal.value = {
     version: cleanVer,
@@ -4409,16 +4926,16 @@ async function openAppChangelog(ver = appVersion.value, preloadedBody = '', isPo
             url: r.html_url || 'https://github.com/vansek12/planet-craft/releases',
           }));
         if (preloadedBody && cleanVer && !list.some(r => r.version === cleanVer)) {
-          list.unshift({ version: cleanVer, date: new Date().toISOString(), body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` });
+          list.unshift({ version: cleanVer, date: '', body: preloadedBody, url: `https://github.com/vansek12/planet-craft/releases/tag/v${cleanVer}` });
         }
-        if (appChangelogModal.value) {
+        if (appChangelogModal.value && request===appChangelogRequest) {
           appChangelogModal.value = { ...appChangelogModal.value, releases: list, loading: false };
         }
         return;
       }
     }
   } catch { /* offline */ }
-  if (appChangelogModal.value) {
+  if (appChangelogModal.value && request===appChangelogRequest) {
     appChangelogModal.value = { ...appChangelogModal.value, loading: false };
   }
 }
@@ -4452,21 +4969,32 @@ function checkPostUpdateChangelog(ver) {
 }
 
 async function installAppUpdate() {
-  if (!tauri || installingAppUpdate.value || preventClose.value || !await persistToDisk(true)) return;
-  installingAppUpdate.value = true;
-  try {
-    if (appUpdate.value) {
-      localStorage.setItem('mcl.pendingChangelog', JSON.stringify({
-        version: appUpdate.value.version,
-        body: appUpdate.value.body || '',
-      }));
+  if(!tauri||!appUpdate.value?.ready||confirmingAppUpdate.value||installingAppUpdate.value||preventClose.value)return;
+  const target=appUpdate.value;
+  confirmingAppUpdate.value=true;aboutOpen.value=false;
+  try{
+    if(!await confirmAction(t('appUpdateRestartConfirm',{ver:target.version}),t('appUpdateInstall'))){
+      if(appUpdate.value?.ready)openUpdateMenu();return;
     }
-    await invoke('install_app_update');
-  } catch (e) {
-    localStorage.removeItem('mcl.pendingChangelog');
-    notify(String(e), 'error');
-    installingAppUpdate.value = false;
-  }
+    if(preventClose.value||appUpdate.value?.version!==target.version||!appUpdate.value.ready){notify(t('appUpdateChanged'));return;}
+    installingAppUpdate.value=true;
+    await settleAvatarWork();
+    if(!await persistToDisk(true)||preventClose.value||appUpdate.value?.version!==target.version||!appUpdate.value.ready)return;
+    localStorage.setItem('mcl.pendingChangelog',JSON.stringify({version:target.version,body:target.body||''}));
+    await invoke('install_app_update',{expected:target.version});
+    // Native Windows updater exits/relaunches after launching the installer.
+    // A successful IPC response must never allow a duplicate install request.
+    appUpdate.value=null;appUpdateProgress.value=null;
+  }catch(e){
+    try{localStorage.removeItem('mcl.pendingChangelog')}catch{ /* storage may be unavailable */ }
+    if(!events.signal.aborted){
+      notify(String(e),'error');
+      if(String(e).includes('UPDATE_NOT_READY')){
+        appUpdate.value=appUpdate.value&&{...appUpdate.value,ready:false};appUpdateProgress.value=null;
+      }
+      if(appUpdate.value)openUpdateMenu();
+    }
+  }finally{confirmingAppUpdate.value=false;installingAppUpdate.value=false;}
 }
 
 /* Clear cache & storage cleanup */
@@ -4526,6 +5054,13 @@ function addContent() {
   go('browse');
 }
 
+/* Shared Performance Center scope, existing launcher owner/state. */
+const performanceScope=ref('');
+const performanceInstances=computed(()=>instances.value.filter(inst=>!inst.hidden));
+function openInstancePerformance(inst,anchor=null){
+ if(!inst||instById(inst.id)!==inst)return;
+ performanceScope.value=inst.id;void openSettings('java','performanceOverview',anchor);
+}
 /* java check */
 const javaInfo = ref('');
 const javaValid = ref(false);
@@ -4580,51 +5115,100 @@ function toggleWindowSize(){
  openBrowse();
 }
 const familyKey=name=>['friends','tasks'].includes(name)?'utility':windowFamily(name);
-const requestFamily=familyRequests(key=>invoke('set_main_window_mode',{mode:key==='utility'?'command':key,home:key==='command',animated:effectiveMotion()}),e=>notify(e,'error'));
+const requestFamily=familyRequests(key=>invoke('set_main_window_mode',{mode:key==='utility'?'command':key,home:key==='command'}),e=>notify(e,'error'));
 const activeFamily=computed(()=>showSettingsModal.value?'settings':familyKey(route.value.name));
 watch(activeFamily,key=>{if(appWin?.label==='main')requestFamily(key)});
-let contentHeight=null,fitTicket=0;
 function effectiveMotion(){return document.documentElement.dataset.motion==='full' && document.documentElement.dataset.paused!=='true' && !document.hidden && !reducedMotion.matches}
-async function fitCommandContent(height,animate=effectiveMotion()){
- if(appWin?.label!=='main'||route.value.name!=='home'||showSettingsModal.value||settingsGeometryPending.value||!Number.isFinite(height))return;
- contentHeight=height;
- const ticket=++fitTicket,entry=route.value;
- await requestFamily('command');
- if(events.signal.aborted||route.value!==entry||ticket!==fitTicket||showSettingsModal.value||settingsGeometryPending.value)return;
- try{await invoke('set_command_content_height',{height,animated:!!animate&&effectiveMotion()});}
- catch(e){reportDiagnostic('motion',e,{...diagnosticContext(),operation:'set_command_content_height',severity:'warning'});}
-}
-function endHeightMotion(){if(route.value.name==='home'&&contentHeight!=null&&!effectiveMotion())void fitCommandContent(contentHeight,false)}
-watch(()=>settings.value.motion,endHeightMotion,{flush:'post'});
-reducedMotion.addEventListener('change',endHeightMotion,{signal:events.signal});
-slowDisplay.addEventListener('change',endHeightMotion,{signal:events.signal});
-watch(()=>route.value,()=>{++fitTicket;contentHeight=null});
-const homeSurface = ref(null), navMenu = ref(false), navTrigger = ref(null);
+const homeSurface=ref(null),navMenu=ref(false),accountMenu=ref(false),navTrigger=ref(null);
+const navMenuAnchor=shallowRef(null),accountMenuAnchor=shallowRef(null);
+const commandHome=computed(()=>route.value.name==='home'&&!showSettingsModal.value);
 const visualStage = computed(() => showSettingsModal.value || ['home','library','friends','tasks'].includes(route.value.name));
 const workStage = computed(()=>!showSettingsModal.value && ['instance','browse','project'].includes(route.value.name));
 const desktopShell = computed(()=>visualStage.value || workStage.value);
 let lastMaterialRequest=null;
 const setMaterialMode=mode=>{if(!events.signal.aborted)document.documentElement.dataset.material=mode};
-const enqueueMaterial=materialQueue((enabled,dark,theme)=>tauri?invoke('set_window_material',{enabled,dark,theme}):Promise.resolve('opaque'),setMaterialMode);
+const enqueueMaterial=materialQueue((enabled,dark,theme,cornerRadius,rememberGeometry)=>tauri?invoke('set_window_material',{enabled,dark,theme,cornerRadius,rememberGeometry}):Promise.resolve('opaque'),setMaterialMode);
 async function syncMaterial(force=false){
  const p=appearance.value,enabled=desktopShell.value&&p.nativeMaterial;
  if(!homeDataReady.value){setMaterialMode('opaque');return;}
- const key=p.theme+':'+String(enabled)+':'+String(p.dark)+':'+String(appearanceMedia.forcedColors);
+ const radius=settings.value.windowCornerRadius??30,remember=settings.value.rememberWindowGeometry!==false;
+ const key=p.theme+':'+String(enabled)+':'+String(p.dark)+':'+String(appearanceMedia.forcedColors)+':'+radius+':'+remember;
  if(!force&&key===lastMaterialRequest)return;
  if(key!==lastMaterialRequest)setMaterialMode('opaque');
  lastMaterialRequest=key;
- return enqueueMaterial(enabled,p.dark,p.theme);
+ return enqueueMaterial(enabled,p.dark,p.theme,radius,remember);
 }
-watch([desktopShell,()=>appearance.value.signature,()=>appearanceMedia.forcedColors,homeDataReady],()=>syncMaterial(),{immediate:true,flush:'post'});
-window.addEventListener('focus',()=>syncMaterial(true),{signal:events.signal});
-watch(()=>route.value,()=>{navMenu.value=false});
-function closeNav(restore=false){navMenu.value=false;if(restore)nextTick(()=>navTrigger.value?.focus())}
-function onAppMenuKey(e){if(!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return;const buttons=[...e.currentTarget.querySelectorAll('button:not(:disabled)')];if(!buttons.length)return;e.preventDefault();const i=buttons.indexOf(document.activeElement);buttons[(e.key==='Home'?0:e.key==='End'?buttons.length-1:i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus()}
-function toggleNav(){navMenu.value=!navMenu.value;if(navMenu.value)nextTick(()=>document.querySelector('.pc-shell .navbar .nav-btn')?.focus())}
+watch([desktopShell,()=>appearance.value.signature,()=>appearanceMedia.forcedColors,()=>settings.value.windowCornerRadius,()=>settings.value.rememberWindowGeometry,homeDataReady],()=>syncMaterial(),{immediate:true,flush:'post'});
+// Windows may announce focus before its HWND foreground relationship has
+// settled; and native or DOM events can be absent on WebView2 activation.
+// Coalesce both events and the already-existing authoritative activity state.
+let glassFocusRefresh=0;
+function queueGlassFocusMaterial(){
+ if(appearance.value.theme!=='liquid-glass'||events.signal.aborted)return;
+ clearTimeout(glassFocusRefresh);glassFocusRefresh=setTimeout(()=>{glassFocusRefresh=0;if(!events.signal.aborted&&appearance.value.theme==='liquid-glass')syncMaterial(true);},48);
+}
+events.signal.addEventListener('abort',()=>clearTimeout(glassFocusRefresh),{once:true});
+window.addEventListener('focus',()=>{if(appearance.value.theme==='liquid-glass')queueGlassFocusMaterial();else syncMaterial(true)},{signal:events.signal});
+window.addEventListener('blur',queueGlassFocusMaterial,{signal:events.signal});
+function closeMenu(open,anchor,restore=false){
+ if(!open.value)return;
+ const opener=anchor.value;open.value=false;
+ if(restore)nextTick(()=>{
+   if(!navMenu.value&&!accountMenu.value&&opener?.isConnected&&!opener.closest('[inert]'))opener.focus({preventScroll:true});
+ });
+}
+function closeNav(restore=false){closeMenu(navMenu,navMenuAnchor,restore);}
+function closeAccount(restore=false){closeMenu(accountMenu,accountMenuAnchor,restore);}
+function closeChromeMenus(restore=false){closeNav(restore);closeAccount(restore)}
+function toggleNav(source){
+ if(navMenu.value){closeNav(true);return}
+ const opener=source?.currentTarget||source||navTrigger.value;
+ if(!opener?.isConnected||!opener.getBoundingClientRect)return
+ closeAccount(false);homeSurface.value?.closeActions?.();
+ navMenuAnchor.value=opener;navMenu.value=true;
+}
+function toggleAccount(source){
+ if(accountMenu.value){closeAccount(true);return}
+ const opener=source?.currentTarget||source;
+ if(!commandHome.value||!opener?.isConnected||!opener.getBoundingClientRect)return
+ closeNav(false);homeSurface.value?.closeActions?.();
+ accountMenuAnchor.value=opener;accountMenu.value=true;
+}
+watch([()=>route.value,showSettingsModal,commandOpen,showCreate,showAccountModal,aboutOpen],()=>closeChromeMenus(false));
+const appMenuItems=computed(()=>[
+ {key:'about',icon:Info,label:lang.value==='ru'?'О Planet Craft':'About Planet Craft'},
+ {key:'update',icon:RefreshCw,label:lang.value==='ru'?'Проверить обновления':'Check for updates',disabled:!tauri||checkingAppUpdate.value},
+ {key:'data',icon:FolderOpen,label:lang.value==='ru'?'Открыть папку данных':'Open data folder',disabled:!tauri},
+ {key:'minimize',icon:Minus,label:t('minimizeWindow'),disabled:!appWin,divider:true},
+ {key:'quit',icon:X,label:lang.value==='ru'?'Выйти':'Quit',disabled:!appWin},
+]);
+const accountMenuItems=computed(()=>[
+ {key:'profile',icon:User,label:lang.value==='ru'?'Профиль':'Profile'},
+ {key:'switch',icon:RefreshCw,label:lang.value==='ru'?'Сменить игровой аккаунт':'Switch game account'},
+ {key:'auth',icon:Settings,label:isPcSignedIn.value?(lang.value==='ru'?'Управление авторизацией':'Manage sign-in'):(lang.value==='ru'?'Войти в Planet Craft':'Sign in to Planet Craft')},
+]);
+const accountMenuHeader=computed(()=>({name:homeAccount.value.name,subtitle:[homeAccount.value.providerLabel,homeAccount.value.socialLabel].filter(Boolean).join(' · ')}));
+async function runAppMenu(key){
+ const item=appMenuItems.value.find(x=>x.key===key);if(!item||item.disabled||!navMenu.value)return;
+ closeNav(!['minimize','quit'].includes(key));
+ await nextTick();if(events.signal.aborted)return;
+ if(key==='about')aboutOpen.value=true;
+ else if(key==='update')void checkAppUpdate(true);
+ else if(key==='data')void openFolder('');
+ else if(key==='minimize')void minimizeWindow();
+ else if(key==='quit')void closeWindow();
+}
+async function runAccountMenu(key){
+ if(!accountMenu.value||!accountMenuItems.value.some(x=>x.key===key))return;
+ closeAccount(true);await nextTick();if(events.signal.aborted)return;
+ if(key==='profile')void openSettings('profile');
+ else if(key==='switch')showAccountModal.value=true;
+ else if(key==='auth')void openSettings('profile','pcAccountTitle');
+}
 const contextPanelOpen = ref(false);
 function openPalette() {
   if (document.querySelector('.modal-back:not(.modal-leave-active)') || safety.value || !settings.value.onboarded) return;
-  closeNav(); if(route.value.name==='home'&&!showSettingsModal.value&&homeSurface.value){ homeSurface.value.focusSearch(true); return; } commandOpen.value = true;
+  closeChromeMenus(); if(route.value.name==='home'&&!showSettingsModal.value&&homeSurface.value){ homeSurface.value.focusSearch(true); return; } commandOpen.value = true;
 }
 function toggleContextPanel() {
   if(!['browse','project'].includes(route.value.name)){showFriends();return;}
@@ -4754,13 +5338,21 @@ const sidebarMode = computed(() => {
   const n = route.value.name;
   return n==='browse'?'filters':n==='project'?'project':null;
 });
-const hidden = ref(document.hidden);
-const effectsPaused = computed(() => hidden.value || runningIds.value.length > 0);
+// The native HWND starts hidden deliberately until a real frame is ready.
+// A usable Home must not wait for decorative GPU shader compilation or a CPU
+// artwork raster in the Vue post-flush. This is separate from hidden state,
+// effective game mode, keyboard readiness, and the theme/material gate.
+const startupArtPending=ref(!!appWin?.isMinimized&&appWin.label==='main');
+const hidden = ref(document.hidden), windowInactive = ref(startupArtPending.value);
+// A local override belongs to the actual running instance(s), not whichever
+// card/settings page happens to be selected. Hidden safety is unconditional.
+const gameModeActive = computed(() => runningIds.value.some(id => effectivePerformance(settings.value,instById(id)).policy.game_mode !== false));
+const effectsPaused = computed(() => hidden.value || gameModeActive.value);
 const glassEnabled=computed(()=>appearance.value.opticalGlass&&!effectsPaused.value);
-watch([hidden, effectsPaused, glassEnabled], () => {
-  document.documentElement.dataset.paused = String(hidden.value);
-  document.documentElement.dataset.effectsPaused = String(effectsPaused.value);
-  document.documentElement.dataset.glass = glassEnabled.value ? 'full' : 'low';
+watch([hidden, windowInactive, startupArtPending, gameModeActive, effectsPaused, glassEnabled], () => {
+  const data=document.documentElement.dataset;
+  const flags={paused:String(hidden.value),pcInactive:String(!hidden.value&&windowInactive.value),pcStartupArtPending:String(startupArtPending.value),pcGameActive:String(gameModeActive.value),effectsPaused:String(effectsPaused.value),glass:glassEnabled.value?'full':'low'};
+  for(const [key,value] of Object.entries(flags))if(data[key]!==value)data[key]=value;
 }, { immediate: true });
 // Discord uses confirmed mc-state events, independent of friends visibility.
 const rpcReady = ref(false);
@@ -4843,19 +5435,29 @@ function animateRestore() {
   shellExpanding.value=true;
   expandTimer=setTimeout(()=>{shellExpanding.value=false},200);
 }
-function onTitlebarDblClick(e) {
-  if (e.target?.closest?.('button, input, a, .tasks-popover')) return;
-  toggleMax();
-}
+const windowMaximized=ref(false),windowActionPending=ref(false);
+let refreshMaximized=()=>{};
+const maximizeLabel=computed(()=>windowMaximized.value?(lang.value==='ru'?'Восстановить окно':'Restore window'):(lang.value==='ru'?'Развернуть окно':'Maximize window'));
+// Tauri's native drag-region handler owns caption double-click and drag.
+// A second Vue dblclick handler would race its internal_toggle_maximize.
 async function toggleMax() {
-  await appWin?.toggleMaximize();
-  animateRestore();
+  if(!appWin?.toggleMaximize||windowActionPending.value)return;
+  windowActionPending.value=true;
+  try {
+    await appWin.toggleMaximize();
+    if(!events.signal.aborted){refreshMaximized();animateRestore();}
+  }catch(error){notify(error,'error');}
+  finally{windowActionPending.value=false}
+}
+async function minimizeWindow(){
+  if(!appWin?.minimize)return;
+  try{await appWin.minimize()}catch(error){notify(error,'error')}
 }
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
-const preventClose = computed(() => recoveryBusy.value || bootPending.value || savingVersion.value || isBusy.value || activeTasks.value.length > 0 || shareBusy.value || !!backingUpWorld.value || clearingCache.value || !!deletingVersionId.value || !!deletingOrphanId.value);
+const preventClose = computed(() => recoveryBusy.value || liveWriteLocks.size>0 || bootPending.value || savingVersion.value || isBusy.value || activeTasks.value.length > 0 || shareBusy.value || !!backingUpWorld.value || clearingCache.value || !!deletingVersionId.value || !!deletingOrphanId.value);
 let closing = false, detachClose, closeListenerReady;
 function installCloseGuard() {
   if (!appWin?.onCloseRequested || events.signal.aborted) return;
@@ -4865,9 +5467,9 @@ function installCloseGuard() {
 }
 async function closeWindow() {
   if (closing) return;
-  if (preventClose.value) {
+  if (preventClose.value||installingAppUpdate.value) {
     notify(t('busyHint'));
-    return appWin?.minimize();
+    return minimizeWindow();
   }
   closing = true;
   try {
@@ -4912,36 +5514,63 @@ onMounted(async () => {
     if (typeof e?.detail==='string') notify(e.detail, 'error', 'diagnostic-'+e.detail,true);
   });
   on(window, 'blur', () => { dragDepth = 0; isDraggingFiles.value = false; });
-  // WebView2 can remain document-visible and report its previous size while
-  // the actual native HWND is minimized. Prefer the real native read, with a
-  // single bounded, non-overlapping safety poll for missed taskbar events.
-  let nativeCollapsed=false,nativeMinimized=false;
+  // One deduplicated native event covers minimize, maximize, hide/show and
+  // activation. A slow reconciliation read repairs a missed native event;
+  // the old host fallback retains bounded visibility checks without a second
+  // polling loop. The initial hidden startup HWND is still allowed to paint.
+  let nativeCollapsed=false,nativeActivity=null,combinedReader=true;
   const triggerRepaint=()=>{
-    const nowHidden=document.hidden||nativeCollapsed||nativeMinimized;
+    const nativeHidden=nativeActivity?.presented&&(!nativeActivity.visible||nativeActivity.minimized);
+    const nowHidden=!!(document.hidden||nativeCollapsed||nativeHidden);
+    // The presentation event can precede hydration (splash deadline), and
+    // hydration can precede presentation. Require both the functional DOM
+    // (inert/removed splash) and a visible presented HWND to release art.
+    const splash=document.getElementById('splash');
+    if(startupArtPending.value&&startupArtMayPaint(nativeActivity,homeDataReady.value,!!splash&&!splash.inert))startupArtPending.value=false;
+    windowInactive.value=startupArtPending.value||!!(nativeActivity?.presented&&nativeActivity.visible&&!nativeActivity.minimized&&!nativeActivity.focused);
     if(hidden.value===nowHidden)return;
     const restored=hidden.value&&!nowHidden;
     hidden.value=nowHidden;
     if(restored)nextTick(()=>{if(!hidden.value&&!events.signal.aborted)animateRestore()});
   };
-  const visibilityWatch=appWin?.isMinimized?watchNativeMinimized({query:()=>appWin.isMinimized(),onState:value=>{
-    nativeMinimized=value;if(!value)nativeCollapsed=false;triggerRepaint();
+  const activityWatch=appWin?.isMinimized?watchNativeActivity({query:async()=>{
+    if(combinedReader){
+      try{const state=await tauri.core.invoke('get_main_window_activity');if(validNativeActivity(state))return state}catch{}
+      combinedReader=false;
+    }
+    // Compatibility with a running older native host. When the real event
+    // later arrives, restore the combined reader automatically.
+    const [minimized,maximized,visible,focused]=await Promise.all([
+      appWin.isMinimized(),appWin.isMaximized?.()??false,appWin.isVisible?.()??true,appWin.isFocused?.()??true
+    ]);
+    return {visible:visible!==false,minimized:!!minimized,maximized:!!maximized,focused:focused!==false,presented:true,eventDriven:false};
+  },onState:value=>{
+    const prior=nativeActivity;nativeActivity=value;windowMaximized.value=value.maximized;
+    if(!prior||prior.focused!==value.focused||prior.presented!==value.presented||prior.visible!==value.visible||prior.minimized!==value.minimized)queueGlassFocusMaterial();
+    if(!value.minimized&&value.visible)nativeCollapsed=false;
+    triggerRepaint();
   },onError:e=>reportDiagnostic('ipc',e,{...diagnosticContext(),operation:'native-visibility',severity:'warning'})}):null;
-  events.signal.addEventListener('abort',()=>visibilityWatch?.dispose(),{once:true});
-  const refreshVisibility=()=>{triggerRepaint();visibilityWatch?.refresh();};
+  refreshMaximized=()=>activityWatch?.refresh();
+  events.signal.addEventListener('abort',()=>activityWatch?.dispose(),{once:true});
+  listen('pc-window-activity',({payload})=>{
+    if(validNativeActivity(payload)){combinedReader=true;activityWatch?.accept(payload);}
+  });
+  const refreshVisibility=()=>{triggerRepaint();if(!activityWatch?.eventDriven())activityWatch?.refresh();};
   listen('tauri://resize',({payload})=>{
     if(!payload)return;
-    nativeCollapsed=payload.width===0&&payload.height===0;
+    if(!activityWatch?.eventDriven())nativeCollapsed=payload.width===0&&payload.height===0;
     refreshVisibility();
   });
-  listen('tauri://focus',refreshVisibility);
-  listen('tauri://blur',refreshVisibility);
+  listen('pc-startup-presented',()=>{syncMaterial(true);activityWatch?.refresh();});
+  const refreshNativeFocus=()=>{refreshVisibility();queueGlassFocusMaterial();};
+  listen('tauri://focus',refreshNativeFocus);
+  listen('tauri://blur',refreshNativeFocus);
   on(document,'visibilitychange',refreshVisibility);
   on(window,'focus',refreshVisibility);
   on(window,'blur',refreshVisibility);
   on(window, 'resize', fitWindow);
   const hydration = hydrateFromDisk();
   on(window, 'beforeunload', () => { clearRpc(); persistToDisk(true); });
-  tagsPromise = loadTags();
   on(window, 'mouseup', (e) => {
     if (e.button === 3) { e.preventDefault(); back(); }
     else if (e.button === 4) { e.preventDefault(); forward(); }
@@ -4954,21 +5583,29 @@ onMounted(async () => {
   document.addEventListener('focusin',outsideVersionPickers,{signal:events.signal});
   on(window, 'keydown', async (e) => {
     if(ignoreCommandKey(e))return;
-    if(showSettingsModal.value&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'&&!document.querySelector('.modal-back')){e.preventDefault();document.querySelector('.cc-search input')?.focus();return;}
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!e.repeat) { if(commandOpen.value) commandOpen.value=false; else openPalette(); } return; }
+    const editing=e.target?.closest?.('textarea,[contenteditable=true],input:not([type=button]):not([type=checkbox])');
+    const shortcutsAllowed=!editing||!!e.target?.closest?.('.cmd-head,.cc-search,.cat-gallery-search,.lib-head,.ws-search');
+    if(route.value.name==='browse'&&!showSettingsModal.value&&shortcutsAllowed&&matchesHotkey(e,settings.value.hotkeys,'catalog')&&!document.querySelector('.modal-back')){e.preventDefault();toggleCatalogSearch(true);return;}
+    if(showSettingsModal.value&&shortcutsAllowed&&matchesHotkey(e,settings.value.hotkeys,'catalog')&&!document.querySelector('.modal-back')){e.preventDefault();document.querySelector('.cc-search input')?.focus();return;}
+    if (shortcutsAllowed&&matchesHotkey(e,settings.value.hotkeys,'palette')) { e.preventDefault(); if (!e.repeat) { if(commandOpen.value) commandOpen.value=false; else openPalette(); } return; }
+    if(e.key==='Escape'&&(navMenu.value||accountMenu.value)){e.preventDefault();closeChromeMenus(true);return;}
     if(e.key==='Escape'&&aboutOpen.value){aboutOpen.value=false;return;}
     if (e.key==='Escape' && commandOpen.value) {commandOpen.value=false; return;}
+    if(e.key==='Escape'&&!showSettingsModal.value&&route.value.name==='browse'&&!document.querySelector('.modal-back')){
+      if(catalogMenuOpen.value||catalogSearchOpen.value){e.preventDefault();closeCatalogHeader(true);return;}
+      if(!contextPanelOpen.value&&catalogResults.value?.backToResults()){e.preventDefault();return;}
+    }
     if (e.key==='Escape' && !showSettingsModal.value && contextPanelOpen.value && !document.querySelector('.modal-back')) {contextPanelOpen.value=false;return;}
     if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
       e.preventDefault();
       if (e.repeat || (e.key !== 'F5' && !import.meta.env.DEV)) return;
-      if (preventClose.value || installingAppUpdate.value) {
+      if (preventClose.value || downloadingAppUpdate.value || installingAppUpdate.value) {
         notify(t('busyHint'));
         return;
       }
       await settleAvatarWork();
       const saved = hydrationError.value || await persistToDisk(true);
-      if (saved && !preventClose.value && !installingAppUpdate.value) window.location.reload();
+      if (saved && !preventClose.value && !downloadingAppUpdate.value && !installingAppUpdate.value) window.location.reload();
       return;
     }
     if (e.key === 'Escape' && safety.value) { decide(false); return; }
@@ -4995,11 +5632,11 @@ onMounted(async () => {
     if (showSettingsModal.value) { void closeSettings(); return; }
   });
   tauri?.app?.getVersion?.().then((v) => { if (v) { appVersion.value = v; if (diskReady) checkPostUpdateChangelog(v); } }).catch(() => {});
-  loadMcVersions('vanilla');
-  // Catalog requests run on demand, not on the launch screen.
-  listen('launcher-update', ({ payload }) => {
-    if (payload?.version) appUpdate.value = payload;
+  // Catalog and loader metadata load on demand, not on the launch screen.
+  listen('launcher-update',({payload})=>{
+    if(!downloadingAppUpdate.value&&!installingAppUpdate.value)acceptAppUpdateStatus(payload);
   });
+  listen('launcher-update-progress',({payload})=>onAppUpdateProgress(payload));
   listen('discord-status', ({ payload }) => { if (['off','connecting','connected','rejected','waiting'].includes(payload)) rpcStatus.value = payload; });
   listen('mc-log', (e) => {
     const p = e.payload;
@@ -5071,7 +5708,14 @@ onMounted(async () => {
   await hydration;
   // A WebView refresh does not recreate its HWND. Ask the existing owner to
   // reconcile the starting Command family (idempotent on a normal launch).
-  if(appWin?.label==='main')try{await invoke('set_main_window_mode',{mode:'command',home:true,animated:false});}catch(e){reportDiagnostic('navigation',e,{operation:'set_main_window_mode',route:'home'});}
+  if(appWin?.label==='main')try{await invoke('set_main_window_mode',{mode:'command',home:true});}catch(e){reportDiagnostic('navigation',e,{operation:'set_main_window_mode',route:'home'});}
+  // Use only hydrated settings; a first-run/recovery screen remains authoritative.
+  if(diskReady&&!hydrationError.value&&settings.value.onboarded&&route.value.name==='home'){
+    const first=settings.value.startScreen;
+    if(first==='browse')openBrowse();
+    else if(['library','friends','tasks'].includes(first))go(first);
+    if(appWin?.label==='main'&&first!=='home')await requestFamily(activeFamily.value);
+  }
   homeDataReady.value=diskReady;
   rpcReady.value = diskReady;
   await nextTick();
@@ -5084,10 +5728,15 @@ onMounted(async () => {
     if(full)splashTimer=setTimeout(()=>{sp.remove();shellLaunching.value=false},180);
     else sp.remove();
   }
+  window.pcStartupReady?.();
+  triggerRepaint(); // release decorative art only if the real HWND is already presented
 });
 
 const controlContext=reactive({
-  ACCENT_PRESETS,activeUsername,appVersion,appearanceInput,appliedScale,applyAppearance,resetCustomAvatar,bootPending,changeAppDir,checkAppUpdate,checkingAppUpdate,cleaningKey,cleanupOptions,clearingCache,commitAccent,copyText,defaults,deleteDownloadedVersion,deleteOrphanedFolders,deletingOrphanId,deletingVersionId,doCleanTargets,downloadLimit,elySkinUrl,excessive,fmtSize,friendsSend,glassMatte,hiddenInstances,isBusy,isPcSignedIn,javaInfo,javaValid,lang,loadStorageStats,logoutPcAccount,memLabel,memory,motions,offlineAvatarUrl,openAppChangelog,openFolder,openUrl,orphanedBytes,orphanedFolders,pcAuthForm,pendingDirectory,physicalMb,pickJava,previewAccent,ramMarks,ramMax,recommended,refreshProfileAvatar,resetRpc,rpcClock,rpcDefaults,rpcIndicator,rpcMode,rpcPreview,safeCleanupBytes,scales,setAccent,settings,settingsTab,showAccountModal,storageError,storageStats,submitPcAuth,t,tauri,testJava,toggleLaunchOnBoot,visualPreferences,onCustomAvatarSelected,
+  performanceScope,performanceInstances,performanceSelectedId:selectedId,performanceActiveIds:activeIds,
+  performanceInvoke:invoke,performancePersist:()=>persistToDisk(true),performanceConfirm:confirmAction,performanceNotify:notify,
+  performanceOpenStorage:()=>{settingsTab.value='resources';settingsQuery.value=''},bandwidthApplied,bandwidthError,applyDownloadBandwidth,
+  homeBuilds:quickBuilds,homeCommands:centerCommands,homeLogo:tintedLogoUrl,homeActivity:activitySummary,homeUpdate,ACCENT_PRESETS,activeUsername,homeAccount,appVersion,appearanceInput,appliedScale,applyAppearance,resetCustomAvatar,bootPending,changeAppDir,checkAppUpdate,checkingAppUpdate,cleaningKey,cleanupOptions,clearingCache,commitAccent,copyText,defaults,deleteDownloadedVersion,deleteOrphanedFolders,deletingOrphanId,deletingVersionId,doCleanTargets,downloadLimit,elySkinUrl,excessive,fmtSize,friendsSend,glassMatte,hiddenInstances,isBusy,isPcSignedIn,javaInfo,javaValid,lang,loadStorageStats,logoutPcAccount,memLabel,memory,motions,offlineAvatarUrl,openAppChangelog,openFolder,openUrl,orphanedBytes,orphanedFolders,pcAuthForm,pendingDirectory,physicalMb,pickJava,previewAccent,ramMarks,ramMax,recommended,refreshProfileAvatar,resetRpc,rpcClock,rpcDefaults,rpcIndicator,rpcMode,rpcPreview,safeCleanupBytes,scales,setAccent,settings,settingsTab,showAccountModal,storageError,storageStats,submitPcAuth,t,tauri,testJava,toggleLaunchOnBoot,visualPreferences,onCustomAvatarSelected,
   syncLaunchOnBoot,effectsPaused,transparencyAllowed,resolvedTheme,avatarBusy,ownerModalOpen:computed(()=>!!(showAccountModal.value||appChangelogModal.value||safety.value)),
   unhideInstance(id){const instance=hiddenInstances.value.find(row=>row.id===id);if(instance)instance.hidden=false}
 });
@@ -5095,23 +5744,25 @@ const controlContext=reactive({
 </script>
 
 <template>
-  <div ref="launcherShell" class="shell pc-shell" :class="{ 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'pc-settings-open': showSettingsModal, 'in-control': showSettingsModal, 'in-command': !showSettingsModal && route.name==='home', 'in-library': !showSettingsModal && route.name==='library', 'in-stage': desktopShell, 'in-work': workStage, 'in-utility': !showSettingsModal && ['tasks','friends'].includes(route.name), 'in-compact-surface': compactSurface, 'nav-menu-open': navMenu }"
+  <div ref="launcherShell" class="shell pc-shell" :class="{ 'shell-launching': shellLaunching, 'shell-expanding': shellExpanding, 'pc-settings-open': showSettingsModal, 'in-control': showSettingsModal, 'in-command': !showSettingsModal && route.name==='home', 'in-library': !showSettingsModal && route.name==='library', 'in-stage': desktopShell, 'in-work': workStage, 'in-utility': !showSettingsModal && ['tasks','friends'].includes(route.name), 'in-compact-surface': compactSurface, 'nav-menu-open': navMenu||accountMenu }"
 >
 
-    <GlassLens v-if="glassEnabled" shared />
-    <SeasonalScene v-if="resolvedTheme === 'seasonal'" class="seasonal-wallpaper"
+    <SavedWallpaper v-if="savedWallpaperSrc && !(resolvedTheme === 'liquid-glass' && transparencyAllowed)" :src="savedWallpaperSrc" :blur="settings.customBgBlur" :dim="settings.customBgDim"
+      :motion="effectiveMotionMode" :paused="effectsPaused || showSettingsModal" />
+    <GlassLens shared :refraction="settings.glassRefraction" />
+    <SeasonalScene v-if="resolvedTheme === 'seasonal' && !savedWallpaperSrc" class="seasonal-wallpaper"
                    :animated="!showSettingsModal && !effectsPaused && effectiveMotionMode==='full'" />
 
     <!-- ============ Title bar ============ -->
-    <header class="titlebar" data-tauri-drag-region @dblclick="onTitlebarDblClick">
-      <div class="tb-left" data-tauri-drag-region>
-        <button v-if="desktopShell" ref="navTrigger" class="pc-nav-trigger" :aria-expanded="navMenu" aria-controls="pc-main-nav" :aria-label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @click="toggleNav" :title="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'"><img :src="tintedLogoUrl || '/logo.png'" alt=""/><ChevronDown :size="12"/></button>
+    <header v-if="!commandHome" class="titlebar" data-tauri-drag-region="deep">
+      <div class="tb-left" data-tauri-drag-region="deep">
+        <button v-if="desktopShell" ref="navTrigger" class="pc-nav-trigger" aria-haspopup="menu" :aria-expanded="navMenu" aria-controls="pc-main-nav" :aria-label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @click="toggleNav" :title="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'"><img :src="tintedLogoUrl || '/logo.png'" alt=""/><ChevronDown :size="12"/></button>
         <div v-if="!desktopShell" class="tb-logo" data-tauri-drag-region>
           <img :src="tintedLogoUrl || '/logo.png'" alt="" class="tb-logo-img" data-tauri-drag-region /><span data-tauri-drag-region>Planet Craft</span>
         </div>
-        <button v-if="!visualStage || showSettingsModal" class="tb-arrow" :data-settings-back="showSettingsModal?'':undefined" :aria-label="lang==='ru'?'Назад':'Back'" :disabled="!showSettingsModal && histIdx === 0" @click="back"><ChevronLeft :size="16" /></button>
-        <button v-if="!visualStage" class="tb-arrow" :disabled="histIdx >= hist.length - 1" @click="forward"><ChevronRight :size="16" /></button>
-        <div v-if="!visualStage" class="crumbs" data-tauri-drag-region>
+        <button v-if="!showSettingsModal && !visualStage" class="tb-arrow" :aria-label="lang==='ru'?'Назад':'Back'" :disabled="!showSettingsModal && histIdx === 0" @click="back"><ChevronLeft :size="16" /></button>
+        <button v-if="!showSettingsModal && !visualStage" class="tb-arrow" :disabled="histIdx >= hist.length - 1" @click="forward"><ChevronRight :size="16" /></button>
+        <div v-if="!visualStage" class="crumbs" data-tauri-drag-region="deep">
           <template v-for="(c, i) in crumbs" :key="i">
             <ChevronRight v-if="i > 0" :size="14" class="secondary" data-tauri-drag-region />
             <button v-if="c.route && i < crumbs.length - 1" class="crumb-link truncate" @click="go(c.route)">{{ c.label }}</button>
@@ -5119,13 +5770,12 @@ const controlContext=reactive({
           </template>
         </div>
       </div>
-      <div class="tb-right" style="position:relative">
+      <div class="tb-right" data-tauri-drag-region="false" style="position:relative">
         <Snowflake v-if="resolvedTheme === 'seasonal'" class="seasonal-title-icon"
                    :size="16" aria-hidden="true" />
-        <button v-if="!showSettingsModal&&appUpdate" class="tb-update-btn" :disabled="installingAppUpdate || preventClose"
-                :title="`v${appUpdate.version}${appUpdate.body ? ' — ' + appUpdate.body : ''}`" @click="installAppUpdate">
-          <RefreshCw :size="15" :class="{ spin: installingAppUpdate }" />
-          <span>{{ installingAppUpdate ? t('appUpdateInstalling') : t('appUpdateInstall', { ver: appUpdate.version }) }}</span>
+        <button v-if="!showSettingsModal&&route.name!=='home'&&appUpdate" class="tb-update-btn" :title="homeUpdate.title" @click="openUpdateMenu">
+          <RefreshCw :size="15" aria-hidden="true"/>
+          <span>{{ appUpdateCaption }}</span>
         </button>
         <button v-if="workStage" class="tb-arrow" data-open-tasks :title="t('tasksTitle')" :aria-label="t('tasksTitle')+': '+activitySummary.count" @click="go('tasks')">
           <Download :size="15" aria-hidden="true"/><span v-if="activitySummary.count">{{activitySummary.count}}</span>
@@ -5137,32 +5787,29 @@ const controlContext=reactive({
           <span class="truncate">{{ statusText }}</span>
         </button>
 
-        <button v-if="!visualStage" class="tb-arrow" :aria-label="lang==='ru'?'Поиск и команды':'Search & commands'" title="Ctrl + K" @click="openPalette"><Search :size="16" /></button>
+        <button v-if="!showSettingsModal && !visualStage" class="tb-arrow" :aria-label="lang==='ru'?'Поиск и команды':'Search & commands'" :title="hotkeyLabels(chordFor(settings.hotkeys,'palette')).join(' + ')" @click="openPalette"><Search :size="16" /></button>
         <button v-if="!showSettingsModal&&(route.name==='project'||route.name==='browse')" class="tb-arrow" :aria-expanded="contextPanelOpen" :title="sidebarMode==='filters'?t('filters'):sidebarMode==='project'?t('tabContent'):t('friendsTitle')" @click="toggleContextPanel"><PanelRight :size="16" /></button>
         <div v-if="!compactSurface" class="win-controls">
-          <button class="win-btn" :aria-label="t('minimizeWindow')" @click="appWin?.minimize()"><Minus :size="16" /></button>
-          <button class="win-btn" :aria-label="t('maximizeWindow')" @click="toggleMax"><Square :size="13" /></button>
-          <button class="win-btn close" :aria-label="t('closeLauncher')" @click="closeWindow()"><X :size="17" /></button>
+          <button class="win-btn" :aria-label="t('minimizeWindow')" :title="t('minimizeWindow')" :disabled="!appWin" @click="minimizeWindow"><Minus :size="16" :stroke-width="1.7" /></button>
+          <button class="win-btn" :aria-label="maximizeLabel" :title="maximizeLabel" :disabled="!appWin||windowActionPending" @click="toggleMax"><Copy v-if="windowMaximized" :size="13" :stroke-width="1.65"/><Square v-else :size="13" :stroke-width="1.65" /></button>
+          <button class="win-btn close" :aria-label="t('closeLauncher')" :title="t('closeLauncher')" @click="closeWindow()"><X :size="16" :stroke-width="1.7" /></button>
         </div>
       </div>
     </header>
 
-    <!-- ============ Left nav ============ -->
-    <button v-if="desktopShell && navMenu" class="pc-menu-scrim" tabindex="-1" aria-hidden="true" @click="closeNav(true)"></button>
-    <nav id="pc-main-nav" class="navbar pc-app-menu" v-show="navMenu" :aria-label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @keydown="onAppMenuKey" @keydown.esc.stop.prevent="closeNav(true)" @focusout="e=>{if(navMenu && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget!==navTrigger)closeNav()}">
-      <button class="nav-btn" @click="aboutOpen=true;closeNav()"><Info :size="15"/><span>{{lang==='ru'?'О Planet Craft':'About Planet Craft'}}</span></button>
-      <button class="nav-btn" :disabled="!tauri||checkingAppUpdate" @click="closeNav(true);checkAppUpdate(true)"><RefreshCw :size="15"/><span>{{lang==='ru'?'Проверить обновления':'Check for updates'}}</span></button>
-      <button class="nav-btn" :disabled="!tauri" @click="closeNav(true);openFolder('')"><FolderOpen :size="15"/><span>{{lang==='ru'?'Открыть папку данных':'Open data folder'}}</span></button>
-      <button class="nav-btn" :disabled="!appWin" @click="closeNav();appWin.minimize().catch(e=>notify(e,'error'))"><Minus :size="15"/><span>{{t('minimizeWindow')}}</span></button>
-      <button class="nav-btn" :disabled="!appWin" @click="closeNav();closeWindow()"><X :size="15"/><span>{{lang==='ru'?'Выйти':'Quit'}}</span></button>
-    </nav>
+    <!-- One application menu, anchored to the real brand in the current
+         presentation. The Home footer now belongs to the active account. -->
+    <AppChromeMenu id="pc-main-nav" :open="navMenu" :anchor="navMenuAnchor" :items="appMenuItems"
+      :label="lang==='ru'?'Меню Planet Craft':'Planet Craft menu'" @dismiss="closeNav" @run="runAppMenu"/>
+    <AppChromeMenu id="pc-account-menu" :open="accountMenu" :anchor="accountMenuAnchor" :items="accountMenuItems" :header="accountMenuHeader"
+      :label="lang==='ru'?'Меню аккаунта':'Account menu'" @dismiss="closeAccount" @run="runAccountMenu"/>
 
     <!-- ============ Content ============ -->
-    <div v-show="!showSettingsModal || settingsHomeVisible" :inert="showSettingsModal" class="contents" :class="{ 'hide-sb': !contextPanelOpen, 'pc-docked': workStage && contextPanelOpen && sidebarMode!=='general' }">
-      <main ref="viewportRef" class="viewport pc-view-switch" :style="{'--pc-page-direction':viewDirection}" :class="{ 'viewport-home': route.name === 'home' }">
+    <div v-show="!showSettingsModal || settingsHomeVisible" :inert="showSettingsModal" class="contents" :data-pc-immersive-frame="['instance','project'].includes(route.name)?'':null" :class="{ 'hide-sb': !contextPanelOpen, 'pc-docked': workStage && contextPanelOpen && sidebarMode!=='general' }">
+      <main ref="viewportRef" class="viewport pc-view-switch" :data-pc-immersive-scroll="['instance','project'].includes(route.name)?'':null" :style="{'--pc-page-direction':viewDirection}" :class="{ 'viewport-home': route.name === 'home' }">
         <Transition :css="false" @enter="enterPage" @leave="leavePage">
           <!-- ---------- HOME ---------- -->
-          <CommandSurface v-if="route.name==='home'" :resize-label="appWin?compactWindowLabel:''" @resize-window="toggleWindowSize" ref="homeSurface" key="home" :fit-ready="homeDataReady&&settings.onboarded&&!showSettingsModal&&!settingsGeometryPending" @content-height="fitCommandContent" :ru="lang==='ru'" :items="searchItems" :lookup="searchRemote" :logo="tintedLogoUrl" @choose="chooseSearch" :builds="quickBuilds" :commands="centerCommands" :recent="tasks.slice(0,4)"
+          <CommandSurface v-if="route.name==='home'" :account="homeAccount" :activity="activitySummary" :logo-menu-open="navMenu" :account-menu-open="accountMenu" @logo-menu="toggleNav" @account-menu="toggleAccount" :update="homeUpdate" :update-menu-open="aboutOpen" @update-menu="openUpdateMenu" :home-settings="settings" :resize-label="appWin?compactWindowLabel:''" @resize-window="toggleWindowSize" ref="homeSurface" key="home" :fit-ready="homeDataReady&&settings.onboarded&&!showSettingsModal&&!settingsGeometryPending" :ru="lang==='ru'" :items="searchItems" :lookup="searchRemote" :logo="tintedLogoUrl" @choose="chooseSearch" :builds="quickBuilds" :commands="centerCommands" :recent="tasks.slice(0,4)"
             @command="runCenterCommand" @play="id=>play(instById(id))" @stop="id=>stop(instById(id))"
             @inspect="id=>{selectedId=id;go('instance',{id,tab:'content'})}" @folder="id=>openFolder('instances/'+id)" @favorite="toggleFavorite"><template #tasks><TaskIndicator :summary="activitySummary" :lang="lang" @open="go('tasks')"/></template></CommandSurface>
 
@@ -5178,8 +5825,8 @@ const controlContext=reactive({
 
           <!-- ---------- LIBRARY ---------- -->
           <section v-else-if="route.name === 'library'" key="library" class="page library-stage">
-            <WorkspaceLibrary :defaults="{memoryMb:settings.memoryMb,javaPath:settings.javaPath}" :sync-view="inst=>({remote:liveViews[inst.livePack?.id]?.revision,error:!!liveSyncErrors[inst.id]})" :items="libraryList" :total="instances.filter(i => !i.hidden).length" :selected-id="selectedId"
-              v-model:query="libSearch" v-model:loader="libLoader" v-model:version-filter="libVersion" :available-versions="libraryVersionOptions" :title-for-slug="titleForSlug" @preview-content="resolveContentMetadata" :lang="lang" :compact="settings.compactLibrary"
+            <WorkspaceLibrary :defaults="{memoryMb:settings.memoryMb,javaPath:settings.javaPath}" :sync-view="inst=>sharedPackEnabled(inst)?({remote:liveViews[inst.livePack?.id]?.revision,error:!!liveSyncErrors[inst.id]}):({local:true})" :items="libraryList" :total="instances.filter(i => !i.hidden).length" :selected-id="selectedId"
+              v-model:query="libSearch" v-model:loader="libLoader" v-model:version-filter="libVersion" :available-versions="libraryVersionOptions" :title-for-slug="titleForSlug" @preview-content="resolveContentMetadata" :lang="lang" :compact="settings.compactLibrary" v-model:mode="settings.libraryViewMode" v-model:card-size="settings.libraryCardSize" v-model:pane-width="settings.libraryPaneWidth" v-model:pane-visible="settings.libraryPaneVisible" v-model:pane-pinned="settings.libraryPanePinned"
                 :launch-locked="bootPending||!diskReady||savingVersion||!!backingUpWorld||!!modOperation||liveApplyCount>0"
               :show-playtime="settings.showPlaytime" :running="isRunning" :stopping="id => !!launches[id]?.stopped" :launch-operation="id=>launches[id]?.operation||''"
               :phase="phaseLabel" :fmt-rel="fmtRel" :fmt-playtime="fmtPlaytime" :loader-name="loaderName" :color-for="colorFor" :t="t"
@@ -5190,7 +5837,7 @@ const controlContext=reactive({
 
           <!-- ---------- TASKS ---------- -->
           <TasksSurface v-else-if="route.name==='tasks'" key="tasks" :tasks="tasks" :sessions="activitySessions" :lang="lang" :format-bytes="fmtBytes" :format-speed="fmtSpeed"
-            @transfer="controlPack" @cancel="cancelLocalTask" @dismiss="removeTask" @clear-done="tasks=tasks.filter(x=>x.status!=='done')"
+            @transfer="controlPack" @cancel="cancelLocalTask" @copy-detail="detail=>copyText(detail,lang==='ru'?'Диагностика скопирована':'Diagnostics copied')" @dismiss="removeTask" @clear-done="tasks=tasks.filter(x=>x.status!=='done')"
             @stop="id=>stop(instById(id))" @logs="id=>go('instance',{id,tab:'logs'})" @back="histIdx>0?back():go('home')"/>
 
           <!-- ---------- INSTANCE ---------- -->
@@ -5198,6 +5845,7 @@ const controlContext=reactive({
             v-else-if="route.name === 'instance' && routeInstance"
             :key="'inst-' + routeInstance.id"
             class="page instance-page"
+            @pointerdown="instanceOutside"
             @dragenter.prevent="onInstanceDragEnter"
             @dragover.prevent="onInstanceDragOver"
             @dragleave="onInstanceDragLeave"
@@ -5209,13 +5857,14 @@ const controlContext=reactive({
                 <div>{{ t('dropFilesHint') }}</div>
               </div>
             </div>
+            <div class="instance-float-nav" data-pc-immersive-top>
             <header class="inst-header" data-instance-header>
               <div class="inst-icon big" :data-pc-shared="'instance:'+routeInstance.id+':icon'">
                 <img v-if="routeInstance.iconUrl" :src="routeInstance.iconUrl" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit" />
                 <Box v-else :size="19" :stroke-width="1.6" aria-hidden="true" />
               </div>
               <div class="grow">
-                <h1 class="page-title" :data-pc-shared="'instance:'+routeInstance.id+':title'" style="margin:0">{{ routeInstance.name }}</h1>
+                <h1 class="page-title" :title="routeInstance.name" :data-pc-shared="'instance:'+routeInstance.id+':title'" style="margin:0">{{ routeInstance.name }}</h1>
                 <div class="instance-profile">
                   <span v-if="tagIcons[routeInstance.loader]" class="tag-svg" :style="{ color: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }" v-html="tagIcons[routeInstance.loader]"></span>
                   <span v-else class="loader-dot" :style="{ background: `var(--color-platform-${routeInstance.loader}, var(--color-secondary))` }"></span>
@@ -5225,19 +5874,24 @@ const controlContext=reactive({
                 </div>
               </div>
               <button v-if="routeInstance.installing" class="btn brand lg" disabled><RefreshCw :size="18" class="spin" /> {{ t('installingBtn') }}</button>
-              <button v-else-if="!isRunning(routeInstance.id)" class="btn brand lg pc-chromatic-play" :disabled="bootPending||!diskReady||savingVersion||!!backingUpWorld||!!modOperation||liveApplyCount>0" @click="play(routeInstance)"><Play :size="18" /> {{ t('play') }}</button>
+              <button v-else-if="!isRunning(routeInstance.id)" class="btn brand lg pc-chromatic-play" :disabled="bootPending||!diskReady||savingVersion||!!backingUpWorld||!!modOperation||liveApplyCount>0||hasLocalContentWrite(routeInstance.id)" @click="play(routeInstance)"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span><Play :size="18" /> {{ t('play') }}</button>
               <button v-else class="btn red lg" :disabled="launches[routeInstance.id]?.stopped" @click="stop(routeInstance)"><Square :size="14" fill="currentColor" /> {{ t('stop') }}</button>
-              <button class="btn icon lg" :aria-label="t('shareCodeBtn')" :title="t('shareCodeBtn')" @click="copyShareCode(routeInstance)"><LinkIcon :size="18" /></button>
-              <button class="btn icon lg" :aria-label="t('openFolder')" :title="t('openFolder')" @click="openFolder(`instances/${routeInstance.id}`)"><FolderOpen :size="18" /></button>
+              <div class="instance-menu-anchor" data-instance-menu-anchor>
+                <button ref="instanceHeaderMenuButton" class="btn icon lg" type="button" :aria-label="lang==='ru'?'Действия сборки':'Instance actions'" :title="lang==='ru'?'Действия сборки':'Instance actions'" :aria-expanded="instanceMenu==='header'" @click="toggleInstanceMenu('header')"><MoreHorizontal :size="18"/></button>
+                <PopupMotionTransition stagger :anchor="instanceHeaderMenuButton">
+                  <CommandActions v-if="instanceMenu==='header'" class="instance-action-pop" data-pc-edge-exempt data-pc-transition :ru="lang==='ru'" :title="routeInstance.name" :options="instanceMenuOptions" @run="runInstanceMenu" @dismiss="closeInstanceMenu()"/>
+                </PopupMotionTransition>
+              </div>
             </header>
 
-            <nav class="tabs" :aria-label="lang === 'ru' ? 'Разделы сборки' : 'Instance sections'">
-              <button class="tab" :aria-pressed="instTab === 'content'" :class="{ active: instTab === 'content' }" @click="setInstTab('content')">{{ t('tabContent') }}</button>
-              <button class="tab" :aria-pressed="instTab === 'worlds'" :class="{ active: instTab === 'worlds' }" @click="setInstTab('worlds')">{{ t('tabWorlds') }}</button>
-              <button class="tab" :aria-pressed="instTab === 'servers'" :class="{ active: instTab === 'servers' }" @click="setInstTab('servers')">{{ t('tabServers') }}</button>
-              <button class="tab" :aria-pressed="instTab === 'logs'" :class="{ active: instTab === 'logs' }" @click="setInstTab('logs')">{{ t('tabLogs') }}</button>
-              <button class="tab" :aria-pressed="instTab === 'options'" :class="{ active: instTab === 'options' }" @click="setInstTab('options')">{{ t('tabOptions') }}</button>
+            <nav ref="instanceTabs" class="tabs" :aria-label="lang === 'ru' ? 'Разделы сборки' : 'Instance sections'" @keydown="instanceTabKey">
+              <button class="tab" data-pc-selection-target :aria-pressed="instTab === 'content'" :class="{ active: instTab === 'content' }" @click="setInstTab('content')"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('tabContent') }}</button>
+              <button class="tab" data-pc-selection-target :aria-pressed="instTab === 'worlds'" :class="{ active: instTab === 'worlds' }" @click="setInstTab('worlds')"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('tabWorlds') }}</button>
+              <button class="tab" data-pc-selection-target :aria-pressed="instTab === 'servers'" :class="{ active: instTab === 'servers' }" @click="setInstTab('servers')"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('tabServers') }}</button>
+              <button class="tab" data-pc-selection-target :aria-pressed="instTab === 'logs'" :class="{ active: instTab === 'logs' }" @click="setInstTab('logs')"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('tabLogs') }}</button>
+              <button class="tab" data-pc-selection-target :aria-pressed="instTab === 'options'" :class="{ active: instTab === 'options' }" @click="setInstTab('options')"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('tabOptions') }}</button>
             </nav>
+            </div>
 
             <Transition name="fade" mode="out-in">
               <div v-if="instTab === 'content'" key="tab-content">
@@ -5252,7 +5906,8 @@ const controlContext=reactive({
                     <RefreshCw v-if="routeInstance.installing" :size="16" class="spin brand-text" />
                   </div>
                 </div>
-                <div class="row instance-toolbar">
+                <div class="instance-file-float">
+                <div class="row instance-toolbar" data-pc-installed-toolbar>
                   <select class="input instance-kind" :aria-label="lang === 'ru' ? 'Тип контента' : 'Content type'" :value="contentKind" @change="setContentKind($event.target.value)">
                     <option v-for="k in CONTENT_KINDS" :key="k.id" :value="k.id">{{ k.label }}</option>
                   </select>
@@ -5260,15 +5915,16 @@ const controlContext=reactive({
                   <button class="btn" :title="t('checkUpdates')" :disabled="checkingUpdates" @click="checkUpdates(routeInstance, true)">
                     <ArrowUpCircle :size="16" :class="{ spin: checkingUpdates }" /> {{ t('checkUpdates') }}
                   </button>
-                  <button v-if="contentKind === 'mods' && modSnapshotId === routeInstance.id" class="btn"
-                    :disabled="isRunning(routeInstance.id) || isBusy || updatingFiles.length > 0"
-                    @click="rollbackTarget = routeInstance">
-                    {{ t('rollbackMods') }}
-                  </button>
                   <input ref="localContentInput" hidden multiple type="file" :accept="contentKind === 'mods' ? '.jar' : '.zip'" @change="pickLocalContent" />
-                  <button class="btn" :disabled="isBusy || isRunning(routeInstance.id)" @click="localContentInput.click()">{{ lang === 'ru' ? 'Из файла' : 'From file' }}</button>
+                  <div class="instance-menu-anchor" data-instance-menu-anchor>
+                    <button ref="instanceFilesMenuButton" class="btn icon" type="button" :aria-label="lang==='ru'?'Действия с файлами':'File actions'" :title="lang==='ru'?'Действия с файлами':'File actions'" :aria-expanded="instanceMenu==='files'" @click="toggleInstanceMenu('files')"><MoreHorizontal :size="17"/></button>
+                    <PopupMotionTransition stagger :anchor="instanceFilesMenuButton">
+                      <CommandActions v-if="instanceMenu==='files'" class="instance-action-pop" data-pc-edge-exempt data-pc-transition :ru="lang==='ru'" :title="lang==='ru'?'Установленный контент':'Installed content'" :options="instanceMenuOptions" @run="runInstanceMenu" @dismiss="closeInstanceMenu()"/>
+                    </PopupMotionTransition>
+                  </div>
                   <button class="btn brand" @click="addContent"><Plus :size="16" /> {{ t('addContent') }}</button>
                 </div>
+                <div ref="installedFiltersHost" class="instance-file-filters"></div>
                 <div v-if="tabUpdates.length" class="target-banner update-banner">
                   <ArrowUpCircle :size="16" class="brand-text" />
                   <span class="grow contrast bold">{{ t('updatesFoundBanner', { spec: `${loaderName(routeInstance.loader)} ${routeInstance.version}`, n: tabUpdates.length }) }}</span>
@@ -5302,26 +5958,30 @@ const controlContext=reactive({
                     {{ installingDeps ? t('installingDeps') : t('installMissingDeps') }}
                   </button>
                 </div>
+                </div>
+                <div v-if="contentRefreshError" class="instance-read-error row gap-2 pc-content-read-note" role="status"><AlertCircle :size="15"/><span class="grow">{{lang==='ru'?'Не удалось обновить список. Показаны последние сведения; повторите чтение перед изменениями.':'Could not refresh files. Showing latest known data; retry before changes.'}}</span><button class="btn sm" type="button" @click="refreshContent()">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
                 <div v-if="contentLoading" class="empty instance-empty" role="status" :aria-label="lang === 'ru' ? 'Загрузка содержимого' : 'Loading content'"><RefreshCw :size="19" class="spin secondary" /></div>
                 <div v-else-if="contentError" class="empty instance-empty instance-read-error" role="status"><AlertCircle :size="19"/><p>{{lang==='ru'?'Не удалось загрузить содержимое.':'Could not load content.'}}</p><button class="btn" type="button" @click="refreshContent()">{{lang==='ru'?'Повторить':'Retry'}}</button></div>
-                <div v-else-if="!filteredContent.length" class="empty instance-empty">
+                <div v-else-if="!contentList.length" class="empty instance-empty">
                   <Box :size="20" class="secondary" />
                   <p>{{ contentList.length ? t('nothingFound') : t('emptyHere') }}</p>
                   <button v-if="!contentList.length" class="btn" @click="addContent">{{ t('findContent') }}</button>
                 </div>
-                <InstanceContentTable v-else :key="contentKind" :view-key="'files:'+routeInstance.id+':'+contentKind"
+                <InstanceContentTable v-else :controls-host="installedFiltersHost" :key="contentKind" :view-key="'files:'+routeInstance.id+':'+contentKind"
                   :items="filteredContent" :updates="tabUpdates" :incompatible="tabIncompatible" :version="routeInstance.version"
                   :lang="lang" :t="t" :icon-for="iconForFile" :slug-for="slugForFile" :title-for-file="titleForFile" :size-label="fmtSize"
-                  :diff-label="formatUpdateDiff" :pct-for="modPct" :updating="updatingFiles"
+                  :diff-label="formatUpdateDiff" :pct-for="modPct" :updating="updatingFiles" :mutating="mutatingContentFiles"
+                  v-model:group="settings.installedContentGroup" :search-active="!!contentSearch.trim()&&!filteredContent.length" @clear-search="contentSearch=''" :bulk-busy="bulkContentBusy" :refreshing="contentRefreshing"
                   :locked="!contentReady || isBusy || isRunning(routeInstance.id) || routeInstance.installing"
-                  @open="(slug,view)=>contentTableCurrent(view)&&openProject(slug)"
-                  @changelog="(update,view)=>{if(contentTableCurrent(view))changelogModal=update}"
+                  @open="(slug,view)=>contentTableCurrent(view,false)&&openProject(slug)"
+                  @changelog="(update,view)=>{if(contentTableCurrent(view,false))changelogModal=update}"
+                  @bulk="bulkContent"
                   @update="(update,view)=>contentTableCurrent(view)&&applyUpdate(update)"
                   @toggle="(file,view)=>contentTableCurrent(view)&&toggleContent(file)"
                   @remove="(file,view)=>contentTableCurrent(view)&&removeContent(file)" />
               </div>
 
-              <div v-else-if="instTab === 'worlds'" key="tab-worlds" class="col gap-4">
+              <div v-else-if="instTab === 'worlds'" key="tab-worlds" class="col gap-4 instance-media">
                 <section class="card instance-group">
                   <div class="row space-between" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem">
                     <div class="panel-title row gap-2" style="margin:0"><Globe :size="18" /> {{ t('worldsTitle') }}</div>
@@ -5391,7 +6051,7 @@ const controlContext=reactive({
                         <div class="contrast bold truncate">{{ srv.name }}</div>
                         <div class="secondary xs truncate selectable">{{ srv.address }}</div>
                       </div>
-                      <button class="btn brand sm" :disabled="isRunning(routeInstance.id) || routeInstance.installing || bootPending || !diskReady || savingVersion || !!backingUpWorld || !!modOperation || liveApplyCount>0" @click="play(routeInstance, srv.address)">
+                      <button class="btn brand sm pc-chromatic-play" :disabled="isRunning(routeInstance.id) || routeInstance.installing || bootPending || !diskReady || savingVersion || !!backingUpWorld || !!modOperation || liveApplyCount>0" data-pc-wxperia-transient @click="play(routeInstance, srv.address)"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>
                         <Play :size="14" /> {{ t('connectBtn') }}
                       </button>
                       <button class="btn quiet icon sm" :title="t('delete')" @click="removeServer(routeInstance, idx)">
@@ -5441,11 +6101,11 @@ const controlContext=reactive({
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('versionAndLoader') }}</div>
                   <div class="row gap-3">
-                    <select v-model="versionDraft.version" :aria-label="t('versionField')" :disabled="Boolean(routeInstance.livePack) || isBusy || savingVersion || loadingVersions" class="input">
+                    <select v-model="versionDraft.version" :aria-label="t('versionField')" :disabled="sharedPackEnabled(routeInstance) || liveToggleBusy.has(routeInstance.id) || isBusy || savingVersion || loadingVersions" class="input">
                       <option v-if="!releaseVersions.includes(versionDraft.version)" :value="versionDraft.version">{{ versionDraft.version }}</option>
                       <option v-for="v in releaseVersions" :key="v" :value="v">{{ v }}</option>
                     </select>
-                    <select v-model="versionDraft.loader" :aria-label="t('loaderField')" :disabled="Boolean(routeInstance.livePack) || isBusy || savingVersion" class="input" @change="onLoaderChange(versionDraft)">
+                    <select v-model="versionDraft.loader" :aria-label="t('loaderField')" :disabled="sharedPackEnabled(routeInstance) || liveToggleBusy.has(routeInstance.id) || isBusy || savingVersion" class="input" @change="onLoaderChange(versionDraft)">
                       <option value="vanilla">Vanilla</option>
                       <option value="fabric">Fabric</option>
                       <option value="forge">Forge</option>
@@ -5458,7 +6118,7 @@ const controlContext=reactive({
                   <label class="row gap-2 small secondary" style="margin-top:0.75rem">
                     <input type="checkbox" v-model="showSnapshots" :disabled="savingVersion" /> {{ t('showSnapshots') }}
                   </label>
-                  <div v-if="versionChanged && !routeInstance.livePack" class="col gap-2" style="margin-top:.75rem">
+                  <div v-if="versionChanged && !sharedPackEnabled(routeInstance)" class="col gap-2" style="margin-top:.75rem">
                     <label class="row gap-2 small"><input type="checkbox" v-model="versionDraft.backup" :disabled="savingVersion" /> {{ backupScope }}</label>
                     <div class="row gap-2">
                       <button class="btn brand sm" :disabled="isBusy || savingVersion || loadingVersions" @click="saveVersionDraft">{{ backingUpWorld ? t('backingUp') : t('applyVersion') }}</button>
@@ -5472,50 +6132,9 @@ const controlContext=reactive({
                   </div>
                 </div>
                 <div class="card opt-card">
-                  <div class="panel-title">{{ t('memoryLabel') }}</div>
-                  <span v-if="!routeInstance.memoryMb" class="secondary xs">{{ t('inherited') }}</span>
-                  <span v-if="excessive(routeInstance.memoryMb || settings.memoryMb)" class="xs">{{ t('ramWarning', { amount: memLabel(physicalMb) }) }}</span>
-                  <div class="row gap-3" style="align-items:flex-start">
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">512 MB</span>
-                    <div class="ram-slider-wrap grow">
-                      <div class="ram-track-box">
-                        <div class="ram-track">
-                          <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
-                          <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, (((routeInstance.memoryMb || settings.memoryMb) - 512) / (ramMax - 512)) * 100)) + '%' }"></div>
-                        </div>
-                        <input type="range" min="512" :max="ramMax" step="256" :aria-label="t('memoryLabel')" class="ram-native-input"
-                               :value="Math.min(ramMax, Math.max(512, routeInstance.memoryMb || settings.memoryMb))"
-                               @input="routeInstance.memoryMb = Number($event.target.value)" />
-                      </div>
-                      <div class="ram-marks">
-                        <button v-for="mb in ramMarks" :key="mb" type="button" class="ram-mark"
-                                :class="{ active: (routeInstance.memoryMb || settings.memoryMb) === mb }"
-                                :style="{ left: ((mb - 512) / (ramMax - 512) * 100) + '%' }"
-                                @click="routeInstance.memoryMb = mb">
-                          <span class="ram-mark-dot"></span>
-                          <span class="ram-mark-lbl">{{ mb }}</span>
-                        </button>
-                      </div>
-                    </div>
-                    <span class="xs secondary" style="padding-top:0.45rem;white-space:nowrap">{{ memLabel(ramMax) }}</span>
-                    <input type="number" min="512" max="65536" step="256" :aria-label="t('memoryLabel')" class="input" style="width:5.2rem;text-align:center"
-                           :value="routeInstance.memoryMb || settings.memoryMb"
-                           @change="routeInstance.memoryMb = memory($event.target.valueAsNumber)" />
-                  </div>
-                  <div class="row space-between" style="margin-top:0.5rem">
-                    <span class="secondary xs">{{ t('memoryDefaultHint', { mem: memLabel(settings.memoryMb) }) }}</span>
-                    <button v-if="routeInstance.memoryMb > 0" type="button" class="btn quiet sm" @click="routeInstance.memoryMb = 0">{{ t('memoryResetDefault') }}</button>
-                  </div>
-                </div>
-                <div class="card opt-card">
-                  <div class="panel-title">{{ t('javaPathLabel') }}</div>
-                  <div class="row gap-3">
-                    <input v-model="routeInstance.javaPath" class="input" :aria-label="t('javaPathLabel')" :placeholder="t('inherited') + ' · ' + (settings.javaPath || t('javaAutoPlaceholder'))" />
-                    <button v-if="tauri" class="btn icon" :title="t('pickJava')" :aria-label="t('pickJava')" @click="pickJava(routeInstance)"><FolderOpen :size="16" /></button>
-                    <button v-if="routeInstance.javaPath" class="btn sm" @click="routeInstance.javaPath = ''; javaInfo = ''">{{ t('memoryResetDefault') }}</button>
-                    <button class="btn" @click="testJava(routeInstance.javaPath || settings.javaPath)">{{ t((routeInstance.javaPath || settings.javaPath).trim() ? 'checkBtn' : 'checkSystemJava') }}</button>
-                  </div>
-                  <div v-if="javaInfo" role="status" class="secondary small selectable" style="margin-top:0.5rem">{{ javaInfo }}</div>
+                  <div class="row space-between gap-2"><div class="panel-title">{{t('performanceCenter')}}</div><button type="button" class="btn sm" data-open-performance @click="openInstancePerformance(routeInstance,$event.currentTarget)">{{t('performanceOpen')}}</button></div>
+                  <p class="secondary small">{{t('performanceInstanceHint')}}</p>
+                  <div class="row gap-3 small" style="flex-wrap:wrap"><span>{{t('memoryLabel')}}: {{effectivePerformance(settings,routeInstance).policy.memory_mode==='manual'?memLabel(effectivePerformance(settings,routeInstance).memoryMb):t('performanceAutomatic')}}</span><span>{{t('javaLocationTitle')}}: {{effectivePerformance(settings,routeInstance).javaPath?t('performanceManual'):t('performanceAutomatic')}}</span></div>
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('launchOptsTitle') }}</div>
@@ -5531,35 +6150,32 @@ const controlContext=reactive({
                     <label class="small secondary">{{ t('serverAddrLabel') }}</label>
                     <input v-model="routeInstance.serverAddress" class="input" :placeholder="t('serverAddrPh')" />
                   </div>
-                  <div class="field" style="margin-bottom:0">
-                    <label class="small secondary">{{ t('jvmArgsLabel') }}</label>
-                    <input v-model="routeInstance.jvmArgs" class="input" :placeholder="t('jvmArgsPh')" />
-                  </div>
                 </div>
-                <div v-if="routeInstance.livePack" class="card opt-card">
-                  <div class="panel-title">{{ t('liveSharing') }}</div>
-                  <p class="secondary">{{ t('liveRole_' + (liveViews[routeInstance.livePack.id]?.role || routeInstance.livePack.role)) }}</p>
-                  <div v-for="member in liveViews[routeInstance.livePack.id]?.members || []" :key="member.login" class="row space-between gap-2">
-                    <span>@{{ member.login }}</span>
-                    <button class="btn sm" @click="changeLiveRole(routeInstance, member.login, member.role === 'editor' ? 'viewer' : 'editor')">
-                      {{ t(member.role === 'editor' ? 'liveRevoke' : 'liveGrant') }}
-                    </button>
+                <div class="card opt-card" data-live-section>
+                  <div class="row space-between gap-2"><div class="panel-title">{{ t('liveSharing') }}</div>
+                    <button class="toggle" :class="{on:sharedPackEnabled(routeInstance)}" type="button" data-live-mode-toggle role="switch" :aria-label="t('liveSharing')" :aria-checked="sharedPackEnabled(routeInstance)" :disabled="liveModeLocked(routeInstance)" :title="liveModeLocked(routeInstance)?t('liveBusy'):undefined" @click="toggleSharedPack(routeInstance)"><span aria-hidden="true"></span></button>
                   </div>
-                  <div v-if="liveSyncErrors[routeInstance.id]" class="target-banner warn" role="alert">
-                    <div class="grow">
-                      <strong>{{ t(liveSyncErrors[routeInstance.id].phase) }}</strong>
-                      <p class="selectable" style="overflow-wrap:anywhere">{{ liveSyncErrors[routeInstance.id].details }}</p>
+                  <p v-if="!sharedPackEnabled(routeInstance)" class="secondary">{{t(routeInstance.livePack?'liveModePaused':'liveModeLocal')}}</p>
+                  <template v-else>
+                    <p class="secondary">{{ t('liveRole_' + (liveViews[routeInstance.livePack.id]?.role || routeInstance.livePack.role)) }}</p>
+                    <p v-if="!liveViews[routeInstance.livePack.id]" class="secondary small">{{t('liveRoleUnconfirmed')}}</p>
+                    <div v-for="member in liveViews[routeInstance.livePack.id]?.members || []" :key="member.login" class="row space-between gap-2">
+                      <span>@{{ member.login }}</span>
+                      <button v-if="liveViews[routeInstance.livePack.id]?.role==='owner'&&!routeInstance.liveReviewRequired" class="btn sm" :disabled="liveActionLocked(routeInstance)" @click="changeLiveRole(routeInstance, member.login, member.role === 'editor' ? 'viewer' : 'editor')">{{ t(member.role === 'editor' ? 'liveRevoke' : 'liveGrant') }}</button>
                     </div>
-                    <button class="btn sm" @click="syncLivePack(routeInstance, liveSyncErrors[routeInstance.id].discard, true)">{{ t('liveRetry') }}</button>
+                  </template>
+                  <div v-if="liveFeedback(routeInstance)" data-live-action-status :data-state="liveFeedback(routeInstance).state" class="target-banner" :class="{warn:liveFeedback(routeInstance).state==='error'}" :role="liveFeedback(routeInstance).state==='error'?'alert':'status'" aria-live="polite">
+                    <div class="grow selectable" style="overflow-wrap:anywhere"><strong>{{liveFeedbackTitle(liveFeedback(routeInstance))}}</strong><p>{{liveFeedback(routeInstance).details}}</p></div>
+                    <button v-if="sharedPackEnabled(routeInstance)&&liveSyncErrors[routeInstance.id]&&liveFeedback(routeInstance).state!=='pending'" class="btn sm" data-live-retry :disabled="liveActionLocked(routeInstance)" @click="syncLivePack(routeInstance, !routeInstance.liveReviewRequired&&liveSyncErrors[routeInstance.id].discard, true,'retry')">{{ t('liveRetry') }}</button>
+                    <button v-if="sharedPackEnabled(routeInstance)&&liveFeedback(routeInstance).recovered" class="btn sm" @click="copyShareCode(routeInstance)">{{t('liveRecoveredCopy')}}</button>
                   </div>
-                  <button class="btn sm" :disabled="liveTransfers.has(routeInstance.id)" @click="syncLivePack(routeInstance, false, true)">{{ t('liveSync') }}</button>
-                  <button class="btn sm" @click="openLiveHistory(routeInstance)">{{ t('liveHistory') }}</button>
-                  <button v-if="routeInstance.livePack.localSnapshot" class="btn sm"
-                          @click="openFolder('instances/' + routeInstance.id + '/' + routeInstance.livePack.localSnapshot)">{{ t('liveLocalSnapshot') }}</button>
-                  <button v-if="['owner', 'editor'].includes(routeInstance.livePack.role)"
-                    class="btn sm" @click="pushBuildSync(routeInstance)">{{ t('livePublish') }}</button>
-                  <button v-if="routeInstance.livePack.dirty && liveViews[routeInstance.livePack.id]?.revision > routeInstance.livePack.revision"
-                    class="btn sm" @click="discardLiveChanges = routeInstance">{{ t('liveDiscard') }}</button>
+                  <template v-if="sharedPackEnabled(routeInstance)">
+                    <button class="btn sm" data-live-sync :disabled="liveModeLocked(routeInstance)" @click="syncLivePack(routeInstance, false, true)">{{ t('liveSync') }}</button>
+                    <button class="btn sm" data-live-history :disabled="liveModeLocked(routeInstance)" @click="openLiveHistory(routeInstance)">{{ t('liveHistory') }}</button>
+                    <button v-if="['owner', 'editor'].includes(liveViews[routeInstance.livePack.id]?.role||routeInstance.livePack.role)" class="btn sm" data-live-publish :disabled="liveModeLocked(routeInstance)" @click="publishLocalLivePack(routeInstance)">{{ t(liveSyncErrors[routeInstance.id]?.code==='LIVE_PACK_MISSING'&&routeInstance.livePack.role==='owner'?'liveRecover':'livePublish') }}</button>
+                    <button v-if="liveViews[routeInstance.livePack.id]?.snapshotAvailable===true&&(routeInstance.liveReviewRequired&&liveReviewChecked.has(routeInstance.id)||!routeInstance.liveReviewRequired&&routeInstance.livePack.dirty&&liveViews[routeInstance.livePack.id].revision > routeInstance.livePack.revision)" class="btn sm" data-live-reconcile :disabled="liveModeLocked(routeInstance)" @click="discardLiveChanges = routeInstance">{{ t(routeInstance.liveReviewRequired?'liveModeApplyRemote':'liveDiscard') }}</button>
+                  </template>
+                  <button v-if="routeInstance.livePack?.localSnapshot" class="btn sm" @click="openFolder('instances/' + routeInstance.id + '/' + routeInstance.livePack.localSnapshot)">{{ t('liveLocalSnapshot') }}</button>
                 </div>
                 <div class="card opt-card">
                   <div class="panel-title">{{ t('instanceActionsTitle') }}</div>
@@ -5580,15 +6196,32 @@ const controlContext=reactive({
           </section>
 
           <!-- ---------- BROWSE ---------- -->
-          <section v-else-if="route.name === 'browse'" key="browse" class="page cat-stage">
-            <div class="cat-surface">
-              <header class="cat-searchbar">
-                <button class="cat-glyph cat-back" type="button" :aria-label="lang === 'ru' ? 'Назад' : 'Back'" @click="histIdx > 0 ? back() : go('home')"><ChevronLeft :size="18"/></button>
-                <Search class="cat-search-icon" :size="16" aria-hidden="true"/>
-                <input v-model="query" type="search" class="cat-query" :aria-label="t('navBrowse')" :placeholder="projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Поиск серверов…' : 'Search servers…') : t('searchModrinth')" @input="scheduleSearch" @keydown.enter="refilter">
-                <select class="cat-kind" :aria-label="lang === 'ru' ? 'Тип контента' : 'Content type'" :value="projectType" @change="setType($event.target.value)"><option v-for="pt in PROJECT_TYPES" :key="pt.id" :value="pt.id">{{ pt.label }}</option></select>
-                <button type="button" class="cat-glyph" :aria-expanded="contextPanelOpen" :aria-label="t('filters')" :title="t('filters')" @click="toggleContextPanel"><Sliders :size="16"/></button>
+          <section v-else-if="route.name === 'browse'" key="browse" class="page cat-stage cat-gallery-stage" @pointerdown="catalogOutside">
+            <div class="cat-surface" data-pc-gallery data-pc-immersive-frame>
+              <div class="cat-floating-head" data-pc-immersive-top>
+              <header class="cat-searchbar cat-gallery-head" @keydown.esc="catalogHeaderEscape">
+                <h1 class="cat-gallery-title">{{ currentType?.label || t('navBrowse') }}</h1>
+                <span class="grow"></span>
+                <button ref="catalogSearchTrigger" type="button" class="cat-glyph cat-gallery-icon" :class="{'cat-gallery-on':query}" :aria-label="t('searchModrinth')" :title="t('searchModrinth')" :aria-expanded="catalogSearchOpen" @click="toggleCatalogSearch()"><Search :size="19"/></button>
+                <button ref="catalogMenuTrigger" type="button" class="cat-glyph cat-gallery-icon" :aria-label="lang==='ru'?'Параметры каталога':'Catalog options'" :title="lang==='ru'?'Параметры каталога':'Catalog options'" :aria-expanded="catalogMenuOpen" @click="toggleCatalogMenu"><MoreHorizontal :size="20"/></button>
               </header>
+              <Transition name="fade">
+                <form v-if="catalogSearchOpen" class="cat-gallery-search" data-pc-edge-exempt @submit.prevent="refilter" @keydown.esc="catalogHeaderEscape"><FloatingGlassPlane/>
+                  <Search :size="17" aria-hidden="true"/>
+                  <input ref="catalogSearchInput" v-model="query" type="search" class="cat-query" :aria-label="t('navBrowse')" :placeholder="projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Поиск серверов…' : 'Search servers…') : t('searchModrinth')" @input="scheduleSearch">
+                  <button class="cat-glyph" type="button" :aria-label="lang==='ru'?'Закрыть поиск':'Close search'" @click="closeCatalogHeader(true)"><X :size="15"/></button>
+                </form>
+              </Transition>
+              <Transition name="fade">
+              <div v-if="catalogMenuOpen" ref="catalogMenuPanel" class="cat-gallery-pop" data-pc-edge-exempt role="dialog" :aria-label="lang==='ru'?'Параметры каталога':'Catalog options'" @keydown.esc="catalogHeaderEscape" @focusout="e=>{if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget)&&e.relatedTarget!==catalogMenuTrigger)closeCatalogHeader(false)}"><FloatingGlassPlane/>
+                <label class="cat-gallery-option cat-view-option"><span>{{ lang==='ru'?'Отображение':'View mode' }}</span><select v-model="settings.catalogViewMode" class="cat-select cat-view-select" :aria-label="lang==='ru'?'Отображение каталога':'Catalog view mode'"><option value="list">{{ lang==='ru'?'Список':'List' }}</option><option value="cards">{{ lang==='ru'?'Карточки':'Cards' }}</option><option value="gallery">{{ lang==='ru'?'Галерея':'Gallery' }}</option><option value="split">{{ lang==='ru'?'Две панели':'Two panels' }}</option></select></label>
+                <label class="cat-gallery-option"><span>{{ lang==='ru'?'Размер карточек':'Card size' }}</span><select v-model="settings.catalogCardSize" class="cat-select" :aria-label="lang==='ru'?'Размер карточек':'Card size'"><option value="small">{{lang==='ru'?'Малый':'Small'}}</option><option value="medium">{{lang==='ru'?'Средний':'Medium'}}</option><option value="large">{{lang==='ru'?'Большой':'Large'}}</option></select></label>
+                <template v-if="settings.catalogViewMode==='split'">
+                  <label class="cat-gallery-option"><span>{{lang==='ru'?'Панель подробностей':'Details pane'}}</span><input type="checkbox" v-model="settings.catalogPaneVisible" :aria-label="lang==='ru'?'Показывать панель подробностей':'Show details pane'"/></label>
+                  <label class="cat-gallery-option"><span>{{lang==='ru'?'Закрепить панель':'Pin pane'}}</span><input type="checkbox" v-model="settings.catalogPanePinned" :aria-label="lang==='ru'?'Закрепить панель':'Pin pane'"/></label>
+                </template>
+                <label class="cat-gallery-option"><span>{{ lang==='ru'?'Тип контента':'Content type' }}</span><select class="cat-kind" :aria-label="lang==='ru'?'Тип контента':'Content type'" :value="projectType" @change="setType($event.target.value)"><option v-for="pt in PROJECT_TYPES" :key="pt.id" :value="pt.id">{{ pt.label }}</option></select></label>
+                <button type="button" class="cat-gallery-filter" :aria-expanded="contextPanelOpen" @click="closeCatalogHeader(false);toggleContextPanel()"><Sliders :size="16"/>{{ t('filters') }}<ChevronRight :size="14"/></button>
               <div v-if="(targetInstance && (canInstallHere || projectType === 'minecraft_java_server')) || projectType === 'minecraft_java_server' || projectType === 'datapack' || hasFilters" class="cat-tools">
                 <div v-if="targetInstance && (canInstallHere || projectType === 'minecraft_java_server')" class="cat-target">
                   <label for="ws-target">{{ projectType === 'minecraft_java_server' ? (lang === 'ru' ? 'Сборка для запуска' : 'Play with') : t('installingInto') }}</label>
@@ -5608,35 +6241,36 @@ const controlContext=reactive({
                   <button type="button" class="cat-reset" @click="resetFilters">{{ t('reset') }}</button>
                 </div>
               </div>
-              <WorkspaceCatalogResults :hits="hits" :total="totalHits" :busy="loadingHits" :error="browseLoadError" :type="projectType" :lang="lang"
+                <label v-if="!localServerSearch" class="cat-gallery-option"><span>{{ t('sortLabel') }}</span><select v-model="sortBy" class="cat-select" :aria-label="t('sortLabel')"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select></label>
+                <label class="cat-gallery-option"><span>{{ t('showCountLabel') }}</span><select v-model.number="limit" class="cat-select cat-limit" :aria-label="t('showCountLabel')"><option v-for="n in [10,20,50,100]" :key="n" :value="n">{{ n }}</option></select></label>
+                <button v-if="projectType === 'mod'" type="button" class="cat-external cat-gallery-filter" @click="openUrl('https://www.curseforge.com/minecraft/search?class=mc-mods&search=' + encodeURIComponent(query.trim()))">CurseForge <ExternalLink :size="12"/></button>
+              </div>
+              </Transition>
+              </div>
+              <WorkspaceCatalogResults ref="catalogResults" :mode="settings.catalogViewMode" :card-size="settings.catalogCardSize" v-model:pane-width="settings.catalogPaneWidth" :pane-visible="settings.catalogPaneVisible!==false" :pane-pinned="settings.catalogPanePinned!==false" :hits="hits" :total="totalHits" :busy="loadingHits||preparingBrowse" :error="browseLoadError" :type="projectType" :lang="lang"
                 :view-key="JSON.stringify([projectType,query,sortBy,page,limit,targetId,serverSource,fVersions,fLoaders,fCategories,fEnv])"
                 :target="targetInstance" :installing="installing" :installed="installedSet" :can-install="canInstallHere"
                 :server-meta="serverMeta" :invoke="invoke" :ui="{t, fmtCount, fmtRel, env: envLabel, tags: allHitTags, tagLabel, loaderName, pct:modPct}"
                 @retry="refilter" @open="openProject" @copy="copyServerIp" @add-server="addBrowseServer" @play-server="playBrowseServer"
                 @open-author="name => openUrl('https://modrinth.com/user/' + encodeURIComponent(name))"
-                @install="installCatalogHit" @install-pack="installCatalogHit" />
-              <footer class="cat-foot">
-                <div class="cat-context"><Library :size="14"/><span>{{ t('navBrowse') }}</span><span v-if="!loadingHits && !browseLoadError" class="cat-total">· {{ fmtCount(totalHits) }}</span></div>
-                <div class="cat-footer-tools">
-                  <select v-if="!localServerSearch" v-model="sortBy" class="cat-select" :aria-label="t('sortLabel')"><option v-for="o in sortOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
-                  <select v-model.number="limit" class="cat-select cat-limit" :aria-label="t('showCountLabel')"><option v-for="n in [10,20,50,100]" :key="n" :value="n">{{ t('showCountLabel') }} {{ n }}</option></select>
-                  <button v-if="projectType === 'mod'" type="button" class="cat-external" @click="openUrl('https://www.curseforge.com/minecraft/search?class=mc-mods&search=' + encodeURIComponent(query.trim()))">CurseForge <ExternalLink :size="12"/></button>
+                @install="installCatalogHit" @install-pack="installCatalogHit" @manage-installed="manageInstalledCatalogHit">
+                <template #pagination>
                   <nav v-if="hits.length && totalPages>1" class="cat-paging" :aria-label="lang === 'ru' ? 'Страницы каталога' : 'Catalog pages'">
                     <button class="cat-glyph" type="button" :aria-label="lang === 'ru' ? 'Предыдущая страница' : 'Previous page'" :disabled="page===0 || loadingHits" @click="goBrowsePage(page-1)"><ChevronLeft :size="15"/></button>
                     <select class="cat-select" :value="page+1" :aria-label="lang === 'ru' ? 'Перейти на страницу' : 'Go to page'" :disabled="loadingHits" @change="goBrowsePage(Number($event.target.value)-1)"><option v-for="p in pageItems.filter(n=>typeof n==='number')" :key="p" :value="p">{{ p }} / {{ totalPages }}</option></select>
                     <button class="cat-glyph" type="button" :aria-label="lang === 'ru' ? 'Следующая страница' : 'Next page'" :disabled="page+1>=totalPages || loadingHits" @click="goBrowsePage(page+1)"><ChevronRight :size="15"/></button>
                   </nav>
-                </div>
-              </footer>
+                </template>
+              </WorkspaceCatalogResults>
             </div>
           </section>
 
           <!-- ---------- PROJECT ---------- -->
           <section v-else-if="route.name === 'project'" :key="'proj-'+route.slug" class="page cat-stage project-stage">
             <div class="cat-surface project-surface">
-              <header class="cat-searchbar project-toolbar">
+              <header class="cat-searchbar project-toolbar" data-pc-immersive-top>
                 <button class="cat-glyph cat-back" type="button" :aria-label="lang === 'ru' ? 'Назад' : 'Back'" @click="histIdx>0 ? back() : go('browse')"><ChevronLeft :size="18"/></button>
-                <span>{{ t('navBrowse') }}</span><ChevronRight :size="13" aria-hidden="true"/><strong>Modrinth</strong>
+                <span data-pc-immersive-secondary>{{ t('navBrowse') }}</span><ChevronRight data-pc-immersive-secondary :size="13" aria-hidden="true"/><strong>Modrinth</strong>
                 <button v-if="project" class="cat-glyph project-info" type="button" :aria-label="lang==='ru'?'Информация о проекте':'Project information'" :aria-expanded="contextPanelOpen" @click="toggleContextPanel"><Info :size="17"/></button>
               </header>
               <div v-if="projectLoading" class="ws-empty" role="status"><RefreshCw :size="20" class="spin"/>{{ lang==='ru'?'Загрузка проекта…':'Loading project…' }}</div>
@@ -5646,7 +6280,7 @@ const controlContext=reactive({
                   <div class="project-name"><span class="project-glyph" :data-pc-shared="'project:'+project.slug+':icon'"><img v-if="project.icon_url" :src="project.icon_url" alt=""><Box v-else :size="23"/></span><h1 :data-pc-shared="'project:'+project.slug+':title'">{{ project.title }}</h1></div>
                   <p v-if="project.description">{{ project.description }}</p>
                   <div class="project-meta">
-                    <span v-if="project.author"><User :size="13"/>{{ project.author }}</span><span><Download :size="13"/>{{ fmtCount(project.downloads) }}</span><span><Heart :size="13"/>{{ fmtCount(project.followers) }}</span><span v-if="envLabel(project)"><Globe :size="13"/>{{ envLabel(project) }}</span>
+                    <span v-if="project.author"><User :size="13"/>{{ project.author }}</span><span><Download :size="13"/><AnimatedCount roll appear :duration="440" :value="project.downloads??null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :exact-formatter="formatCount" :reset-key="project.slug" :once-key="'project:downloads:'+project.slug"/></span><span><Heart :size="13"/><AnimatedCount roll appear :duration="440" :value="project.followers??null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :exact-formatter="formatCount" :reset-key="project.slug" :once-key="'project:followers:'+project.slug"/></span><span v-if="envLabel(project)"><Globe :size="13"/>{{ envLabel(project) }}</span>
                     <details v-if="(project.loaders || []).length || (project.categories || []).length" class="project-tags"><summary>{{ lang==='ru'?'Метки проекта':'Project tags' }}</summary><div>
                       <span v-for="l in (project.loaders||[]).filter(l=>!HIDDEN_TAGS.has(l))" :key="'l'+l">{{ tagLabel(l) }}</span>
                       <span v-for="c in (project.categories||[]).filter(c=>!HIDDEN_TAGS.has(c)&&!LOADER_IDS.includes(c))" :key="'c'+c">{{ tagLabel(c) }}</span>
@@ -5696,7 +6330,7 @@ const controlContext=reactive({
                     </div>
                   </Transition>
                 </div>
-                <footer class="cat-foot project-foot">
+                <footer class="cat-foot project-foot" data-pc-immersive-bottom>
                   <div v-if="targetInstance && project.project_type!=='modpack'" class="cat-target">
                     <label for="project-target">{{ ['mod','resourcepack','shader'].includes(project.project_type)?t('installingInto'):(lang==='ru'?'Сборка':'Instance') }}</label>
                     <select id="project-target" :value="targetInstance.id" @change="targetId=$event.target.value" class="cat-select"><option v-for="i in instances" :key="i.id" :value="i.id">{{ i.name }} · {{ loaderName(i.loader) }} {{ i.version }}</option></select>
@@ -5715,7 +6349,7 @@ const controlContext=reactive({
       </main>
 
       <!-- ============ Right sidebar ============ -->
-      <Transition name="pc-panel"><aside v-if="sidebarMode && contextPanelOpen" data-pc-transition class="sidebar pc-context-panel" :aria-label="sidebarMode==='filters'?t('filters'):sidebarMode==='project'?t('tabContent'):t('friendsTitle')">
+      <Transition name="pc-panel"><aside v-if="sidebarMode && contextPanelOpen" data-pc-transition class="sidebar pc-context-panel" :aria-label="sidebarMode==='filters'?t('filters'):sidebarMode==='project'?t('tabContent'):t('friendsTitle')"><FloatingGlassPlane/>
         <div class="pc-panel-controls"><span class="pc-panel-heading">{{sidebarMode==='filters'?t('filters'):(lang==='ru'?'О проекте':'Project info')}}</span><button class="btn quiet icon sm" :aria-label="t('cancel')" @click="contextPanelOpen=false"><X :size="15"/></button></div>
         <!-- filters -->
         <template v-if="sidebarMode === 'filters'">
@@ -5824,7 +6458,7 @@ const controlContext=reactive({
 
     <!-- ============ Control Center · Settings Modal compatibility ============ -->
     <Transition :css="false" @leave="leaveSettingsFrame">
-    <ControlCenter v-if="showSettingsModal" native-caption embedded-window v-model:active="settingsTab" v-model:query="settingsQuery"
+    <ControlCenter v-if="showSettingsModal" native-caption embedded-window v-model:active="settingsTab" v-model:query="settingsQuery" v-model:sidebar-width="settings.controlSidebarWidth" v-model:sidebar-compact="settings.controlSidebarCompact" :settings="settings"
                    :results="settingsResults" :t="t" :lang="lang" :version="appVersion"
                    :logo="tintedLogoUrl || '/logo.png'" :opaque="settings.glassReduceTransparency"
                    @reveal="revealSetting" @close="closeSettings" @changelog="openAppChangelog(appVersion)">
@@ -5840,8 +6474,19 @@ const controlContext=reactive({
     <div v-if="aboutOpen" class="modal-back" @click.self="aboutOpen=false" @keydown.esc.stop.prevent="aboutOpen=false"><section class="modal pc-about-sheet" role="dialog" aria-modal="true" aria-labelledby="pc-about-title">
       <img class="pc-about-brand" :src="tintedLogoUrl || '/logo.png'" alt=""/><h2 id="pc-about-title">Planet Craft</h2><p>{{lang==='ru'?'Лаунчер Minecraft: Java Edition':'Minecraft: Java Edition launcher'}}</p>
       <p v-if="appVersion" class="secondary">{{lang==='ru'?'Версия':'Version'}} {{appVersion}}</p>
-      <p v-if="appUpdate">{{lang==='ru'?'Доступна версия':'Version available'}} {{appUpdate.version}}</p>
-      <div class="about-actions"><button class="btn sm" @click="aboutOpen=false;openAppChangelog(appVersion)">{{lang==='ru'?'История версий':'Release notes'}}</button><button class="btn sm" @click="copyText(exportDiagnosticText(),lang==='ru'?'Диагностика скопирована':'Diagnostics copied')">{{lang==='ru'?'Копировать диагностику':'Copy diagnostics'}}</button><button v-if="appUpdate" class="btn sm" :disabled="installingAppUpdate||preventClose" @click="aboutOpen=false;installAppUpdate()">{{t('appUpdateInstall')}}</button><button class="btn sm" @click="aboutOpen=false">{{lang==='ru'?'Закрыть':'Close'}}</button></div>
+      <template v-if="appUpdate">
+        <p data-launcher-update-status :data-phase="appUpdatePhase" role="status" aria-live="polite">{{ appUpdateCaption }} · v{{ appUpdate.version }}<template v-if="downloadingAppUpdate&&!verifyingAppUpdate&&appUpdateProgress!==null"> · {{ appUpdateProgress }}%</template></p>
+        <progress v-if="downloadingAppUpdate&&!verifyingAppUpdate" data-launcher-update-progress :value="appUpdateProgress===null?undefined:appUpdateProgress" max="100" :aria-label="t('appUpdateDownloading')" style="width:100%;height:.5rem;accent-color:var(--brand)"></progress>
+        <p v-if="appUpdate.ready&&!installingAppUpdate" class="secondary small">{{t('appUpdateReadyHint')}}</p>
+      </template>
+      <div class="about-actions">
+        <button v-if="appUpdate" class="btn sm" data-launcher-update-notes @click="openUpdateNotes">{{t('appChangelogTitle')}}</button>
+        <button v-else class="btn sm" @click="aboutOpen=false;openAppChangelog(appVersion)">{{lang==='ru'?'История версий':'Release notes'}}</button>
+        <button class="btn sm" @click="copyText(exportDiagnosticText(),lang==='ru'?'Диагностика скопирована':'Diagnostics copied')">{{lang==='ru'?'Копировать диагностику':'Copy diagnostics'}}</button>
+        <button v-if="appUpdate&&!appUpdate.ready" class="btn sm brand" data-launcher-update-download :disabled="downloadingAppUpdate||installingAppUpdate||preventClose" @click="downloadAppUpdate">{{downloadingAppUpdate?appUpdateCaption:t('appUpdateDownload')}}</button>
+        <button v-if="appUpdate?.ready" class="btn sm brand" data-launcher-update-install :disabled="confirmingAppUpdate||installingAppUpdate||preventClose" @click="installAppUpdate">{{installingAppUpdate?appUpdateCaption:t('appUpdateInstall')}}</button>
+        <button class="btn sm" @click="aboutOpen=false">{{lang==='ru'?'Закрыть':'Close'}}</button>
+      </div>
     </section></div>
 
     <!-- ============ Account & Skins Modal (Ely.by) ============ -->
@@ -6015,7 +6660,7 @@ const controlContext=reactive({
                   <input v-model="installVerQuery" class="input" :aria-label="t('gameVersion')" :placeholder="installModal.version || t('searchVersionPh')" @focus="openVersionPicker('install')" @input="openVersionPicker('install')" />
                   <button type="button" class="btn quiet icon sm" style="position:absolute; right:0.35rem" :aria-label="t('gameVersion')" :aria-expanded="installVerOpen" aria-controls="install-version-options" @click="toggleVersionPicker('install')"><ChevronDown :size="16" /></button>
                 </div>
-                <div v-if="installVerOpen" id="install-version-options" class="ver-dropdown-list">
+                <div v-if="installVerOpen" id="install-version-options" class="ver-dropdown-list"><FloatingGlassPlane/>
                   <div v-if="!installFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
                   <button v-for="v in installFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: installModal.version === v }" @click="installModal.version = v; closeVersionPicker('install',true,true)">
                     <span>{{ v }}</span>
@@ -6215,7 +6860,7 @@ const controlContext=reactive({
             </div>
             <div class="field">
               <label>{{ t('gameVersion') }}</label>
-              <select v-model="newInst.version" class="input">
+              <select v-model="newInst.version" class="input" :disabled="loadingVersions">
                 <option v-for="v in releaseVersions" :key="v" :value="v">{{ v }}</option>
               </select>
             </div>
@@ -6223,7 +6868,7 @@ const controlContext=reactive({
               <button class="btn" @click="createStep = 'menu'"><ChevronLeft :size="16" /> {{ t('backBtn') }}</button>
               <div class="row gap-2">
                 <button class="btn" @click="showCreate = false"><X :size="16" /> {{ t('cancel') }}</button>
-                <button class="btn brand" @click="runImportInstance"><FolderInput :size="16" /> {{ t('importBtn') }}</button>
+                <button class="btn brand" :disabled="loadingVersions" @click="runImportInstance"><FolderInput :size="16" /> {{ t('importBtn') }}</button>
               </div>
             </div>
           </template>
@@ -6252,10 +6897,10 @@ const controlContext=reactive({
               <div class="ver-dropdown" data-version-picker="create">
                 <div class="input-icon">
                   <Search :size="15" aria-hidden="true" />
-                  <input v-model="createVerQuery" class="input" :aria-label="t('gameVersion')" :placeholder="newInst.version || t('searchVersionPh')" @focus="openVersionPicker('create')" @input="openVersionPicker('create')" />
-                  <button type="button" class="btn quiet icon sm" style="position:absolute; right:0.35rem" :aria-label="t('gameVersion')" :aria-expanded="createVerOpen" aria-controls="create-version-options" @click="toggleVersionPicker('create')"><ChevronDown :size="16" /></button>
+                  <input v-model="createVerQuery" class="input" :disabled="loadingVersions" :aria-label="t('gameVersion')" :placeholder="loadingVersions?(lang==='ru'?'Загрузка версий…':'Loading versions…'):(newInst.version || t('searchVersionPh'))" @focus="openVersionPicker('create')" @input="openVersionPicker('create')" />
+                  <button type="button" class="btn quiet icon sm" style="position:absolute; right:0.35rem" :aria-label="t('gameVersion')"  :disabled="loadingVersions" :aria-expanded="createVerOpen" aria-controls="create-version-options" @click="toggleVersionPicker('create')"><ChevronDown :size="16" /></button>
                 </div>
-                <div v-if="createVerOpen" id="create-version-options" class="ver-dropdown-list">
+                <div v-if="createVerOpen" id="create-version-options" class="ver-dropdown-list"><FloatingGlassPlane/>
                   <div v-if="!createFilteredVers.length" class="secondary xs" style="padding:0.5rem">{{ t('noVersionsMatch') }}</div>
                   <button v-for="v in createFilteredVers.slice(0, 80)" :key="v" class="ver-dropdown-item" :class="{ active: newInst.version === v }" @click="newInst.version = v; closeVersionPicker('create',true,true)">
                     <span>{{ v }}</span>
@@ -6272,7 +6917,7 @@ const controlContext=reactive({
               <button class="btn" @click="createStep = 'menu'"><ChevronLeft :size="16" /> {{ t('backBtn') }}</button>
               <div class="row gap-2">
                 <button class="btn" @click="showCreate = false"><X :size="16" /> {{ t('cancel') }}</button>
-                <button class="btn brand" :disabled="!!createValidation" @click="createInstance"><Plus :size="16" /> {{ t('createShort') }}</button>
+                <button class="btn brand" :disabled="!!createValidation||loadingVersions" @click="createInstance"><Plus :size="16" /> {{ t('createShort') }}</button>
               </div>
             </div>
           </template>
@@ -6631,9 +7276,9 @@ const controlContext=reactive({
     </Transition>
     <Transition name="modal">
       <div v-if="liveHistory" class="modal-back" @click.self="liveHistory = null">
-        <div class="modal" style="width:min(36rem, 95vw)">
+        <div class="modal" data-live-history-dialog role="dialog" aria-modal="true" aria-labelledby="live-history-title" style="width:min(36rem, 95vw)">
           <div class="row space-between">
-            <h2 class="modal-title">{{ t('liveHistory') }}</h2>
+            <h2 class="modal-title" id="live-history-title">{{ t('liveHistory') }}</h2>
             <button class="btn quiet icon" :title="t('cancel')" @click="liveHistory = null"><X :size="18" /></button>
           </div>
           <p v-if="liveHistory.busy" role="status">{{ t('liveApplying') }}</p>
@@ -6650,7 +7295,7 @@ const controlContext=reactive({
                 </div>
                 <div v-if="entry.rolledBackFrom" class="secondary small">{{ t('liveFromRevision', { revision: entry.rolledBackFrom }) }}</div>
               </div>
-              <button v-if="entry.revision !== liveHistory.head && liveHistory.inst.livePack.role === 'owner'" class="btn sm"
+              <button v-if="entry.revision !== liveHistory.head && liveHistory.role === 'owner' && !liveHistory.inst.liveReviewRequired" class="btn sm"
                       :disabled="liveHistory.busy" @click="liveHistory.selected = entry.revision">{{ t('liveRestore') }}</button>
             </div>
           </div>
@@ -6667,10 +7312,10 @@ const controlContext=reactive({
     <Transition name="modal">
       <div v-if="discardLiveChanges" class="modal-back" @click.self="discardLiveChanges = null">
         <div class="modal">
-          <h2 class="modal-title">{{ t('liveDiscard') }}</h2>
-          <p>{{ t('liveDiscardConfirm') }}</p>
+          <h2 class="modal-title">{{ t(discardLiveChanges.liveReviewRequired?'liveModeApplyRemote':'liveDiscard') }}</h2>
+          <p>{{ t(discardLiveChanges.liveReviewRequired?'liveModeApplyConfirm':'liveDiscardConfirm') }}</p>
           <button class="btn" @click="discardLiveChanges = null">{{ t('cancel') }}</button>
-          <button class="btn brand" @click="syncLivePack(discardLiveChanges, true, true); discardLiveChanges = null">{{ t('liveSync') }}</button>
+          <button class="btn brand" @click="syncLivePack(discardLiveChanges, true, true,'reconcile'); discardLiveChanges = null">{{ t(discardLiveChanges.liveReviewRequired?'liveModeApplyRemote':'liveSync') }}</button>
         </div>
       </div>
     </Transition>
@@ -6730,9 +7375,6 @@ const controlContext=reactive({
         :motion="effectiveMotionMode" :paused="effectsPaused" @select="lightboxShot=$event" @close="lightboxShot=null" />
     </Transition>
 
-    <div v-if="backingUpWorld === '*'" class="modal-back safety-layer">
-      <div class="modal" role="status"><RefreshCw :size="16" class="spin" /> {{ t('backingUp') }}</div>
-    </div>
     <!-- ============ Toasts ============ -->
     <div v-if="safety || hydrationError" class="modal-back safety-layer" @click.self="safety && decide(false)">
       <DialogSheet alert labelledby="safety-message">
@@ -6755,7 +7397,7 @@ const controlContext=reactive({
     </div>
     <div class="toasts">
       <TransitionGroup name="toast">
-        <Notification v-for="item in toasts" :key="item.id" :item="item" :dismiss="t('dismiss')" @close="toasts=toasts.filter(x=>x.id!==item.id)"/>
+        <Notification v-for="item in toasts" :key="item.id" :item="item" :lang="lang" :dismiss="t('dismiss')" @close="dismissToast(item.id)" @copy-detail="detail=>copyText(detail,lang==='ru'?'Диагностика скопирована':'Diagnostics copied')"/>
       </TransitionGroup>
     </div>
   </div>
@@ -6787,13 +7429,17 @@ const controlContext=reactive({
   border-radius: 999px; background: var(--surface-4); font-size: 0.8125rem; font-weight: 500;
 }
 .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--color-secondary); flex-shrink: 0; }
-.win-controls { display: flex; }
+.win-controls { display: flex; align-items:center; gap:2px; padding-inline:2px; }
 .win-btn {
-  width: 3rem; height: var(--top-bar-height); display: grid; place-items: center; color: var(--color-base);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  width: 2.5rem; height: 1.875rem; display:grid;place-items:center;
+  border-radius:var(--pc-radius-row,6px);color:var(--pc-ink-muted,var(--color-base));
+  transition:background-color .15s ease-out,color .15s ease-out;
 }
-.win-btn:hover { background: var(--surface-4); color: var(--color-contrast); }
-.win-btn.close:hover { background: var(--color-red); color: #fff; }
+.win-btn:not(:disabled):hover { background:var(--pc-fill-hover,var(--surface-4)); color:var(--color-contrast); }
+.win-btn:not(:disabled):active { background:var(--pc-fill-selected,var(--surface-4)); }
+.win-btn.close:not(:disabled):hover { background:var(--color-red); color:#fff; }
+.win-btn:focus-visible { outline:1px solid var(--pc-focus-visible,var(--color-brand));outline-offset:-2px; }
+.win-btn:disabled { opacity:.45;cursor:default; }
 
 /* nav */
 .navbar { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; padding: 0 0.5rem 0.5rem; min-height: 0; overflow-y: auto; overflow-x: hidden; }

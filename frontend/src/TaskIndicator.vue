@@ -1,17 +1,18 @@
 <script setup>
 import { computed } from 'vue';
+import AnimatedCount from './AnimatedCount.vue';
 import { ListChecks } from 'lucide-vue-next';
-const p = defineProps({summary:{type:Object,required:true}, lang:{type:String,default:'en'}});
+const p = defineProps({preview:Boolean,summary:{type:Object,required:true}, lang:{type:String,default:'en'}});
 defineEmits(['open']);
 const ru=computed(()=>p.lang==='ru');
 const name=computed(()=>ru.value?'Задачи':'Tasks');
 const title=computed(()=>[name.value,`${ru.value?'Операции':'Operations'}: ${p.summary.operations}`,`${ru.value?'Сеансы':'Sessions'}: ${p.summary.sessions}`,...(p.summary.issues?[`${ru.value?'Ошибки':'Errors'}: ${p.summary.issues}`]:[])].join(' · '));
 </script>
 <template>
-  <button type="button" class="task-indicator" data-open-tasks :data-tip="title" :aria-label="title" @click="$emit('open')">
-    <span class="ti-glyph"><ListChecks :size="14" aria-hidden="true"/></span><span data-pc-shared="tasks:label">{{name}}</span>
-    <span v-if="summary.count" class="ti-count">{{summary.count}}</span>
-    <span v-if="summary.percent!=null" class="ti-pct" aria-hidden="true">{{summary.percent}}%</span>
+  <button type="button" class="task-indicator" data-open-tasks :data-tip="title" :aria-label="title" @click="!preview&&$emit('open')">
+    <span class="ti-glyph"><ListChecks :size="14" aria-hidden="true"/></span><span :data-pc-shared="preview?undefined:'tasks:label'">{{name}}</span>
+    <span v-if="summary.count" class="ti-count"><template v-if="preview">{{summary.count}}</template><AnimatedCount v-else :value="summary.count" :lang="lang" :reserve-digits="2" :duration="140"/></span>
+    <span v-if="summary.percent!=null" class="ti-pct" aria-hidden="true"><template v-if="preview">{{summary.percent}}%</template><AnimatedCount v-else :value="summary.percent" :lang="lang" progress suffix="%" :duration="140"/></span>
     <span v-if="summary.issues" class="ti-issue" aria-hidden="true">!</span>
   </button>
 </template>

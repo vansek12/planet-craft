@@ -16,14 +16,13 @@ function descendingVersion(a,b,collator){
 }
 export function sortInstances(items,order='recent',lang='ru',loaderLabel=id=>id){
   const name=new Intl.Collator(lang,{numeric:true,sensitivity:'base'});
-  return [...items].sort((a,b)=>{
-    const byName=name.compare(asText(a.name),asText(b.name));
-    if(order==='name')return byName;
-    if(order==='created')return timestamp(b.created)-timestamp(a.created)||byName;
-    if(order==='version')return descendingVersion(a.version,b.version,name)||byName;
-    if(order==='loader')return name.compare(asText(loaderLabel(a.loader)),asText(loaderLabel(b.loader)))||byName;
-    return timestamp(b.lastPlayed)-timestamp(a.lastPlayed)||byName;
-  });
+  // Resolve version/loader labels/ISO dates once per item, not each
+  // comparator call. Collation and the original name tie-break stay identical.
+  const key=i=>order==='created'?timestamp(i.created):order==='version'?versionText(i.version):order==='loader'?asText(loaderLabel(i.loader)):timestamp(i.lastPlayed);
+  return items.map(item=>({item,label:asText(item.name),key:order==='name'?null:key(item)})).sort((a,b)=>{
+    const first=order==='name'?0:order==='version'?descendingVersion(a.key,b.key,name):order==='loader'?name.compare(a.key,b.key):b.key-a.key;
+    return first||name.compare(a.label,b.label);
+  }).map(row=>row.item);
 }
 export function libraryVersions(items,lang='ru'){
   const collator=new Intl.Collator(lang,{numeric:true,sensitivity:'base'});
@@ -33,6 +32,7 @@ export function filterLibraryInstances(items,{query='',loader='',version='',lang
   const tokens=folded(query,lang).trim().split(/\s+/).filter(Boolean);
   return items.filter(i=>{
     if(i.hidden||(loader&&i.loader!==loader)||(version&&versionText(i.version)!==version))return false;
+    if(!tokens.length)return true;
     const searchable=folded([i.name,i.version,i.loader,loaderLabel(i.loader)].map(asText).join(' '),lang);
     return tokens.every(token=>searchable.includes(token));
   });

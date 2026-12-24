@@ -78,5 +78,5 @@ export function useWorkspaceMotion({master,pane,keys,selection,selectedRow,singl
   },{flush:'post'})
 
   onBeforeUnmount(()=>{cancelHero();pendingHero=null;listMotion.dispose();if(lastEffect)cancelInteraction(lastEffect);lastEffect=null})
-  return {beforeSelect,beforeBack}
+  return {beforeSelect,beforeBack,syncLayout:()=>listMotion.sync(master.value,{structural:false})}
 }

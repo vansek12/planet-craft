@@ -38,7 +38,7 @@ pub struct PreparedVersion {
     pub game_dir: PathBuf,
     pub jvm_templates: Vec<String>,
     pub game_templates: Vec<String>,
-    pub java_component: String,
+    pub java_requirement: JavaRequirement,
     pub game_assets_dir: PathBuf,
 }
 
@@ -57,6 +57,7 @@ struct LatestVersions {
 struct VersionEntry {
     id: String,
     url: String,
+    #[serde(default)] sha1: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -72,10 +73,61 @@ struct VersionDetails {
     java_version: Option<JavaVersionInfo>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize,Clone)]
+#[serde(rename_all="camelCase")]
 struct JavaVersionInfo {
-    component: String,
+    #[serde(default)] component: String,
+    #[serde(default)] major_version:Option<u32>,
 }
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct JavaRequirement {
+    pub game_version:String,pub loader:String,pub major:u32,pub component:String,pub source:String,
+}
+fn loader_id(loader:LoaderKind)-> &'static str {match loader {LoaderKind::Vanilla=>"vanilla",LoaderKind::Fabric=>"fabric",LoaderKind::Quilt=>"quilt",LoaderKind::Forge=>"forge",LoaderKind::NeoForge=>"neoforge",LoaderKind::OptiFine=>"optifine",LoaderKind::ForgeOptiFine=>"forgeoptifine"}}
+pub fn fallback_java_major(mc:&str)->Option<u32>{
+    if mc.starts_with("rd-")||mc.starts_with("inf-")||mc.starts_with("c0.")||mc.starts_with("a1.")||mc.starts_with("b1."){return Some(8)}
+    if mc.as_bytes().get(2)==Some(&b'w')&&mc.get(..2).and_then(|v|v.parse::<u32>().ok()).is_some_and(|year|year<=20){return Some(8)}
+    let mut parts=mc.split('.');let a=parts.next()?.parse::<u32>().ok()?;let b=parts.next()?.parse::<u32>().ok()?;let c=parts.next().unwrap_or("0").split('-').next()?.parse::<u32>().ok()?;
+    if a>=26{return if a==26{Some(25)}else{None}}
+    if a!=1{return None}Some(match b {0..=16=>8,17=>16,18|19=>17,20 if c<=4=>17,20|21=>21,_=>return None})
+}
+fn component_major(c:&str)->Option<u32>{match c{"jre-legacy"=>Some(8),"java-runtime-alpha"=>Some(16),"java-runtime-beta"|"java-runtime-gamma"|"java-runtime-gamma-snapshot"=>Some(17),"java-runtime-delta"=>Some(21),"java-runtime-epsilon"=>Some(25),_=>None}}
+fn component_for_major(major:u32)->Option<&'static str>{match major{8=>Some("jre-legacy"),16=>Some("java-runtime-alpha"),17=>Some("java-runtime-gamma"),21=>Some("java-runtime-delta"),25=>Some("java-runtime-epsilon"),_=>None}}
+fn java_requirement(mc:&str,loader:LoaderKind,info:Option<&JavaVersionInfo>)->Result<JavaRequirement>{
+    let (major,source)=if let Some(n)=info.and_then(|i|i.major_version){(n,"mojang-metadata")}else if let Some(n)=info.and_then(|i|component_major(&i.component)){(n,"mojang-component")}else{(fallback_java_major(mc).context("JAVA_REQUIREMENT_UNKNOWN")?,"version-fallback")};
+    anyhow::ensure!((5..=100).contains(&major),"JAVA_REQUIREMENT_INVALID");
+    let component=info.filter(|i|!i.component.is_empty()).map(|i|i.component.clone()).or_else(||component_for_major(major).map(str::to_owned)).unwrap_or_default();
+    if !component.is_empty(){crate::safe_version_id(&component).map_err(anyhow::Error::msg)?;}
+    Ok(JavaRequirement{game_version:mc.into(),loader:loader_id(loader).into(),major,component,source:source.into()})
+}
+fn merge_loader_java(req:&mut JavaRequirement,info:Option<&JavaVersionInfo>)->Result<()>{
+    if let Some(info)=info {let n=info.major_version.or_else(||component_major(&info.component)).context("JAVA_LOADER_REQUIREMENT_UNKNOWN")?;anyhow::ensure!((5..=100).contains(&n),"JAVA_REQUIREMENT_INVALID");
+        if n>=req.major {let changed=n!=req.major;req.major=n;if !info.component.is_empty(){req.component=info.component.clone()}else if changed{req.component=component_for_major(n).unwrap_or_default().into()};req.source="loader-metadata".into();if !req.component.is_empty(){crate::safe_version_id(&req.component).map_err(anyhow::Error::msg)?;}}
+    }Ok(())
+}
+// Read-only metadata inspection; no game download/runtime install, no cache
+// mutation. Exact official majorVersion wins; the table only fills omissions.
+async fn official_json<T:serde::de::DeserializeOwned>(client:&reqwest::Client,url:&str,sha1:Option<&str>)->Result<T>{
+    let u=reqwest::Url::parse(url)?;anyhow::ensure!(u.scheme()=="https"&&u.host_str().is_some_and(|h|h.ends_with(".mojang.com")),"JAVA_METADATA_SOURCE_INVALID");
+    let mut response=client.get(u).send().await?.error_for_status()?;let mut data=Vec::new();while let Some(chunk)=response.chunk().await?{anyhow::ensure!(data.len()+chunk.len()<=16*1024*1024,"JAVA_METADATA_LIMIT");data.extend_from_slice(&chunk)}
+    if let Some(hash)=sha1{anyhow::ensure!(hash.len()==40&&hex::encode(Sha1::digest(&data)).eq_ignore_ascii_case(hash),"JAVA_METADATA_HASH_INVALID");}
+    Ok(serde_json::from_slice(&data)?)
+}
+pub async fn inspect_java_requirement(client:&reqwest::Client,base:&Path,spec:&str)->Result<(JavaRequirement,Vec<String>)>{
+    let (raw,loader)=parse_version_spec(spec)?;crate::safe_version_id(raw).map_err(anyhow::Error::msg)?;
+    let cached=if raw=="latest"{None}else{let path=base.join("versions").join(raw).join(format!("{raw}.json"));export_cached_json::<VersionDetails>(base,&path).await?};
+    let version=if let Some(v)=cached.filter(|v|v.id==raw){v}else{
+       let manifest:VersionManifest=official_json(client,MANIFEST_URL,None).await?;
+       let id=if raw=="latest"{manifest.latest.release.as_str()}else{raw};let entry=manifest.versions.iter().find(|e|e.id==id).context("JAVA_METADATA_VERSION_MISSING")?;
+       let v:VersionDetails=official_json(client,&entry.url,entry.sha1.as_deref()).await?;anyhow::ensure!(v.id==id,"JAVA_METADATA_VERSION_MISMATCH");v
+    };
+    let mut req=java_requirement(&version.id,loader,version.java_version.as_ref())?;
+    let mut templates=Vec::new();if let Some(args)=&version.arguments{if let Some(jvm)=&args.jvm{collect_templates(jvm,&mut templates);}}
+    let effective=if loader==LoaderKind::ForgeOptiFine{LoaderKind::Forge}else{loader};
+    if matches!(effective,LoaderKind::Forge|LoaderKind::NeoForge){if let Some(profile)=offline_forge_profile(base,&version.id,effective).await?{merge_loader_java(&mut req,profile.java_version.as_ref())?;if let Some(args)=&profile.arguments{if let Some(jvm)=&args.jvm{collect_templates(jvm,&mut templates);}}}}
+    Ok((req,templates))
+}
+
 
 #[derive(Deserialize)]
 struct AssetIndexInfo {
@@ -345,6 +397,7 @@ struct LoaderProfile {
     id: String,
     main_class: String,
     arguments: Option<Arguments>,
+    #[serde(default)] java_version:Option<JavaVersionInfo>,
     libraries: Vec<LoaderLibrary>,
 }
 
@@ -422,6 +475,30 @@ fn asset_index_path(base: &Path, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Asset index names can alias the same physical SHA-1 object. The asset
+/// object store is content-addressed, so schedule each validated destination
+/// only once. Keep the original index untouched for legacy per-name copies.
+fn asset_download_tasks(index: &AssetIndex, assets_dir: &Path) -> Result<Vec<DownloadTask>> {
+    let mut tasks = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(index.objects.len());
+    for obj in index.objects.values() {
+        if obj.hash.len() != 40 || !obj.hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            bail!("Invalid asset hash");
+        }
+        if !seen.insert(obj.hash.as_str()) {
+            continue;
+        }
+        let prefix = &obj.hash[..2];
+        tasks.push(DownloadTask {
+            url: format!("https://resources.download.minecraft.net/{prefix}/{}", obj.hash),
+            path: assets_dir.join("objects").join(prefix).join(&obj.hash),
+            sha1: Some(obj.hash.clone()),
+            trust_existing: true,
+        });
+    }
+    Ok(tasks)
+}
+
 pub async fn prepare_version(
     client: &reqwest::Client,
     base_dir: &Path,
@@ -481,16 +558,13 @@ pub async fn prepare_version(
     let mut extra_jvm_templates = Vec::new();
     let mut extra_game_templates = Vec::new();
 
-    let java_component = version
-        .java_version
-        .as_ref()
-        .map(|j| j.component.clone())
-        .unwrap_or_else(|| "jre-legacy".to_string());
+    let mut java_requirement=java_requirement(&version.id,loader,version.java_version.as_ref())?;
     let mut override_legacy_game_args: Option<Vec<String>> = None;
 
     match loader {
         LoaderKind::Fabric | LoaderKind::Quilt => {
             let profile = fetch_loader_profile(client, base_dir, &version.id, loader, on_log).await?;
+            merge_loader_java(&mut java_requirement,profile.java_version.as_ref())?;
             launch_id = profile.id.clone();
             main_class = profile.main_class;
 
@@ -561,10 +635,7 @@ pub async fn prepare_version(
                 // the JVM hangs. Keep any prior cache until a valid jar is ready.
                 let staging = tempfile::Builder::new().prefix(".patch-").tempdir_in(parent)?;
                 let candidate = staging.path().join("patched.jar");
-                let java_exe = match crate::java::ensure_runtime(client, base_dir, &java_component, on_log, on_progress, concurrency).await {
-                    Ok(p) => p,
-                    Err(_) => PathBuf::from("java"),
-                };
+                let java_exe=compatible_installer_java(client,base_dir,&java_requirement,on_log,on_progress,concurrency).await?;
                 on_log("Патчинг клиента OptiFine...".to_string());
                 let mut cmd = tokio::process::Command::new(&java_exe);
                 cmd.arg("-cp")
@@ -599,12 +670,13 @@ pub async fn prepare_version(
                 base_dir,
                 &version.id,
                 eff_loader,
-                &java_component,
+                &java_requirement,
                 on_log,
                 on_progress,
                 concurrency,
             )
             .await?;
+            merge_loader_java(&mut java_requirement,profile.java_version.as_ref())?;
             if loader == LoaderKind::ForgeOptiFine {
                 let of = pick_optifine_for_mc(client, &version.id).await?;
                 let mods_dir = game_dir.join("mods");
@@ -743,20 +815,7 @@ pub async fn prepare_version(
 
     let asset_index: AssetIndex =
         serde_json::from_str(&tokio::fs::read_to_string(&index_path).await?)?;
-    for obj in asset_index.objects.values() {
-        if obj.hash.len() != 40 || !obj.hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            bail!("Invalid asset hash");
-        }
-        let prefix = &obj.hash[..2];
-        let dest = assets_dir.join("objects").join(prefix).join(&obj.hash);
-        let url = format!("https://resources.download.minecraft.net/{prefix}/{}", obj.hash);
-        downloads.push(DownloadTask {
-            url,
-            path: dest,
-            sha1: Some(obj.hash.clone()),
-            trust_existing: true,
-        });
-    }
+    downloads.extend(asset_download_tasks(&asset_index, &assets_dir)?);
 
     on_log(format!("Проверка и загрузка файлов ({} шт.)...", downloads.len()));
     let mut checked = HashSet::new();
@@ -855,7 +914,7 @@ pub async fn prepare_version(
         game_dir,
         jvm_templates,
         game_templates,
-        java_component,
+        java_requirement,
         game_assets_dir,
     })
 }
@@ -1095,6 +1154,7 @@ struct ForgeVersionJson {
     main_class: Option<String>,
     arguments: Option<Arguments>,
     minecraft_arguments: Option<String>,
+    #[serde(default)] java_version:Option<JavaVersionInfo>,
     #[serde(default)]
     libraries: Vec<ForgeLibrary>,
 }
@@ -1202,12 +1262,16 @@ async fn run_bounded_installer(mut cmd:tokio::process::Command)->Result<(std::pr
     Ok((status,out,err,o||e))
 }
 
+async fn compatible_installer_java(client:&reqwest::Client,base:&Path,req:&JavaRequirement,log:&LogFn,progress:&ProgressFn,concurrency:usize)->Result<PathBuf>{
+    if !req.component.is_empty(){if let Ok(path)=crate::java::ensure_runtime(client,base,&req.component,req.major,false,log,progress,concurrency).await{return Ok(path)}}
+    let list=crate::java::discover(base).await;let runtime=crate::java::select_installed(&list,req.major,"auto").context("JAVA_COMPATIBLE_RUNTIME_REQUIRED")?;Ok(PathBuf::from(runtime.path))
+}
 async fn install_forge_or_neoforge(
     client: &reqwest::Client,
     base_dir: &Path,
     mc_version: &str,
     loader: LoaderKind,
-    java_component: &str,
+    java_requirement: &JavaRequirement,
     on_log: &LogFn,
     on_progress: &ProgressFn,
     concurrency: usize,
@@ -1312,10 +1376,7 @@ async fn install_forge_or_neoforge(
     let installer_jar = work_dir.join("installer.jar");
     download_checked(client, &installer_url, &installer_jar, None).await?;
 
-    let java_exe = match crate::java::ensure_runtime(client, base_dir, java_component, on_log, on_progress, concurrency).await {
-        Ok(p) => p,
-        Err(_) => PathBuf::from("java"),
-    };
+    let java_exe=compatible_installer_java(client,base_dir,java_requirement,on_log,on_progress,concurrency).await?;
 
     on_log(format!("Запуск установщика {display_name} (это может занять ~20-40 сек)..."));
     let mut cmd = tokio::process::Command::new(&java_exe);
@@ -1366,15 +1427,29 @@ pub async fn download_checked(
     Ok(())
 }
 
+// Resume only a single interrupted transfer within its disposable staging file.
+// Expected SHA-1 or a strong entity tag protects against stitching different
+// versions together; a server which ignores Range causes a clean restart.
+fn complete_content_range(value: &reqwest::header::HeaderValue, start: u64) -> Option<u64> {
+    let (interval,total)=value.to_str().ok()?.strip_prefix("bytes ")?.split_once('/')?;
+    let (first,last)=interval.split_once('-')?;
+    let (first,last,total)=(first.parse::<u64>().ok()?,last.parse::<u64>().ok()?,total.parse::<u64>().ok()?);
+    (first==start && last>=first && last.checked_add(1)==Some(total)).then_some(total)
+}
+fn strong_etag(response: &reqwest::Response) -> Option<reqwest::header::HeaderValue> {
+    response.headers().get(reqwest::header::ETAG).filter(|v| {
+        v.to_str().is_ok_and(|s| s.len()>=2 && s.starts_with('"') && s.ends_with('"'))
+    }).cloned()
+}
 pub async fn stream_file(
     client: &reqwest::Client, url: &str, path: &Path, expected: Option<&str>,
     limit: u64, mut on_bytes: impl FnMut(u64, u64),
 ) -> Result<u64> {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, IF_RANGE, RANGE};
     anyhow::ensure!(path.file_name().and_then(|name|name.to_str()).is_some_and(crate::storage::valid_name), "Invalid download filename");
     if crate::is_reparse_or_symlink(path) { bail!("Linked destination"); }
     if path.try_exists()? {
-        // A single blocking job per cached file avoids a Tokio handoff per chunk.
         let cached = path.to_owned();
         let verify = expected.is_some();
         let (size, digest) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
@@ -1397,33 +1472,89 @@ pub async fn stream_file(
             return Ok(size);
         }
     }
+    let _admission=crate::download_rate::acquire().await;
     let parent = path.parent().context("Missing download directory")?;
     tokio::fs::create_dir_all(parent).await?;
-    let mut response = client.get(url).send().await?.error_for_status()?;
-    let total = response.content_length().unwrap_or(0);
-    if total > limit { bail!("Download exceeds declared size"); }
+    let mut response = client.get(url).header(ACCEPT_ENCODING,"identity").send().await?.error_for_status()?;
+    anyhow::ensure!(response.status()==reqwest::StatusCode::OK, "Unexpected download status");
+    let identity_encoding = |r:&reqwest::Response| r.headers().get(CONTENT_ENCODING)
+        .is_none_or(|v| v.to_str().is_ok_and(|s|s.eq_ignore_ascii_case("identity")));
+    let mut total = response.content_length();
+    if total.is_some_and(|n|n>limit) { bail!("Download exceeds declared size"); }
+    let etag=strong_etag(&response);
+    let resumable=identity_encoding(&response) && (expected.is_some() || etag.is_some());
     let staged = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = tokio::fs::File::from_std(staged.reopen()?);
     let mut hash = Sha1::new();
     let mut last = std::time::Instant::now();
     let mut done = 0u64;
-    on_bytes(0, total);
-    while let Some(chunk) = response.chunk().await? {
-        done = done.checked_add(chunk.len() as u64).context("Oversized download")?;
-        if done > limit { bail!("Download exceeds declared size"); }
-        out.write_all(&chunk).await?;
-        hash.update(&chunk);
-        if last.elapsed().as_millis() >= 80 && (total == 0 || done < total) {
-            on_bytes(done, total);
-            last = std::time::Instant::now();
+    let mut resumed=false;
+    on_bytes(0, total.unwrap_or(0));
+    // Keep the staging guard until all pending asynchronous writes have
+    // finished, including the error path on Windows.
+    let transfer: Result<()> = async {
+        loop {
+            let interruption=match response.chunk().await {
+                Ok(Some(chunk))=>{
+                    done = done.checked_add(chunk.len() as u64).context("Oversized download")?;
+                    if done > limit || total.is_some_and(|n|done>n) { bail!("Download exceeds declared size"); }
+                    crate::download_rate::pace(chunk.len()).await;
+                    out.write_all(&chunk).await?;
+                    hash.update(&chunk);
+                    if last.elapsed().as_millis() >= 80 && total.is_none_or(|n| done < n) {
+                        on_bytes(done, total.unwrap_or(0));
+                        last=std::time::Instant::now();
+                    }
+                    continue;
+                }
+                Ok(None) if total.is_none_or(|n|n==done)=>break,
+                Ok(None)=>anyhow::anyhow!("Truncated download"),
+                Err(error)=>anyhow::Error::from(error),
+            };
+            if resumed || !resumable || done==0 || total.is_some_and(|n|done>=n) {
+                return Err(interruption);
+            }
+            resumed=true;
+            out.flush().await?;
+            let mut range=client.get(url).header(ACCEPT_ENCODING,"identity").header(RANGE,format!("bytes={done}-"));
+            if let Some(tag)=&etag { range=range.header(IF_RANGE,tag.clone()); }
+            let next=range.send().await?.error_for_status()?;
+            anyhow::ensure!(identity_encoding(&next),"Unexpected encoding during resume");
+            match next.status() {
+                reqwest::StatusCode::PARTIAL_CONTENT=>{
+                    let complete=next.headers().get(CONTENT_RANGE).and_then(|v|complete_content_range(v,done))
+                        .context("Invalid partial download range")?;
+                    anyhow::ensure!(complete<=limit && total.is_none_or(|n|n==complete),"Changed download length");
+                    anyhow::ensure!(next.content_length().is_none_or(|n|n==complete-done),"Invalid partial download length");
+                    if expected.is_none() {
+                        anyhow::ensure!(etag.is_some() && strong_etag(&next)==etag,"Changed download entity");
+                    }
+                    total=Some(complete);
+                }
+                reqwest::StatusCode::OK=>{
+                    // If-Range mismatch or no Range support: discard just the
+                    // disposable prefix, never the existing destination.
+                    total=next.content_length();
+                    anyhow::ensure!(total.is_none_or(|n|n<=limit),"Download exceeds declared size");
+                    out.set_len(0).await?;
+                    out.seek(std::io::SeekFrom::Start(0)).await?;
+                    done=0;hash=Sha1::new();
+                    on_bytes(0,total.unwrap_or(0));
+                }
+                _=>bail!("Unexpected resume status"),
+            }
+            response=next;
         }
-    }
-    out.flush().await?;
-    drop(out);
+        out.flush().await?;
+        Ok(())
+    }.await;
+    drop(out.into_std().await);
+    transfer?;
     let actual = hex::encode(hash.finalize());
     if let Some(sha) = expected {
         if !actual.eq_ignore_ascii_case(sha) { bail!("SHA-1: expected {sha}, got {actual}"); }
     }
+    if crate::is_reparse_or_symlink(path) { bail!("Linked destination"); }
     staged.persist(path)?;
     on_bytes(done, done);
     Ok(done)
@@ -1445,10 +1576,10 @@ pub async fn run_downloads(
         while set.len() < max_concurrent.clamp(1, 10) {
             let Some(task) = pending.next() else { break };
             let client = client.clone();
-            set.spawn(async move {
-                if task.trust_existing && !crate::is_reparse_or_symlink(&task.path)
+            set.spawn(crate::download_rate::launch_priority(async move {
+                if task.trust_existing
                     && task.path.file_name().and_then(|name|name.to_str()).is_some_and(crate::storage::valid_name)
-                    && task.path.metadata().is_ok_and(|m|m.is_file() && m.len()>0) {
+                    && crate::existing_unlinked_nonempty_file(&task.path) {
                     return Ok(());
                 }
                 for attempt in 1..=3 {
@@ -1459,7 +1590,7 @@ pub async fn run_downloads(
                     }
                 }
                 unreachable!()
-            });
+            }));
         }
         let Some(result) = set.join_next().await else { break };
         result??;
@@ -1908,7 +2039,11 @@ mod download_tests {
             if lower.contains("crash report") || lower.contains("fatal error") { let _=events.send("error"); }
         });
         let (stop,rx)=tokio::sync::oneshot::channel();
-        let mut run=Box::pin(crate::runner::launch_game(&version,"PlanetQAFixture",&java,2048,&options,&auth,log,rx,||{}));
+        let runtime=crate::java::probe_runtime(&java,"manual").await.unwrap();
+        assert!(crate::java::compatible(&runtime,version.java_requirement.major));
+        let perf=crate::performance::options(&options,&runtime.path).unwrap();
+        let plan=crate::performance::launch_plan(&version.java_requirement,&runtime,&perf,&options,2048,&version.jvm_templates,(Some(8192),Some(4096))).await.unwrap();
+        let mut run=Box::pin(crate::runner::launch_game(&version,"PlanetQAFixture",&java,&plan,&options,&auth,log,rx,|_|{}));
         let readiness=async {
             let (mut renderer,mut assets,mut sound)=(false,false,false);
             while let Some(line)=rows.recv().await {
@@ -1987,4 +2122,179 @@ mod download_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"same");
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
+}
+
+#[cfg(test)]
+mod optimization_tests {
+    use super::*;
+    use std::{sync::atomic::{AtomicUsize, Ordering}, time::Instant};
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+    // Local, disposable HTTP fixture: count actual physical requests/bytes.
+    // The old one-task-per-name planner and the new planner both execute the
+    // real downloader with identical payloads/concurrency; no Mojang network.
+    #[tokio::test]
+    async fn optimization_asset_aliases_use_one_physical_download() {
+        let root = tempfile::tempdir().unwrap();
+        let data: HashMap<String, Vec<u8>> = (1..=3u8).map(|id| {
+            let bytes=vec![id; 128*1024];
+            (hex::encode(Sha1::digest(&bytes)), bytes)
+        }).collect();
+        let keys: Vec<String> = data.keys().cloned().collect();
+        let index = AssetIndex {
+            objects: (0..96).map(|i|(format!("synthetic/name-{i}"),AssetObject{
+                hash:keys[i%keys.len()].clone()
+            })).collect(),
+            r#virtual:true, map_to_resources:true,
+        };
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint=format!("http://{}",listener.local_addr().unwrap());
+        let requests=Arc::new(AtomicUsize::new(0));
+        let bytes_sent=Arc::new(AtomicUsize::new(0));
+        let bodies=Arc::new(data);
+        let (r,b,p)=(requests.clone(),bytes_sent.clone(),bodies.clone());
+        let server=tokio::spawn(async move {
+            while let Ok((mut socket,_))=listener.accept().await {
+                let (r,b,p)=(r.clone(),b.clone(),p.clone());
+                tokio::spawn(async move {
+                    let mut request=[0u8;2048];
+                    let n=socket.read(&mut request).await.unwrap_or(0);
+                    let path=String::from_utf8_lossy(&request[..n]).split_whitespace().nth(1)
+                        .unwrap_or("").trim_start_matches('/').to_owned();
+                    let Some(payload)=p.get(&path) else {return;};
+                    r.fetch_add(1,Ordering::Relaxed);b.fetch_add(payload.len(),Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                    let head=format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",payload.len());
+                    let _=socket.write_all(head.as_bytes()).await;
+                    let _=socket.write_all(payload).await;
+                });
+            }
+        });
+        let old_dir=root.path().join("old");
+        let new_dir=root.path().join("new");
+        let old_tasks=|| index.objects.values().map(|obj| DownloadTask {
+            url:format!("{endpoint}/{}",obj.hash),path:old_dir.join("objects").join(&obj.hash[..2]).join(&obj.hash),
+            sha1:Some(obj.hash.clone()),trust_existing:true,
+        }).collect::<Vec<_>>();
+        let new_tasks=|| asset_download_tasks(&index,&new_dir).unwrap().into_iter()
+            .map(|mut task|{task.url=format!("{endpoint}/{}",task.sha1.as_deref().unwrap());task}).collect::<Vec<_>>();
+        assert_eq!(old_tasks().len(),96);
+        assert_eq!(new_tasks().len(),3);
+        // Virtual/assets legacy copy mapping remains every original logical name.
+        assert_eq!(index.objects.len(),96);
+        let client=reqwest::Client::builder().no_proxy().build().unwrap();
+        let log:ProgressFn=Arc::new(|_,_,_|{});
+        let start=Instant::now();
+        run_downloads(&client,old_tasks(),9,"fixture",log.clone()).await.unwrap();
+        let old_cold=start.elapsed();
+        let old_requests=requests.swap(0,Ordering::Relaxed);
+        let old_bytes=bytes_sent.swap(0,Ordering::Relaxed);
+        let start=Instant::now();
+        run_downloads(&client,new_tasks(),9,"fixture",log.clone()).await.unwrap();
+        let new_cold=start.elapsed();
+        let new_requests=requests.swap(0,Ordering::Relaxed);
+        let new_bytes=bytes_sent.swap(0,Ordering::Relaxed);
+        assert!(old_requests>new_requests && new_requests==3);
+        assert_eq!(new_bytes,3*128*1024);
+        assert!(old_bytes>new_bytes);
+        for (hash,body) in bodies.iter(){
+            let rel=Path::new("objects").join(&hash[..2]).join(hash);
+            assert_eq!(std::fs::read(old_dir.join(&rel)).unwrap(),*body);
+            assert_eq!(std::fs::read(new_dir.join(&rel)).unwrap(),*body);
+        }
+        let start=Instant::now();
+        run_downloads(&client,old_tasks(),9,"fixture",log.clone()).await.unwrap();
+        let old_warm=start.elapsed();
+        let start=Instant::now();
+        run_downloads(&client,new_tasks(),9,"fixture",log).await.unwrap();
+        let new_warm=start.elapsed();
+        assert_eq!(requests.load(Ordering::Relaxed),0,"warm cache must not redownload");
+        println!("asset alias fixture cold: {old_requests}→{new_requests} requests, {old_bytes}→{new_bytes} bytes, {:?}→{:?}; warm: 96→3 tasks, {:?}→{:?}",old_cold,new_cold,old_warm,new_warm);
+        server.abort();
+    }
+
+    #[test]
+    fn optimization_asset_fast_path_keeps_validation() {
+        let root=tempfile::tempdir().unwrap();
+        let file=root.path().join("object");
+        assert!(!crate::existing_unlinked_nonempty_file(&file));
+        std::fs::write(&file,b"").unwrap();
+        assert!(!crate::existing_unlinked_nonempty_file(&file));
+        std::fs::write(&file,b"good").unwrap();
+        assert!(crate::existing_unlinked_nonempty_file(&file));
+        assert!(!crate::existing_unlinked_nonempty_file(root.path()));
+        let index=AssetIndex {objects:HashMap::from([("bad".to_string(),AssetObject{hash:"not-a-hash".to_string()})]),r#virtual:false,map_to_resources:false};
+        assert!(asset_download_tasks(&index,root.path()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod download_resume_tests {
+    use super::*;
+    use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::TcpListener};
+    async fn interrupted_fixture(partial: &'static [u8]) -> (String,tokio::sync::oneshot::Receiver<String>) {
+        let server=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=server.local_addr().unwrap();
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket,_)=server.accept().await.unwrap();
+            let mut request=[0;2048];
+            let _=socket.read(&mut request).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"pc-test\"\r\nConnection: close\r\n\r\nabcd").await.unwrap();
+            socket.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            drop(socket);
+            let (mut socket,_)=server.accept().await.unwrap();
+            let mut request=[0;2048];
+            let size=socket.read(&mut request).await.unwrap();
+            let _=tx.send(String::from_utf8_lossy(&request[..size]).to_ascii_lowercase());
+            socket.write_all(partial).await.unwrap();
+            socket.flush().await.unwrap();
+        });
+        (format!("http://{addr}"),rx)
+    }
+    #[tokio::test]
+    async fn download_resume_valid_range_or_verified_full_restart() {
+        let good=b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nETag: \"pc-test\"\r\nConnection: close\r\n\r\nefgh";
+        let restart=b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"pc-test\"\r\nConnection: close\r\n\r\nabcdefgh";
+        let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        for response in [good.as_slice(),restart.as_slice()] {
+            let folder=tempfile::tempdir().unwrap();
+            let dest=folder.path().join("asset.jar");
+            std::fs::write(&dest,b"old").unwrap();
+            let (url,rx)=interrupted_fixture(response).await;
+            let sha=hex::encode(Sha1::digest(b"abcdefgh"));
+            let count=stream_file(&client,&url,&dest,Some(&sha),8,|_,_|{}).await.unwrap();
+            let request=rx.await.unwrap();
+            assert!(request.contains("range: bytes=4-"),"{request}");
+            assert!(request.contains("if-range: \"pc-test\""),"{request}");
+            assert_eq!(count,8);
+            assert_eq!(std::fs::read(&dest).unwrap(),b"abcdefgh");
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(),1);
+        }
+    }
+    #[tokio::test]
+    async fn download_resume_malformed_range_preserves_destination() {
+        let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let folder=tempfile::tempdir().unwrap();
+        let dest=folder.path().join("asset.jar");
+        std::fs::write(&dest,b"existing-file").unwrap();
+        let (url,rx)=interrupted_fixture(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\nETag: \"pc-test\"\r\nConnection: close\r\n\r\ndefgh").await;
+        let sha=hex::encode(Sha1::digest(b"abcdefgh"));
+        assert!(stream_file(&client,&url,&dest,Some(&sha),8,|_,_|{}).await.is_err());
+        assert!(rx.await.unwrap().contains("range: bytes=4-"));
+        assert_eq!(std::fs::read(&dest).unwrap(),b"existing-file");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(),1);
+    }
+}
+
+#[cfg(test)]
+mod performance_java_requirements_tests{
+ use super::*;
+ #[test]fn perf_java_metadata_beats_release_table(){
+   for (v,major) in [("1.16.5",8),("1.17.1",16),("1.18",17),("1.20.4",17),("1.20.5",21),("1.21.11",21),("26.1",25)]{assert_eq!(fallback_java_major(v),Some(major));}
+   let actual:JavaVersionInfo=serde_json::from_str(r#"{"component":"java-runtime-delta","majorVersion":21}"#).unwrap();
+   let mut req=java_requirement("1.20.4",LoaderKind::Fabric,Some(&actual)).unwrap();assert_eq!(req.major,21);assert_eq!(req.source,"mojang-metadata");
+   let loader:JavaVersionInfo=serde_json::from_str(r#"{"majorVersion":25}"#).unwrap();merge_loader_java(&mut req,Some(&loader)).unwrap();assert_eq!(req.major,25);assert_eq!(req.source,"loader-metadata");
+ }
 }

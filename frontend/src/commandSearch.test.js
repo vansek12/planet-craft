@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {matchCommands,moveSelection,deferLookup,preserveCommandSelection,ignoreCommandKey,resolveCommandAction} from './commandSearch.js'
+import {matchCommands,highlightCommandParts,moveSelection,deferLookup,preserveCommandSelection,ignoreCommandKey,resolveCommandAction} from './commandSearch.js'
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 test('local catalog is searchable bilingually and caps each group independently',()=>{
  const rows=[{title:'Память',group:'a',alias:'RAM memory'},{title:'RAM copy',group:'a'},{title:'RAM build',group:'b',suggested:true}]
@@ -52,4 +52,20 @@ test('malformed remote results preserve local search instead of throwing on spre
  const seen=[]
  deferLookup('abc',async()=>null,(...a)=>seen.push(a),0)
  await sleep(12);assert.deepEqual(seen,[[[],'offline']])
+})
+
+test('real command aliases are bilingual, without matching personal names by invented semantics',()=>{
+ const settings={id:'c:settings',kind:'command',target:'settings',title:'Настройки',group:'Commands'}
+ const library={id:'c:library',kind:'command',target:'library',title:'Library',group:'Commands'}
+ const personal={id:'i:settings',kind:'instance',target:'settings',title:'Island Adventure',group:'Instances'}
+ assert.deepEqual(matchCommands([settings,library,personal],'preferences'),[settings])
+ assert.deepEqual(matchCommands([settings,library,personal],'библиотека'),[library])
+ assert.deepEqual(matchCommands([settings,library,personal],'настро'),[settings])
+})
+test('actual literal matching preserves original Unicode graphemes and escapes markup through text nodes',()=>{
+ const parts=highlightCommandParts('Ёлка <b> Fabric','елка fab')
+ assert.deepEqual(parts,[{text:'Ёлка',match:true},{text:' <b> ',match:false},{text:'Fab',match:true},{text:'ric',match:false}])
+ assert.deepEqual(highlightCommandParts('aﬃx','ffi'),[{text:'a',match:false},{text:'ﬃ',match:true},{text:'x',match:false}])
+ assert.deepEqual(highlightCommandParts('Settings','настройки'),[{text:'Settings',match:false}])
+ assert.equal(highlightCommandParts('Test <b>','<b>')[1].text,'<b>')
 })

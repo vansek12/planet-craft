@@ -2,13 +2,14 @@
 import {computed,ref,onMounted,onBeforeUnmount,watch} from 'vue';
 import { ArrowLeft, ArrowDownToLine, CircleCheck, CircleAlert, Gamepad2, ListChecks, Pause, Play, X, FileText, Square, ChevronRight } from 'lucide-vue-next';
 import {ProgressBar} from './uiPrimitives.js';
+import TechnicalDetails from './TechnicalDetails.vue';
 import {taskMeasure} from './taskActivity.js';
 import AnimatedCount from './AnimatedCount.vue';
-import {byteUnitKey,formatTransferCount} from './animatedCount.js';
+import {byteUnitKey,formatTransferCount,exactBytes} from './animatedCount.js';
 import './tasksSurface.css'
 import {reconcileMotionRows,disposeMotionContainer,revealInteraction} from './interactionMotion.js';
 const p=defineProps({tasks:{type:Array,required:true},sessions:{type:Array,required:true},lang:{type:String,default:'en'},formatBytes:{type:Function,required:true},formatSpeed:{type:Function,required:true}});
-const emit=defineEmits(['back','transfer','cancel','dismiss','clear-done','stop','logs']);
+const emit=defineEmits(['back','transfer','cancel','dismiss','clear-done','stop','logs','copy-detail']);
 const taskBody=ref(null);
 const titleEl=ref(null),historyLimit=ref(25);
 const ru=computed(()=>p.lang==='ru');
@@ -33,19 +34,20 @@ onMounted(()=>{titleEl.value?.focus({preventScroll:true});updateTasksMotion()});
 onBeforeUnmount(()=>disposeMotionContainer(taskBody.value));
 </script>
 <template>
-  <section class="task-stage" data-tasks-surface aria-labelledby="task-surface-title" @keydown.esc.stop.prevent="emit('back')">
-    <header class="ts-head" data-pc-glass-reactive data-tauri-drag-region>
+  <section class="task-stage" data-tasks-surface data-pc-immersive-frame aria-labelledby="task-surface-title" @keydown.esc.stop.prevent="emit('back')">
+    <header class="ts-head" data-pc-immersive-top data-pc-glass-reactive data-tauri-drag-region>
       <button type="button" class="ts-icon ts-back" :aria-label="w.back" :title="w.back" @click="emit('back')"><ArrowLeft :size="17" aria-hidden="true"/></button>
       <h1 id="task-surface-title" ref="titleEl" tabindex="-1" data-pc-shared="tasks:label" data-tauri-drag-region>{{w.title}}</h1>
-      <span class="ts-summary" data-tauri-drag-region><template v-if="active.length">{{w.activeCount}}: <AnimatedCount :value="active.length" :lang="lang" :duration="180"/></template><template v-if="active.length&&sessions.length"> · </template><template v-if="sessions.length">{{w.gameCount}}: <AnimatedCount :value="sessions.length" :lang="lang" :duration="180"/></template><template v-if="!active.length&&!sessions.length">{{summary}}</template></span>
+      <span class="ts-summary" data-pc-immersive-secondary data-tauri-drag-region><template v-if="active.length">{{w.activeCount}}: <AnimatedCount :value="active.length" :lang="lang" :duration="180"/></template><template v-if="active.length&&sessions.length"> · </template><template v-if="sessions.length">{{w.gameCount}}: <AnimatedCount :value="sessions.length" :lang="lang" :duration="180"/></template><template v-if="!active.length&&!sessions.length">{{summary}}</template></span>
     </header>
-    <div ref="taskBody" class="ts-body" tabindex="0" role="region" :aria-labelledby="'task-surface-title'">
+    <div ref="taskBody" class="ts-body" data-pc-immersive-scroll tabindex="0" role="region" :aria-labelledby="'task-surface-title'">
       <section v-if="active.length" class="ts-group" aria-labelledby="ts-operations">
         <h2 id="ts-operations">{{w.active}}</h2>
         <div v-for="{t,meter} in active" :key="t.id"  :data-motion-key="'task:'+t.id" class="ts-row" data-task-operation>
           <div class="ts-mark"><img v-if="t.iconUrl" :src="t.iconUrl" alt=""><ArrowDownToLine v-else :size="16" aria-hidden="true"/></div>
           <div class="ts-name"><strong>{{t.title}}</strong><span>{{t.cancelled?w.cancelling:t.paused?w.paused:t.subtitle||w.busy}}</span>
-            <template v-if="meter"><ProgressBar :done="meter.done" :total="meter.total" :label="t.title"/><span class="ts-meter-copy"><AnimatedCount :value="meter.done" :formatter="meter.bytes?((value,target)=>formatTransferCount(value,target,lang)):undefined" :format-key="meter.bytes?byteUnitKey(meter.done,lang):lang" :reset-key="t.id+':'+meter.total+':'+meter.bytes" :lang="lang" :duration="140" progress :disabled="t.paused||t.pending||t.cancelled"/> / {{meter.bytes?formatBytes(meter.total):meter.total}} · <AnimatedCount :value="meter.percent" :reset-key="t.id+':'+meter.total+':'+meter.bytes" :lang="lang" suffix="%" :duration="140" progress :disabled="t.paused||t.pending||t.cancelled"/><template v-if="t.speedBps>0&&!t.paused&&!t.cancelled"> · {{formatSpeed(t.speedBps)}}</template></span></template>
+            <template v-if="meter"><ProgressBar :done="meter.done" :total="meter.total" :label="t.title"/><span class="ts-meter-copy"><AnimatedCount :exact-formatter="meter.bytes?exactBytes:undefined" :value="meter.done" :formatter="meter.bytes?((value,target)=>formatTransferCount(value,target,lang)):undefined" :format-key="meter.bytes?byteUnitKey(meter.done,lang):lang" :reset-key="t.id+':'+meter.total+':'+meter.bytes" :lang="lang" :duration="140" progress :disabled="t.paused||t.pending||t.cancelled"/> / {{meter.bytes?formatBytes(meter.total):meter.total}} · <AnimatedCount :value="meter.percent" :reset-key="t.id+':'+meter.total+':'+meter.bytes" :lang="lang" suffix="%" :duration="140" progress :disabled="t.paused||t.pending||t.cancelled"/><template v-if="t.speedBps>0&&!t.paused&&!t.cancelled"> · <AnimatedCount :value="t.speedBps" :reset-key="t.id" :format-key="t.speedBps>=1048576?'MB/s':'KB/s'" :lang="lang" :formatter="formatSpeed" :exact-formatter="(v,l)=>exactBytes(v,l)+(l==='ru'?'/с':'/s')" :duration="120"/></template></span></template>
+            <span v-else-if="!t.paused&&!t.cancelled" class="ts-indeterminate" role="progressbar" :aria-label="t.title+' — '+(t.subtitle||w.busy)"><i></i></span>
           </div>
           <div v-if="t.transfer || t.onCancel" class="ts-actions">
             <template v-if="t.transfer">
@@ -68,11 +70,11 @@ onBeforeUnmount(()=>disposeMotionContainer(taskBody.value));
         </div>
       </section>
       <div v-if="!active.length&&!sessions.length&&!history.length" class="ts-empty"><div class="ts-empty-mark"><ListChecks :size="24" aria-hidden="true"/></div><strong>{{w.empty}}</strong><p>{{w.hint}}</p></div>
-      <details v-if="history.length" class="ts-history" :open="!active.length&&!sessions.length"><summary><ChevronRight :size="13" aria-hidden="true"/><span>{{w.history}}</span><span class="ts-history-count"><AnimatedCount :value="history.length" :lang="lang" :duration="180"/></span></summary>
+      <details v-if="history.length" class="ts-history" :open="!active.length&&!sessions.length"><summary><ChevronRight :size="13" aria-hidden="true"/><span>{{w.history}}</span><span class="ts-history-count"><AnimatedCount roll :reserve-digits="2" :value="history.length" :lang="lang" :duration="180"/></span></summary>
         <div class="ts-history-meta"><span>{{w.session}}</span><button v-if="completed" type="button" class="ts-link" @click="emit('clear-done')">{{w.clear}}</button></div>
         <div v-for="t in history.slice(0,historyLimit)" :key="t.id"  :data-motion-key="'task:'+t.id" class="ts-row" data-task-history>
           <div class="ts-mark" :class="{'ts-issue':t.status==='error','ts-complete':t.status==='done'}"><component :is="t.status==='error'?CircleAlert:CircleCheck" :size="16" aria-hidden="true"/></div>
-          <div class="ts-name"><strong>{{t.title}}</strong><span class="ts-history-detail">{{t.status==='error'?(t.error||w.error):w.done}}</span></div>
+          <div class="ts-name"><strong>{{t.title}}</strong><span class="ts-history-detail">{{t.status==='error'?(t.error||w.error):w.done}}</span><TechnicalDetails v-if="t.status==='error'&&t.errorDetail" :detail="t.errorDetail" :lang="lang" @copy="detail=>emit('copy-detail',detail)"/></div>
           <button type="button" class="ts-icon" :aria-label="w.dismiss+': '+t.title" :title="w.dismiss" @click="emit('dismiss',t.id)"><X :size="14" aria-hidden="true"/></button>
         </div>
         <button v-if="history.length>historyLimit" type="button" class="ts-button ts-more" @click="historyLimit+=25">{{w.more}}</button>

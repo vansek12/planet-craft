@@ -1,0 +1,207 @@
+/* Measured safe insets live INSIDE the real scrollports. Top and bottom bars
+   float over one continuous canvas, never carve out a shorter content viewport. */
+:is(.lib-surface,.cat-surface,.contents)[data-pc-immersive-frame] {
+  --wi-paper:var(--pc-work-canvas,var(--pc-stage,var(--surface-1)));
+  --wi-film:color-mix(in srgb,var(--wi-paper) 90%,transparent);
+  --wi-bottom-film:color-mix(in srgb,var(--wi-paper) 84%,transparent);
+}
+.lib-surface[data-pc-immersive-frame],.cat-surface[data-pc-immersive-frame] {
+  position:relative;isolation:isolate;
+}
+.lib-surface[data-pc-immersive-frame] {
+  --wi-top:max(64px,var(--pc-immersive-top-size,64px));
+  --wi-bottom:max(48px,var(--pc-immersive-bottom-size,48px));
+}
+.cat-surface[data-pc-immersive-frame] {
+  --wi-top:max(58px,var(--pc-immersive-top-size,58px));
+  --wi-bottom:max(42px,var(--pc-immersive-bottom-size,42px));
+}
+.cat-surface[data-pc-immersive-frame]:has(.cat-tools) {
+  --wi-top:max(98px,var(--pc-immersive-top-size,98px));
+}
+:is(.lib-surface,.cat-surface)[data-pc-immersive-frame]>:is([data-pc-immersive-top],[data-pc-immersive-bottom]){
+  position:absolute;inset-inline:0;z-index:7;border:0;
+  /* The companion edge compositor provides real progressive blur UNDER all
+     controls. Only use a small tonal film; an opaque sheet destroys underlay. */
+  background:none;
+}
+:is(.lib-surface,.cat-surface)[data-pc-immersive-frame]>[data-pc-immersive-top]{
+  top:0;z-index:8;background:linear-gradient(to bottom,var(--wi-film),color-mix(in srgb,var(--wi-paper) 30%,transparent) 72%,transparent);
+}
+:is(.lib-surface,.cat-surface)[data-pc-immersive-frame]>[data-pc-immersive-bottom]{
+  bottom:0;background:linear-gradient(to top,var(--wi-bottom-film),color-mix(in srgb,var(--wi-paper) 24%,transparent) 80%,transparent);
+}
+.lib-frame .lib-surface .lib-panes,.cat-stage .cat-surface>.ws-results {height:100%;min-height:0;}
+.lib-frame .lib-surface .lib-detail {display:block;padding:0;min-height:0;}
+.lib-frame .lib-detail-scroll {position:relative;height:100%;padding-inline:clamp(16px,2.1cqi,29px);}
+.lib-frame .lib-detail-head {border:0;}
+/* No opaque second workplane, no full-height divider. The list retains its
+   own geometry and subtle inset border; inspector sits on the same material. */
+.lib-surface[data-pc-immersive-frame] .lib-master,
+.cat-surface[data-pc-immersive-frame] .ws-master {
+  border-inline-end:0;
+  box-shadow:inset -1px 0 color-mix(in srgb,var(--pc-ink,currentColor) 5%,transparent);
+}
+.cat-surface[data-pc-immersive-frame] .ws-detail {background:transparent;}
+.cat-surface[data-pc-immersive-frame] .ws-prompt {box-shadow:none;}
+/* Disable browser implicit scroll anchoring during measured chrome changes.
+   A new top reservation cannot silently scroll the first row underneath it.
+   History restoration remains the original explicit scroll coordinate. */
+:is(.lib-surface,.cat-surface)[data-pc-immersive-frame] [data-pc-immersive-scroll] {overflow-anchor:none;}
+.lib-frame .lib-surface :is(.lib-master,.lib-detail-scroll),
+.cat-surface[data-pc-immersive-frame]>.ws-results :is(.ws-master,.ws-detail){
+  padding-block-start:calc(var(--wi-top) + 7px);
+  padding-block-end:calc(var(--wi-bottom) + 7px);
+  scroll-padding-block:calc(var(--wi-top) + 3px) calc(var(--wi-bottom) + 3px);
+}
+.lib-frame .lib-empty {padding-block:calc(var(--wi-top) + 4px) calc(var(--wi-bottom) + 4px);}
+.cat-floating-head :is(.cat-searchbar,.cat-tools){border:0;background:transparent;}
+.cat-surface[data-pc-immersive-frame]>.ws-results {position:relative;--wi-notice-gap:0px;}
+/* Notices may not manufacture a shorter scrollport. On result refresh the
+   existing status overlays the top safe area; reserve only its visible height. */
+.cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert) {--wi-notice-gap:46px;}
+.cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert+.ws-alert) {--wi-notice-gap:92px;}
+.cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert)>.ws-alert{
+  position:absolute;z-index:5;inset-inline:14px;top:calc(var(--wi-top) + 3px);
+  background:color-mix(in srgb,var(--wi-paper) 93%,transparent);border-radius:8px;
+}
+.cat-surface[data-pc-immersive-frame]>.ws-results>.ws-alert+.ws-alert{top:calc(var(--wi-top) + 49px);}
+.cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert) :is(.ws-master,.ws-detail){
+  padding-block-start:calc(var(--wi-top) + var(--wi-notice-gap) + 7px);
+  scroll-padding-block-start:calc(var(--wi-top) + var(--wi-notice-gap) + 3px);
+}
+.cat-surface[data-pc-immersive-frame]>.ws-results>.ws-empty{padding-block:calc(var(--wi-top) + var(--wi-notice-gap) + 7px) calc(var(--wi-bottom) + 7px);}
+.cat-surface[data-pc-immersive-frame]>.ws-results:has(.ws-alert){align-content:stretch;}
+/* The selected project's existing install/play action stays visible. */
+.cat-surface[data-pc-immersive-frame] .ws-detail>.ws-actions{
+  position:sticky;bottom:calc(var(--wi-bottom) + 4px);z-index:4;
+  width:fit-content;max-width:100%;padding:3px;border-radius:8px;
+  background:var(--wi-bottom-film);isolation:isolate;
+}
+.lib-frame .lib-foot-actions,.cat-surface[data-pc-immersive-frame] .cat-footer-tools {
+  padding:2px 6px;border-radius:12px;
+  border:1px solid color-mix(in srgb,var(--pc-ink,currentColor) 7%,transparent);
+  background:color-mix(in srgb,var(--pc-work-inset,var(--wi-paper)) 74%,transparent);
+}
+.lib-frame .lib-foot-actions .lib-pipe,.cat-surface[data-pc-immersive-frame] .cat-paging{border-color:transparent;background-color:transparent;}
+.pc-shell .contents[data-pc-immersive-frame]>.viewport {
+  overflow-anchor:none;
+  scroll-padding-block:calc(var(--pc-immersive-top-size,74px) + 4px) calc(var(--pc-immersive-bottom-size,0px) + 4px);
+}
+.pc-shell .instance-float-nav,.pc-shell .project-toolbar {
+  position:sticky;top:0;z-index:8;background:linear-gradient(to bottom,var(--wi-film) 35%,color-mix(in srgb,var(--wi-paper) 28%,transparent) 82%,transparent);border:0;
+}
+.pc-shell .instance-float-nav {padding-block:4px 3px;}
+.pc-shell .instance-float-nav .inst-header{margin-block:0 6px;}
+.pc-shell .instance-float-nav .tabs {margin:0;border-bottom:0;}
+.pc-shell .instance-file-float,.pc-shell .project-tabs {
+  position:sticky;top:var(--pc-immersive-top-size,76px);z-index:6;border:0;
+  background:linear-gradient(to bottom,var(--wi-film) 35%,color-mix(in srgb,var(--wi-paper) 34%,transparent));
+}
+.pc-shell .instance-file-float .instance-toolbar {margin:0;}
+.pc-shell .instance-file-float .ict-controls {border:0;padding:2px 0 4px;}
+.pc-shell .instance-file-float .target-banner {margin:3px 0;}
+.pc-shell .instance-file-float:has(.target-banner ~ .target-banner),.pc-shell .instance-file-float:has(.dep-read-error){position:relative;top:auto;}
+.pc-shell .instance-page .ict-scroll {overflow:visible;}
+.pc-shell .ict-grid tbody {position:relative;}
+.pc-shell .project-foot {position:sticky;bottom:0;z-index:7;border:0;background:linear-gradient(to top,var(--wi-bottom-film) 40%,color-mix(in srgb,var(--wi-paper) 26%,transparent),transparent);}
+.pc-shell .project-body {scroll-margin-block:var(--pc-immersive-top-size,56px) var(--pc-immersive-bottom-size,42px);}
+.pc-shell .instance-media .instance-group {background:transparent;}
+@media (max-width:600px){
+  .cat-surface[data-pc-immersive-frame]:has(.cat-tools) {--wi-top:max(82px,var(--pc-immersive-top-size,118px));}
+  .cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert) {--wi-notice-gap:58px;}
+}
+@media (max-height:480px){.pc-shell .instance-file-float {position:relative;top:auto;} }
+/* Only the explicit in-app accessibility setting or high contrast requests
+   opaque internal controls. DWM's external acrylic availability is separate. */
+html[data-pc-content-reduce-transparency="true"][data-pc-gradual-blur-enabled="false"] :is([data-pc-immersive-top],[data-pc-immersive-bottom],.instance-file-float,.project-tabs) {
+  background:var(--wi-paper,Canvas)!important;
+}
+@media (forced-colors:active){
+  .lib-surface[data-pc-immersive-frame]>:is([data-pc-immersive-top],[data-pc-immersive-bottom]),
+  .cat-surface[data-pc-immersive-frame]>:is([data-pc-immersive-top],[data-pc-immersive-bottom]),
+  .pc-shell :is(.project-toolbar,.project-tabs,.project-foot,.instance-float-nav,.instance-file-float){background:Canvas!important;}
+}
+
+/* Library modes keep the established compact styling at default. An optional
+   grid replaces rows, and the same inspector is independently resizable. */
+.lib-frame[data-pc-library-view] .lib-panes{
+  grid-template-columns:minmax(0,1fr);
+}
+.lib-frame[data-pc-library-view] .lib-panes.has-info-pane{
+  grid-template-columns:minmax(0,1fr) 8px minmax(0,var(--pc-info-pane-width,520px));
+}
+.lib-frame[data-pc-library-view] .lib-master{
+  height:100%;min-height:0;
+}
+.lib-frame[data-pc-library-view] .lib-items{position:relative;min-width:0;}
+.lib-frame[data-pc-library-view] .lib-panes.has-info-pane .lib-detail{height:100%;display:block;}
+.lib-frame[data-pc-library-view="grid"]{
+  --lib-card-min:7.6rem;--lib-card-icon:2.9rem;--lib-card-pad:.55rem;
+}
+.lib-frame[data-pc-library-view="grid"][data-pc-card-size="small"]{
+  --lib-card-min:6.25rem;--lib-card-icon:2.4rem;--lib-card-pad:.42rem;
+}
+.lib-frame[data-pc-library-view="grid"][data-pc-card-size="large"]{
+  --lib-card-min:10rem;--lib-card-icon:3.75rem;--lib-card-pad:.75rem;
+}
+.lib-frame[data-pc-library-view="grid"] .lib-items{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--lib-card-min)),1fr));
+  align-content:start;gap:7px;
+}
+.lib-frame[data-pc-library-view="grid"] .lib-item{
+  flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:7px;
+  min-height:calc(var(--lib-card-icon) + 3.25rem);min-width:0;
+  padding:var(--lib-card-pad);border-radius:11px;border:1px solid color-mix(in srgb,var(--pc-ink,currentColor) 7%,transparent);
+  background:color-mix(in srgb,var(--pc-solid-panel,var(--pc-work-pane)) 50%,transparent);
+}
+.lib-frame[data-pc-library-view="grid"] .lib-item[aria-pressed=true]{
+  background:var(--ll-selected);border-color:color-mix(in srgb,var(--pc-ink,currentColor) 17%,transparent);
+}
+.lib-frame[data-pc-library-view="grid"] .lib-item .lib-mark{
+  width:var(--lib-card-icon);height:var(--lib-card-icon);flex:0 0 var(--lib-card-icon);border-radius:10px;
+}
+.lib-frame[data-pc-library-view="grid"] .lib-item .lib-mark>svg{width:53%;height:53%;}
+.lib-frame[data-pc-library-view="grid"] .lib-item-copy{width:100%;min-width:0;gap:2px;flex:none;}
+.lib-frame[data-pc-library-view="grid"] .lib-item-name{justify-content:center;}
+.lib-frame[data-pc-library-view="grid"] .lib-item-meta{display:grid;justify-items:center;gap:2px;}
+.lib-frame[data-pc-library-view="grid"] :is(.lib-item-copy strong,.lib-item-copy small,.lib-date){max-width:100%;min-width:0;}
+.lib-frame[data-pc-library-view="grid"] .lib-date{font-size:.68rem;}
+.lib-frame .lib-filter-pop{max-height:min(65dvh,calc(100dvh - 100px));overflow:auto;}
+.lib-frame .lib-filter-pop .lib-pane-option{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:26px;
+}
+/* Fixed navigation is genuinely reserved rather than painted over a shortened
+   or obscured port. The other modes continue to use full-window underlay. */
+html[data-pc-navigation-mode="fixed"] :is(.lib-surface,.cat-surface)[data-pc-immersive-frame]>:is([data-pc-immersive-top],[data-pc-immersive-bottom]){
+  position:relative;inset:auto;flex:none;background:var(--wi-paper,Canvas);
+}
+html[data-pc-navigation-mode="fixed"] :is(.lib-frame .lib-surface .lib-panes,.cat-stage .cat-surface>.ws-results){
+  height:auto;flex:1;min-height:0;
+}
+html[data-pc-navigation-mode="fixed"] .lib-frame .lib-surface :is(.lib-master,.lib-detail-scroll){
+  padding-block:8px;scroll-padding-block:5px;
+}
+html[data-pc-navigation-mode="fixed"] .lib-frame .lib-empty{padding-block:8px;}
+html[data-pc-navigation-mode="fixed"] .cat-surface[data-pc-gallery] .ws-gallery :is(.ws-master,.ws-detail){
+  padding-block-start:calc(8px + var(--wi-notice-gap,0px));padding-block-end:12px;
+  scroll-padding-block:calc(5px + var(--wi-notice-gap,0px)) 5px;
+}
+html[data-pc-navigation-mode="fixed"] .cat-surface[data-pc-immersive-frame]>.ws-results:has(>.ws-alert)>.ws-alert{top:3px;}
+html[data-pc-navigation-mode="fixed"] .cat-surface[data-pc-immersive-frame]>.ws-results>.ws-alert+.ws-alert{top:49px;}
+html[data-pc-navigation-mode="fixed"] .cat-surface[data-pc-immersive-frame]>.ws-results>.ws-empty{padding-block:calc(8px + var(--wi-notice-gap,0px)) 12px;}
+/* Existing route viewports already reserve their sticky nav in normal flow.
+   Pin the actual bar, without creating an alternate scrollport or duplicating actions. */
+html[data-pc-navigation-mode="fixed"] .pc-shell :is(.instance-float-nav,.instance-file-float,.project-toolbar,.project-tabs,.project-foot){
+  background:var(--wi-paper,Canvas);
+}
+
+.lib-frame :is(.lib-master,.lib-detail-scroll){scrollbar-color:color-mix(in srgb,var(--pc-ink,currentColor) 21%,transparent) transparent;}
+.lib-frame :is(.lib-master,.lib-detail-scroll):hover{scrollbar-color:color-mix(in srgb,var(--pc-ink,currentColor) 36%,transparent) transparent;}
+@media(forced-colors:active){.lib-frame :is(.lib-master,.lib-detail-scroll){scrollbar-color:auto;}}
+
+/* Dense content uses one stable canvas; actual floating controls/menus own
+   their existing separate optical material. Desktop wallpaper cannot bleed
+   through an individual file or library row. */
+.lib-surface[data-pc-immersive-frame]{background:var(--pc-solid-work-base,var(--pc-solid-base,var(--pc-work-canvas)))}
+.pc-shell .instance-page{background:var(--pc-solid-work-base,var(--pc-solid-base,var(--ip-canvas)))}

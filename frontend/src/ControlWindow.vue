@@ -1,7 +1,9 @@
 <script setup>
-import {computed,ref,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
+import {computed,ref,watch,onMounted,onBeforeUnmount,nextTick,provide} from 'vue'
 import {Minus,Square,X} from 'lucide-vue-next'
 import ControlCenter from './ControlCenter.vue'
+import GlassLens from './GlassLens.vue'
+import {hotkeyContext} from './hotkeys.js'
 import ControlFields from './ControlFields.vue'
 import {createControlModel,createSettingsCloseGuard} from './controlClientModel.js'
 import {isTab,groups,focusSetting,searchSettings} from './controlSchema.js'
@@ -10,6 +12,10 @@ import {resolveAppearance} from './appearancePolicy.js'
 import {materialQueue} from './desktopWindow.js'
 import './workSurfaces.css'
 import './controlWindow.css'
+import './commandRefinement.css'
+import './chromaticPlay.css'
+import './personalization.css'
+import {personalizationPaint,applyPersonalizationPaint} from './personalization.js'
 import './interactionMotion.css'
 
 const api=window.__TAURI__,win=api.window.getCurrentWindow()
@@ -22,9 +28,10 @@ const uiSignals=new AbortController()
 function report(error,type='error'){if(stale)return;clearTimeout(noticeTimer);messageType.value=type;const msg=String(error?.message||error)
  message.value=msg.startsWith('CONTROL_')?(ctx.lang==='en'?'The launcher could not finish this action.':'Лаунчер не смог завершить действие.'):msg
  noticeTimer=setTimeout(()=>{if(!fatal.value)message.value=''},6500)}
-function paintAccent(hex){const {color,foreground,rgb}=accentPalette(hex||'#68a9ef',document.documentElement.dataset.theme==='light');const style=document.documentElement.style
+function paintAccent(hex){const {color,foreground,rgb}=accentPalette(hex||'#68a9ef',document.documentElement.dataset.color==='light');const style=document.documentElement.style
  style.setProperty('--color-brand',color);style.setProperty('--color-accent-contrast',foreground);style.setProperty('--color-brand-highlight','rgba('+rgb.join(',')+',.18)')}
 const model=createControlModel(api,tab,report,scale,paintAccent),ctx=model.ctx
+provide(hotkeyContext,computed(()=>ctx.settings?.hotkeys));
 const available=computed(()=>model.state.value?.ready && model.state.value?.category===tab.value)
 const results=computed(()=>searchSettings(query.value,ctx.settings))
 const material=materialQueue((enabled,dark,theme)=>api.core.invoke('set_window_material',{enabled,dark,theme}),value=>{if(!stale)document.documentElement.dataset.material=value})
@@ -33,22 +40,23 @@ function fit(){scale.value=fittedScale(ctx.settings.uiScale||100,innerWidth,inne
 // Legacy label is unavailable in the new native runtime. If opened by an
 // older owner, the bridge still has no separate settings writer and uses
 // the same pure appearance policy as main.
-function paint(){
+function paint(forceMaterial=false){
  const s=ctx.settings,root=document.documentElement;root.lang=ctx.lang
  const paused=document.hidden||innerWidth<=0||innerHeight<=0
  const effectsPaused=paused||model.state.value?.effectsPaused!==false
  const a=resolveAppearance(s,{light:media.light.matches,reducedMotion:media.reduce.matches,slowDisplay:media.slow.matches,reducedTransparency:media.solid.matches,forcedColors:media.contrast.matches},{desktop:true,effectsPaused})
  root.dataset.theme=a.theme;root.dataset.themeChoice=a.selectedTheme;root.dataset.color=a.dark?'dark':'light'
  root.dataset.motion=a.motionMode;root.dataset.motionLevel=a.motionLevel
- root.dataset.transparency=a.transparencyAllowed?'on':'off';root.dataset.effectsPaused=String(effectsPaused)
+ root.dataset.transparency=a.transparencyAllowed?'on':'off';root.dataset.effectsPaused=String(effectsPaused);root.dataset.pcContentReduceTransparency=String(!!s.glassReduceTransparency);root.dataset.pcImmersiveBlurDepth=String(s.immersiveBlurDepth??80);root.dataset.pcImmersiveBlurStrength=String(s.immersiveBlurStrength??28)
  root.dataset.paused=String(paused);root.dataset.glass=a.opticalGlass?'full':'low'
  root.style.setProperty('--glass-matte',String(a.glassOpacity))
  ctx.resolvedTheme=a.theme;ctx.transparencyAllowed=a.transparencyAllowed
  fit();paintAccent(s.accentColor)
  if(!model.state.value)return
- if(a.signature!==materialKey){materialKey=a.signature;void material(a.nativeMaterial,a.dark,a.theme)}
+ if(forceMaterial===true||a.signature!==materialKey){materialKey=a.signature;void material(a.nativeMaterial,a.dark,a.theme)}
 }
-watch(()=>[ctx.settings.theme,ctx.settings.motion,ctx.settings.uiScale,ctx.settings.accentColor,ctx.settings.glassReduceTransparency,ctx.settings.glassMatte,ctx.lang,model.state.value?.effectsPaused],paint,{immediate:true})
+watch(()=>personalizationPaint(ctx.settings),value=>applyPersonalizationPaint(document.documentElement,value),{immediate:true,flush:'pre'})
+watch(()=>[ctx.settings.customSchemeEnabled,ctx.settings.customSurfaceColor,ctx.settings.liquidGlassEnabled,ctx.settings.theme,ctx.settings.motion,ctx.settings.uiScale,ctx.settings.accentColor,ctx.settings.glassReduceTransparency,ctx.settings.immersiveBlurDepth,ctx.settings.immersiveBlurStrength,ctx.settings.glassMatte,ctx.lang,model.state.value?.effectsPaused],paint,{immediate:true})
 async function showTarget(){if(!available.value||!key.value)return;const id=tab.value,k=key.value
  await nextTick();if(stale||!available.value||id!==tab.value||k!==key.value)return
  key.value='';focusSetting(id,k,ctx.t)}
@@ -66,6 +74,8 @@ async function setup(){try{
  await closeGuard.start();if(stale)return
  for(const m of Object.values(media))m.addEventListener('change',paint,{signal:uiSignals.signal})
  window.addEventListener('resize',paint,{signal:uiSignals.signal});document.addEventListener('visibilitychange',paint,{signal:uiSignals.signal})
+ const refreshGlassFocus=()=>{if(ctx.resolvedTheme==='liquid-glass')paint(true)}
+ window.addEventListener('focus',refreshGlassFocus,{signal:uiSignals.signal});window.addEventListener('blur',refreshGlassFocus,{signal:uiSignals.signal})
  window.addEventListener('keydown',onEscape,{signal:uiSignals.signal})
  window.addEventListener('pagehide',()=>model.dispose(),{once:true,signal:uiSignals.signal})
  offNavigation=await api.event.listen('pc-control-navigate',e=>locate(e.payload),{target:{kind:'WebviewWindow',label:'control'}})
@@ -78,7 +88,8 @@ onBeforeUnmount(()=>{stale=true;clearTimeout(noticeTimer);uiSignals.abort();offN
 </script>
 <template>
  <main :aria-label="ctx.lang==='en'?'Planet Craft Settings':'Настройки Planet Craft'" class="pc-shell pc-control-window">
-  <header class="pc-control-titlebar" data-tauri-drag-region @dblclick.self="win.toggleMaximize().catch(report)">
+  <GlassLens shared :refraction="ctx.settings.glassRefraction"/>
+  <header class="pc-control-titlebar" data-tauri-drag-region>
    
    <div class="pc-control-caption-buttons">
     <button type="button" :aria-label="ctx.lang==='en'?'Minimize':'Свернуть'" @click="win.minimize().catch(report)"><Minus :size="14"/></button>
@@ -86,7 +97,7 @@ onBeforeUnmount(()=>{stale=true;clearTimeout(noticeTimer);uiSignals.abort();offN
     <button type="button" class="close" :aria-label="ctx.lang==='en'?'Close settings':'Закрыть настройки'" @click="close"><X :size="16"/></button>
    </div>
   </header>
-  <ControlCenter native-caption :content-ready="available" :active="tab" @update:active="id=>locate({tab:id})" v-model:query="query" :results="results" :t="ctx.t" :lang="ctx.lang" :version="ctx.appVersion" :opaque="ctx.settings.glassReduceTransparency" @reveal="m=>locate({tab:m.tab,settingKey:m.key})" @close="close" @changelog="ctx.openAppChangelog()">
+  <ControlCenter native-caption v-model:sidebar-width="ctx.settings.controlSidebarWidth" v-model:sidebar-compact="ctx.settings.controlSidebarCompact" :settings="ctx.settings" :content-ready="available" :active="tab" @update:active="id=>locate({tab:id})" v-model:query="query" :results="results" :t="ctx.t" :lang="ctx.lang" :version="ctx.appVersion" :opaque="ctx.settings.glassReduceTransparency" @reveal="m=>locate({tab:m.tab,settingKey:m.key})" @close="close" @changelog="ctx.openAppChangelog()">
    <ControlFields v-if="available" :ctx="ctx"/>
    <div v-else class="pc-control-status" role="status">{{(fatal||(model.state.value&&!model.state.value.ready))?(ctx.lang==='en'?'Cannot connect to the launcher. Close and reopen Settings.':'Нет связи с лаунчером. Закройте и снова откройте настройки.'):(ctx.lang==='en'?'Loading preferences…':'Загрузка настроек…')}}</div>
   </ControlCenter>

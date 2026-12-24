@@ -1,0 +1,51 @@
+/* Display density changes lists, not native window dimensions, type size or hit geometry. */
+html[data-pc-density=compact]{--pc-row-command:2.375rem}
+html[data-pc-density=comfortable]{--pc-row-command:3.125rem}
+html[data-pc-density=compact] .cmd-surface:not(.cmd-overlay) .cmd-row:not(.home-resume){min-height:var(--pc-row-command);height:var(--pc-row-command)}
+html[data-pc-density=comfortable] .cmd-surface:not(.cmd-overlay) .cmd-row:not(.home-resume){min-height:var(--pc-row-command);height:var(--pc-row-command)}
+html[data-pc-density=compact] .lib-master .lib-item{min-height:2.25rem;padding-block:.2rem}
+html[data-pc-density=comfortable] .lib-master .lib-item{min-height:3.25rem;padding-block:.44rem}
+html[data-pc-density=compact] .project-list-item,html[data-pc-density=compact] .ts-row{min-height:2.35rem;padding-block:.3rem}
+html[data-pc-density=comfortable] .project-list-item,html[data-pc-density=comfortable] .ts-row{min-height:3.2rem;padding-block:.65rem}
+html[data-pc-density=compact] .ict-table tbody td{padding-block:.27rem}
+html[data-pc-density=comfortable] .ict-table tbody td{padding-block:.62rem}
+html[data-pc-density=compact] .cc-frame .cc-flow .cc-form-row{min-height:2.55rem;padding-block:.46rem}
+html[data-pc-density=comfortable] .cc-frame .cc-flow .cc-form-row{min-height:3.1rem;padding-block:.74rem}
+
+/* Font scale alters our existing type tokens, not the native DPI or window size. */
+html[data-pc-density]{
+ --pc-type-search:400 calc(1.25rem * var(--pc-text-factor,1))/1.3 var(--pc-font-ui);
+ --pc-type-row:500 calc(.875rem * var(--pc-text-factor,1))/1.4286 var(--pc-font-ui);
+ --pc-type-meta:400 calc(.8125rem * var(--pc-text-factor,1))/1.3846 var(--pc-font-ui);
+ --pc-type-group:500 calc(.75rem * var(--pc-text-factor,1))/1.3333 var(--pc-font-ui);
+ --pc-type-settings-heading:600 calc(1.25rem * var(--pc-text-factor,1))/1.3 var(--pc-font-ui);
+ --pc-type-description:400 calc(.8125rem * var(--pc-text-factor,1))/1.4615 var(--pc-font-ui);
+ --pc-type-shortcut:500 calc(.75rem * var(--pc-text-factor,1))/1.3333 var(--pc-font-ui);
+ --pc-type-technical:400 calc(.75rem * var(--pc-text-factor,1))/1.5 var(--pc-font-ui);
+ --pc-type-section:550 calc(1rem * var(--pc-text-factor,1))/1.375 var(--pc-font-ui);
+ --pc-type-title:600 calc(1.375rem * var(--pc-text-factor,1))/1.2727 var(--pc-font-ui);
+ --pc-type-inspector:600 calc(1.375rem * var(--pc-text-factor,1))/1.2727 var(--pc-font-ui);
+}
+/* Optional custom palette reuses existing depth and ink roles. Explicit
+   high contrast continues to use the OS palette. No second theme engine. */
+@media not all and (forced-colors:active){
+ html[data-pc-custom-scheme=true]:root{
+ --pc-solid-base:var(--pc-custom-surface);--pc-solid-stage:color-mix(in srgb,var(--pc-custom-surface) 96%,var(--pc-custom-contrast));
+ --pc-solid-work-base:var(--pc-solid-stage);--pc-solid-settings:var(--pc-solid-stage);--pc-solid-sidebar:var(--pc-solid-base);
+ --pc-solid-panel:var(--pc-custom-panel);--pc-solid-control:color-mix(in srgb,var(--pc-custom-surface) 87%,var(--pc-custom-contrast));
+ --pc-solid-popover:var(--pc-solid-panel);--pc-solid-work-popup:var(--pc-solid-control);--pc-solid-selected:color-mix(in srgb,var(--pc-custom-surface) 82%,var(--pc-custom-contrast));
+ --pc-solid-highlight:var(--pc-solid-selected);--pc-depth-15:var(--pc-solid-stage);--pc-depth-25:var(--pc-solid-panel);--pc-depth-35:var(--pc-solid-control);--pc-depth-5:var(--pc-solid-selected);
+ --pc-ink:var(--pc-custom-ink);--pc-ink-muted:var(--pc-custom-muted);--pc-ink-subtle:var(--pc-custom-muted);
+ --pc-accent-ink:var(--color-brand);--pc-legacy-text:var(--pc-ink-muted);--pc-command-ink:var(--pc-ink);--pc-command-quiet:var(--pc-ink-subtle);--pc-command-field:var(--pc-solid-panel);
+ --pc-command-active:color-mix(in srgb,var(--pc-ink) 11%,transparent);--pc-command-hover:color-mix(in srgb,var(--pc-ink) 7%,transparent);--pc-command-edge:color-mix(in srgb,var(--pc-ink) 16%,transparent);
+ --pc-fill-sidebar:color-mix(in srgb,var(--pc-solid-base) 90%,transparent);--pc-fill-group:var(--pc-solid-panel);--pc-fill-control:var(--pc-solid-control);
+ --pc-fill-hover:var(--pc-solid-highlight);--pc-fill-selected:var(--pc-solid-selected);--pc-fill-keycap:var(--pc-solid-panel);
+ --pc-window-solid:var(--pc-solid-base);--pc-window-native:color-mix(in srgb,var(--pc-solid-base) 92%,transparent);--pc-native-stage:color-mix(in srgb,var(--pc-solid-stage) 91%,transparent);
+ --pc-native-material:var(--pc-window-native);--pc-native-work:var(--pc-native-stage);--pc-native-panel:color-mix(in srgb,var(--pc-solid-panel) 93%,transparent);--pc-native-settings:var(--pc-native-stage);
+ --pc-stroke-subtle:color-mix(in srgb,var(--pc-ink) 12%,transparent);--pc-stroke-edge:color-mix(in srgb,var(--pc-ink) 21%,transparent);--pc-stroke-keycap:var(--pc-stroke-edge);
+ }
+}
+/* Glints are optional highlights, not the displacement or blur. */
+html[data-pc-glass-glints=false] [data-pc-glass-reactive]{--pc-glass-specular-opacity:0}
+
+html[data-pc-glass-glints=false][data-theme=liquid-glass]{--pc-shadow-popover:0 2px 6px #0004,0 12px 30px #0004}

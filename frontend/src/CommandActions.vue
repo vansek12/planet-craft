@@ -1,14 +1,21 @@
 <script setup>
-import {computed,ref,nextTick,onMounted,onBeforeUnmount,watch,useId} from 'vue'
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
+import {computed,ref,nextTick,onMounted,onBeforeUnmount,watch,useId,inject} from 'vue'
 import {Search} from 'lucide-vue-next'
 import KeyboardShortcut from './KeyboardShortcut.vue'
+import './actionMenuShape.css'
+import {hotkeyContext,matchesHotkey,chordFor} from './hotkeys.js'
 import EmptyState from './EmptyState.vue'
 import {moveSelection,preserveCommandSelection,ignoreCommandKey} from './commandSearch.js'
 import {slideSelection,reconcileMotionRows,disposeMotionContainer} from './interactionMotion.js'
 const p=defineProps({options:{type:Array,required:true},title:String,ru:Boolean}),emit=defineEmits(['run','dismiss'])
+const bindings=inject(hotkeyContext,ref(null))
 const prefix='pc-act-'+useId()+'-';
 const filter=ref(''),field=ref(null),root=ref(null),selectedKey=ref(null)
 const visible=computed(()=>p.options.filter(a=>a.label.toLocaleLowerCase().includes(filter.value.trim().toLocaleLowerCase())))
+const groupLabel=id=>({primary:p.ru?'Основное действие':'Primary action',instance:p.ru?'Сборка':'Instance',navigation:p.ru?'Навигация':'Navigation',window:p.ru?'Окно':'Window',default:p.ru?'Действия':'Actions'})[id]
+const grouped=computed(()=>{const groups=[];visible.value.forEach((a,i)=>{const id=a.group||'default';let g=groups.at(-1);if(g?.id!==id){g={id,key:id,items:[]};groups.push(g)}g.items.push({a,i})});return groups})
+const accessibilityShortcut=a=>a.hotkey?chordFor(bindings.value,a.hotkey)?.replace(/Key([A-Z])/g,'$1').replace(/Digit(\d)/g,'$1'):undefined
 const index=computed({get:()=>visible.value.findIndex(a=>a.key===selectedKey.value),set:i=>{selectedKey.value=visible.value[i]?.key??null}})
 watch([filter,()=>visible.value.filter(a=>!a.disabled).map(a=>a.key)],([raw,keys],[oldRaw]=[])=>{
  selectedKey.value=preserveCommandSelection(selectedKey.value,keys,raw!==oldRaw)
@@ -34,51 +41,33 @@ function key(e){
  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();emit('dismiss');return}
  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();e.stopPropagation();arrows(e.key==='ArrowDown'?1:-1);return}
  // Control-key chords are local to the panel, not global text accelerators.
- if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey){
-  const found=p.options.find(a=>!a.disabled&&a.code===e.code);if(found){e.stopPropagation();e.preventDefault();if(!e.repeat)choose(found);return}
- }
+ const found=p.options.find(a=>!a.disabled&&(a.hotkey?matchesHotkey(e,bindings.value,a.hotkey):((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&a.code===e.code)))
+ if(found){e.stopPropagation();e.preventDefault();if(!e.repeat)choose(found);return}
  if(e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)choose(visible.value[index.value])}
 }
 onMounted(()=>{field.value?.focus({preventScroll:true});updateActionMotion()})
 onBeforeUnmount(()=>disposeMotionContainer(root.value))
 </script>
 <template>
- <section class="cmd-action-panel" data-pc-glass-reactive role="dialog" :aria-label="ru?'Действия':'Actions'" @keydown="key">
+ <section class="cmd-action-panel pc-staggered-popup" data-pc-glass-reactive role="dialog" :aria-label="ru?'Действия':'Actions'" @keydown="key"><FloatingGlassPlane/>
    <div class="pc-action-sheets" aria-hidden="true"><i></i><i></i></div>
+   <div class="pc-action-face"><i class="pc-action-coat" aria-hidden="true"></i>
    <label class="cmd-action-find"><Search :size="13" aria-hidden="true"/><input ref="field" role="combobox" aria-expanded="true" :aria-controls="prefix+'list'" v-model="filter" :aria-label="ru?'Поиск действий':'Search actions'" :aria-activedescendant="visible[index]?prefix+visible[index].key:undefined" :placeholder="ru?'Найти действие…':'Search for actions…'" autocomplete="off" spellcheck="false" /></label>
    <div class="cmd-actions-caption">{{title || (ru?'Действия':'Actions')}}</div>
    <div ref="root" class="cmd-actions-list" role="listbox" :id="prefix+'list'" :aria-label="ru?'Доступные действия':'Available actions'">
-    <button v-for="(a,i) in visible" :key="a.key" :id="prefix+a.key" type="button" class="cmd-actions-item" tabindex="-1" @mousedown.prevent role="option" :data-motion-key="a.key" data-pc-selection-target :aria-selected="index===i" :disabled="a.disabled" @pointermove="!a.disabled&&(index=i)" @focus="index=i" @click="choose(a)"><component :is="a.icon" :size="16"/><span class="pc-action-label">{{a.label}}</span><KeyboardShortcut v-if="a.shortcut?.length || (i===index&&!a.disabled)" :keys="a.shortcut?.length?a.shortcut:['↵']"/></button>
-    <EmptyState v-if="!visible.length" class="cmd-actions-empty" :text="ru?'Действий не найдено':'No matching actions'"/>
+    <div v-for="(group,gi) in grouped" :key="group.key" class="pc-action-group" role="group" :aria-label="groupLabel(group.id)">
+     <div v-if="grouped.length>1&&group.id!=='primary'" class="pc-action-group-title" aria-hidden="true">{{groupLabel(group.id)}}</div>
+     <button v-for="{a,i} in group.items" :key="a.key" :id="prefix+a.key" type="button" class="cmd-actions-item" tabindex="-1" @mousedown.prevent role="option" :data-motion-key="a.key" data-pc-selection-target :aria-keyshortcuts="accessibilityShortcut(a)" :aria-selected="index===i" :disabled="a.disabled" @pointermove="!a.disabled&&(index=i)" @focus="index=i" @click="choose(a)"><component :is="a.icon" :size="16"/><span class="pc-action-label-line"><span class="pc-action-label">{{a.label}}</span></span><KeyboardShortcut v-if="a.shortcut?.length || (i===index&&!a.disabled)" :keys="a.shortcut?.length?a.shortcut:['↵']"/></button>
+    </div>
+   <EmptyState v-if="!visible.length" class="cmd-actions-empty" :text="ru?'Действий не найдено':'No matching actions'"/>
    </div>
-
+   </div>
  </section>
 </template>
 
 <style scoped>
-/* Transient ink sheets sweep ahead of the live menu, not an overlay that
-   intercepts input. At rest there is no mask, compositor hint or hidden ink. */
-.pc-action-sheets { display:none; }
-.cmd-action-panel[data-action-stagger] {
-  mask-image:linear-gradient(#000,#000);
-  mask-repeat:no-repeat;
-  mask-position:right center;
-}
-.cmd-action-panel[data-action-stagger="left"] { mask-position:left center; }
-.cmd-action-panel[data-action-stagger] > .pc-action-sheets {
-  display:block; pointer-events:none; position:absolute; inset:0;
-  overflow:hidden; border-radius:inherit; z-index:8;
-}
-.pc-action-sheets > i { position:absolute; inset:0; pointer-events:none; }
-.pc-action-sheets > i:first-child {
-  background:color-mix(in srgb,var(--pc-accent) 9%,var(--pc-solid-popover));
-}
-.pc-action-sheets > i:last-child {
-  background:color-mix(in srgb,var(--pc-accent) 24%,var(--pc-solid-popover));
-}
-.pc-action-label { display:inline-block; min-width:0; }
-@media (prefers-reduced-motion:reduce),(forced-colors:active) {
-  .cmd-action-panel[data-action-stagger] {mask-image:none;}
-  .cmd-action-panel[data-action-stagger] > .pc-action-sheets {display:none;}
-}
+.pc-action-group+.pc-action-group{border-top:1px solid var(--pc-stroke-subtle);margin-top:.22rem;padding-top:.12rem}
+.pc-action-group-title{color:var(--pc-ink-muted);padding:.25rem .52rem .1rem;font:var(--pc-type-group)}
+.cmd-actions-item>svg{width:15px;height:15px;flex:none}
+.cmd-actions-item :deep(.pc-shortcut){margin-inline-start:auto;flex:none;gap:.12rem;max-width:45%}
 </style>

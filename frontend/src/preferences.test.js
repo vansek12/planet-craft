@@ -125,3 +125,50 @@ test('Discord prioritizes confirmed games, preserves session timers and falls ba
   assert.equal(activity({}, { games }).start, 10)
   assert.equal(activity({}, { games }).state, 'rpcLibrary')
 })
+
+import {immersiveBlurDefaults,immersiveBlurDepth,immersiveBlurStrength} from './preferences.js'
+import {searchSettings,pickControlSettings,validPatch} from './controlSchema.js'
+test('immersive blur controls persist safely and migrate legacy visual exports',()=>{
+ const base={...defaults,theme:'dark',motion:'system',uiScale:100,accentColor:DEFAULT_ACCENT,glassMatte:12,glassReduceTransparency:false}
+ const legacy=visualPreferences(base);delete legacy.immersiveBlurDepth;delete legacy.immersiveBlurStrength;
+ const migrated=readVisualPreferences(JSON.stringify(legacy));
+ assert.equal(migrated.immersiveBlurDepth,80);assert.equal(migrated.immersiveBlurStrength,28);
+ for(const [d,s] of [[64,24],[100,32],[85,29]]){
+  const settings=normalizeSettings({...base,...immersiveBlurDefaults},{immersiveBlurDepth:d,immersiveBlurStrength:s,customBg:'kept'});
+  const round=readVisualPreferences(JSON.stringify(visualPreferences(settings)));
+  assert.equal(round.immersiveBlurDepth,d);assert.equal(round.immersiveBlurStrength,s);
+  const loaded=parseSnapshot(JSON.stringify({settings,instances:[],servers:[]}),base).settings;
+  assert.equal(loaded.immersiveBlurDepth,d);assert.equal(loaded.immersiveBlurStrength,s);
+  assert.equal(loaded.customBg,'kept');
+  assert.equal(pickControlSettings(loaded,'java').immersiveBlurDepth,d);assert.ok(validPatch('immersiveBlurStrength',s));
+ }
+ assert.equal(immersiveBlurDepth(10),64);assert.equal(immersiveBlurDepth(900),100);assert.equal(immersiveBlurDepth('90'),80);
+ assert.equal(immersiveBlurStrength(-1),24);assert.equal(immersiveBlurStrength(99),32);assert.equal(immersiveBlurStrength(null),28);
+ for(const patch of [{immersiveBlurDepth:63},{immersiveBlurStrength:33},{immersiveBlurStrength:'24'},{immersiveBlurDepth:85.7},{extra:true}])assert.throws(()=>readVisualPreferences(JSON.stringify({...migrated,...patch})));
+ for(const q of ['высота размытия','blur depth','интенсивность размытия','blur strength'])assert.equal(searchSettings(q,base)[0].tab,'effects')
+})
+
+import {personalizationDefaults,normalizedPersonalization,personalizationPaint} from './personalization.js'
+import {normalizedAppearanceProfiles,appearanceCategoryPatch} from './preferences.js'
+test('full personalization migrates legacy preferences, round-trips named profiles, rejects malformed fields and keeps secrets out',()=>{
+ const base={...defaults,theme:'dark',motion:'system',uiScale:100,accentColor:DEFAULT_ACCENT,glassMatte:12,glassReduceTransparency:false};
+ const migrated=normalizeSettings(base,{compactLibrary:true,customBg:'preserve',pcToken:'secret'});
+ assert.equal(migrated.libraryViewMode,'compact');assert.equal(migrated.catalogViewMode,'cards');
+ assert.equal(migrated.interfaceDensity,'normal');assert.equal(migrated.homeRecentCount,2);
+ const values=visualPreferences({...migrated,interfaceDensity:'comfortable',catalogViewMode:'gallery',homeRecentCount:5,animatedCountEnabled:false,effectSpeed:.75,windowCornerRadius:32,customSchemeEnabled:true,customSurfaceColor:'#13192a'});
+ assert.deepEqual(readVisualPreferences(JSON.stringify(values)),values);
+ assert.equal(appearanceCategoryPatch('home',base).homeRecentCount,2);
+ assert.equal(appearanceCategoryPatch('appearance',base).windowCornerRadius,30);
+ assert.equal(appearanceCategoryPatch('effects',base).animatedCountEnabled,true);
+ assert.equal(personalizationPaint(values).flags.pcAnimatedCountEnabled,'false');
+ assert.equal(personalizationPaint(values).flags.pcDensity,'comfortable');
+ assert.equal(personalizationPaint(values).style['--pc-effect-speed'],'0.75');
+ assert.ok(!JSON.stringify(values).includes('secret')&&!JSON.stringify(values).includes('preserve'));
+ const saved=normalizeSettings(base,{...migrated,appearanceProfiles:[{id:'p1',name:'Test',values},{id:'p2',name:'test',values},{id:'invalid',name:'Bad',values:{...values,pcToken:'private'}}]});
+ assert.equal(saved.appearanceProfiles.length,1);
+ assert.deepEqual(saved.appearanceProfiles[0].values,values);
+ assert.ok(!JSON.stringify(saved.appearanceProfiles).includes('secret'));
+ assert.equal(parseSnapshot(JSON.stringify({settings:saved,instances:[],servers:[]}),base).settings.appearanceProfiles[0].values.windowCornerRadius,32);
+ for(const patch of [{homeRecentCount:99},{homeSectionOrder:['resume','resume','favorites','quick']},{homePinnedBuilds:['../../private']},{effectIntensity:9},{customSurfaceColor:'url(file:///secret)'},{catalogViewMode:'bad'}])assert.throws(()=>readVisualPreferences(JSON.stringify({...values,...patch})));
+ for(const key of Object.keys(personalizationDefaults))assert.ok(Object.hasOwn(values,key),key)
+})

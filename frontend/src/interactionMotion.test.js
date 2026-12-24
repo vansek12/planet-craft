@@ -90,13 +90,13 @@ function listFixture(){
   doc.documentElement={ownerDocument:doc,dataset:{motion:'full',paused:'false',effectsPaused:'true'}}
   function make(x=0,y=0,w=100,h=32){
     const attrs=new Map(),local=new Map()
-    const el={ownerDocument:doc,isConnected:true,parent:null,children:[],style:{},x,y,w,h,...listenerMap(local),
+    const el={ownerDocument:doc,namespaceURI:'http://www.w3.org/1999/xhtml',isConnected:true,parent:null,children:[],style:{},x,y,w,h,...listenerMap(local),
       setAttribute(k,v){attrs.set(k,v)},getAttribute(k){return attrs.get(k)??null},hasAttribute(k){return attrs.has(k)},
       removeAttribute(k){attrs.delete(k)},appendChild(child){this.children.push(child);child.parent=this;child.isConnected=true},
       remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;this.isConnected=false},
       contains(child){return this.children.some(c=>child===c||c.contains(child))},
       querySelectorAll(selector){const a=selector.slice(1,-1);return this.children.flatMap(c=>[...(c.hasAttribute(a)?[c]:[]),...c.querySelectorAll(selector)])},
-      getBoundingClientRect(){const left=this.x,top=this.y;return {left,top,right:left+this.w,bottom:top+this.h,width:this.w,height:this.h}},
+      getBoundingClientRect(){const left=this.x,top=this.y;return {left,top,right:left+this.w,bottom:top+this.h,width:this.w,height:this.h}},getClientRects(){return [this.getBoundingClientRect()]},
       animate(frames,options){const effect={frames,options,id:options.id,cancelled:0,cancel(){this.cancelled++;this.oncancel?.()}};effects.push(effect);return effect}
     }
     return el
@@ -107,7 +107,7 @@ function listFixture(){
   return {container,add,effects,doc,make,observers,hide(){doc.hidden=true;fire(listeners,'visibilitychange')},mode(m){doc.documentElement.dataset.motion=m;for(const o of [...observers])o.fn()},reduce(v){reduce=v;fire(mediaListeners,'change')},contrast(v){contrast=v;fire(mediaListeners,'change')}}
 }
 test('keyed results record first render, animate new descendants only, and ignore retained data refreshes',()=>{
- const f=listFixture(),group=f.make(),a=f.add('a',0,group);f.container.appendChild(group)
+ const f=listFixture(),group=f.make(),a=f.add('a',0,group);f.doc.documentElement.dataset.effectsPaused='false';f.container.appendChild(group)
  reconcileMotionRows(f.container)
  assert.equal(f.effects.length,0)
  const b=f.add('b',32,group)
@@ -210,11 +210,11 @@ test('max profile supports a bounded cinematic route and real completion effect 
  assert.ok(flight.frames.length>10);assert.ok(flight.frames[0].clipPath.startsWith('inset('));assert.ok(flight.frames.every(f=>!f.transform&&!f.scale&&!f.translate))
  assert.equal(reveal(el,'complete'),undefined)
  f.doc.documentElement.dataset.effectsPaused='false'
- const success=reveal(el,'complete');assert.ok(success)
- f.reduce(true);assert.equal(success.cancelled,1);assert.equal(f.observers.length,0)
+ const success=reveal(el,'complete');assert.equal(success?.id,'pc-light-burst');assert.ok(el.children.some(n=>n.className==='pc-light-burst-paint'))
+ f.reduce(true);assert.equal(success.cancelled,1);assert.equal(f.observers.length,0);assert.ok(!el.children.some(n=>n.className==='pc-light-burst-paint'))
 })
 test('structural reconcile moves existing visible keys after actual insertion and staggering starts from the entrance pose',()=>{
- const f=listFixture();f.doc.documentElement.dataset.motionLevel='max'
+ const f=listFixture();Object.assign(f.doc.documentElement.dataset,{motionLevel:'max',effectsPaused:'false'})
  const a=f.add('a',0);reconcileMotionRows(f.container)
  a.y=32;const b=f.add('new',0);f.container.children=[b,a]
  reconcileMotionRows(f.container,{structural:true});assert.equal(f.effects.length,2)
@@ -264,4 +264,27 @@ test('actual artwork retains scale, but a marked wrapper containing live text ca
  const safe=morphInteraction(text,captureMotionBox(a),{kind:'shared'});assert.ok(safe)
  assert.ok(safe.frames.every(fr=>!fr.transform&&!fr.scale&&!fr.translate))
  safe.onfinish()
+})
+
+test('one shared container measurement and no second visibility/style reads for an unchanged list',()=>{
+ const f=listFixture();f.doc.documentElement.dataset.effectsPaused='false'
+ const count={container:0,row:0,style:0,query:0}
+ for(let i=0;i<80;i++){const row=f.add(String(i),i*32),rect=row.getBoundingClientRect;row.getBoundingClientRect=function(){count.row++;return rect.call(this)}}
+ const rect=f.container.getBoundingClientRect,query=f.container.querySelectorAll,style=f.doc.defaultView.getComputedStyle
+ f.container.getBoundingClientRect=function(){count.container++;return rect.call(this)}
+ f.container.querySelectorAll=function(s){count.query++;return query.call(this,s)}
+ f.doc.defaultView.getComputedStyle=function(el){count.style++;return style(el)}
+ reconcileMotionRows(f.container)
+ assert.deepEqual(count,{container:1,row:80,style:0,query:1})
+ for(const k of Object.keys(count))count[k]=0
+ reconcileMotionRows(f.container)
+ assert.deepEqual(count,{container:1,row:80,style:0,query:1})
+ assert.equal(f.effects.length,0)
+})
+test('Minecraft-active list commits new rows without decorative geometry or WAAPI',()=>{
+ const f=listFixture();const one=f.add('one',0);let rects=0
+ one.getBoundingClientRect=()=>{rects++;throw Error('decorative measure while gaming')}
+ reconcileMotionRows(f.container)
+ const two=f.add('two',32);two.getBoundingClientRect=one.getBoundingClientRect
+ reconcileMotionRows(f.container,{structural:true});assert.equal(rects,0);assert.equal(f.effects.length,0);assert.equal(f.container.children.length,2)
 })

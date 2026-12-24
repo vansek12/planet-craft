@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {materialQueue,compactGeometry,restoreGeometry} from './desktopWindow.js'
+import {materialQueue} from './desktopWindow.js'
 test('the last native material request wins, serialized; opting out paints opaque immediately',async()=>{
  const applied=[],published=[],next=[]
  const queue=materialQueue((enabled,dark)=>new Promise(resolve=>{applied.push([enabled,dark]);next.push(resolve)}),v=>published.push(v))
@@ -13,10 +13,14 @@ test('an unsupported or failed compositor is not presented as glass',async()=>{
  const modes=[];for(const result of ['opaque','unknown',null]){const queue=materialQueue(async()=>{if(result===null)throw Error('disabled');return result},x=>modes.push(x));await queue(true,false)}
  assert.deepEqual(modes,['opaque','opaque','opaque'])
 })
-test('a failed geometry query after unmaximizing restores the window',async()=>{
- const seen=[];await assert.rejects(compactGeometry({isMaximized:async()=>true,unmaximize:async()=>seen.push('unmax'),outerPosition:async()=>{throw Error('display changed')},maximize:async()=>seen.push('max')},class {}));assert.deepEqual(seen,['unmax','max'])
-})
-test('restore switches monitor first, then its logical size, then the original maximized state',async()=>{
- const seen=[];const Point=class {constructor(x,y){this.xy=[x,y]}};await restoreGeometry({isMaximized:async()=>false,outerPosition:async()=>({x:1,y:2}),setPosition:async v=>seen.push(['position',...v.xy]),setSize:async v=>seen.push(['size',...v.xy]),maximize:async()=>seen.push(['max'])},Point,Point,{x:10,y:15,width:1200,height:800,maximized:true})
- assert.deepEqual(seen,[['position',10,15],['size',1200,800],['max']])
+
+test('latest native radius and placement retention preference are not lost while compositor is busy',async()=>{
+ const applied=[],finish=[],published=[]
+ const queue=materialQueue((...args)=>{applied.push(args);return new Promise(resolve=>finish.push(resolve))},v=>published.push(v))
+ const drained=queue(false,true,'dark',20,true);queue(false,true,'dark',24,true);queue(false,true,'dark',32,false)
+ assert.deepEqual(applied,[[false,true,'dark',20,true]])
+ finish.shift()('opaque');await Promise.resolve()
+ assert.deepEqual(applied,[[false,true,'dark',20,true],[false,true,'dark',32,false]])
+ finish.shift()('opaque');await drained
+ assert.equal(published.at(-1),'opaque')
 })

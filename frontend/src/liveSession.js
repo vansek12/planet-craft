@@ -70,6 +70,17 @@ export function sameFriendsCacheOwner(a,b){
   return !!a&&!!b&&!!a.login&&a.login===b.login&&a.socket===b.socket;
 }
 export const validLivePackId=id=>typeof id==='string'&&ID.test(id);
+// The link and its local backup are retained when sharing is paused. Legacy
+// linked instances default to ON; ordinary local instances default to OFF.
+export const sharedPackEnabled=inst=>!!inst?.livePack&&inst.sharedEnabled!==false;
+export function normalizeInstanceSharing(inst){
+ if(!inst||typeof inst!=='object')return inst;
+ inst.sharedEnabled=sharedPackEnabled(inst);
+ if(inst.livePack&&inst.sharedEnabled===false)inst.liveReviewRequired=true;
+ else if(typeof inst.liveReviewRequired!=='boolean')inst.liveReviewRequired=false;
+ return inst;
+}
+
 const TERMINAL_SYNC=new Set(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID','LIVE_FORBIDDEN','LIVE_REVISION_REGRESSED','LIVE_CONFLICT','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT']);
 export function liveFailureCode(error){
  const value=String(error?.message||error||'');

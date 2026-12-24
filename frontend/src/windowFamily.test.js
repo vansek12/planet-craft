@@ -6,7 +6,7 @@ test('same main settings family and repeated workspace navigation',async()=>{
  const modes=[],queue=familyRequests(async x=>modes.push(x));for(const route of ['home','friends','tasks','settings','library','browse','project','instance','home','tasks'])await queue(windowFamily(route))
  assert.deepEqual(modes,['settings','library','workspace','command'])
 })
-test('queued family navigation cannot leave an older native size active',async()=>{
+test('queued family navigation cannot leave a stale chrome profile active',async()=>{
  const calls=[],release=[];const queue=familyRequests(x=>new Promise(r=>{calls.push(x);release.push(r)}));const finished=queue('workspace');await Promise.resolve();queue('command');release.shift()();await Promise.resolve();release.shift()();await finished;assert.deepEqual(calls,['workspace','command'])
 })
 test('shader and resource-pack files keep the domain type through localized command presentation',()=>{

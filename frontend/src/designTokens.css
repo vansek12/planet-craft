@@ -135,25 +135,25 @@
 :root[data-theme="light"] {
   color-scheme:light;
   --pc-solid-base:#fafbfc; --pc-solid-stage:var(--pc-solid-base); --pc-solid-work-base:var(--pc-solid-base); --pc-solid-settings:var(--pc-solid-base);
-  --pc-solid-sidebar:#eff3f9; --pc-solid-panel:#eff3f9; --pc-solid-control:#e6ecf5;
-  --pc-solid-selected:#dce7f8; --pc-solid-highlight:#e4ecf8; --pc-solid-popover:#f4f7fb; --pc-solid-work-popup:#f5f8fc;
-  --pc-depth-1:var(--pc-solid-base); --pc-depth-15:var(--pc-solid-sidebar); --pc-depth-2:var(--pc-solid-base); --pc-depth-25:#f3f6fb;
-  --pc-depth-3:var(--pc-solid-panel); --pc-depth-35:#e8eef6; --pc-depth-4:var(--pc-solid-control); --pc-depth-5:#dce3ed;
-  --pc-legacy-fg:var(--pc-ink); --pc-legacy-text:#253040; --pc-legacy-muted:var(--pc-ink-subtle);
+  --pc-solid-sidebar:#eeeff2; --pc-solid-panel:#eeeff2; --pc-solid-control:#e5e7eb;
+  --pc-solid-selected:#dfe5ee; --pc-solid-highlight:#e8ebf0; --pc-solid-popover:#f6f7f9; --pc-solid-work-popup:#f6f7f9;
+  --pc-depth-1:var(--pc-solid-base); --pc-depth-15:var(--pc-solid-sidebar); --pc-depth-2:var(--pc-solid-base); --pc-depth-25:#f3f4f6;
+  --pc-depth-3:var(--pc-solid-panel); --pc-depth-35:#e9eaed; --pc-depth-4:var(--pc-solid-control); --pc-depth-5:#d5d8de;
+  --pc-legacy-fg:var(--pc-ink); --pc-legacy-text:#2a2d34; --pc-legacy-muted:var(--pc-ink-subtle);
   --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
-  --pc-divider-strong:#bac9dc; --pc-button-border:#dce3ed;
+  --pc-divider-strong:#b9bdc6; --pc-button-border:#d5d8de;
   --pc-card-shadow:0 3px 10px #0f172a14,0 1px 3px #0f172a0d; --pc-floating-shadow:0 12px 32px #0f172a24;
   --pc-window-solid:var(--pc-solid-base);
   --pc-window-native:rgb(250 251 252/.93);
   --pc-native-stage:rgb(250 251 252/.92); --pc-native-material:rgb(250 251 252/.92);
-  --pc-native-work:rgb(250 251 252/.92); --pc-native-panel:rgb(239 243 249/.93);
-  --pc-native-settings:rgb(250 251 252/.92); --pc-native-selected:rgb(220 231 248/.92);
-  --pc-fill-sidebar:rgb(239 243 249/.88); --pc-fill-group:rgb(239 243 249/.88);
-  --pc-fill-control:rgb(220 227 237/.74); --pc-fill-hover:rgb(220 231 248/.55);
-  --pc-fill-selected:rgb(220 231 248/.92); --pc-fill-keycap:rgb(226 233 243/.75);
-  --pc-stroke-subtle:#dce3ed; --pc-stroke-edge:#c3cfdf; --pc-stroke-keycap:#c3cfdf;
-  --pc-control-outline:#64758c;
-  --pc-ink:#14171d; --pc-ink-muted:#47566a; --pc-ink-subtle:#59677b;
+  --pc-native-work:rgb(250 251 252/.92); --pc-native-panel:rgb(238 239 242/.93);
+  --pc-native-settings:rgb(250 251 252/.92); --pc-native-selected:rgb(223 229 238/.92);
+  --pc-fill-sidebar:rgb(238 239 242/.88); --pc-fill-group:rgb(238 239 242/.88);
+  --pc-fill-control:rgb(218 221 227/.74); --pc-fill-hover:rgb(223 229 238/.55);
+  --pc-fill-selected:rgb(223 229 238/.92); --pc-fill-keycap:rgb(224 227 233/.75);
+  --pc-stroke-subtle:#d5d8de; --pc-stroke-edge:#b9bfc9; --pc-stroke-keycap:#b9bfc9;
+  --pc-control-outline:#626b7a;
+  --pc-ink:#14171d; --pc-ink-muted:#494e59; --pc-ink-subtle:#585e69;
   --pc-focus-ring:color-mix(in srgb,var(--color-brand,#3975dc) 72%,#14171d);
   --pc-halftone-ink:#293749;
   --pc-shadow-popover:0 1px 0 #ffffffe0 inset,0 2px 6px #19181e1a,0 12px 30px #19181e2b;
@@ -209,29 +209,55 @@
   --pc-control-outline:#9db4cb; --pc-halftone-ink:var(--season-glow);
 }
 :root[data-theme="liquid-glass"] {
-  --pc-solid-base:#202225; --pc-solid-stage:#202225; --pc-solid-work-base:#202225; --pc-solid-settings:#202225;
-  --pc-solid-sidebar:#242629; --pc-solid-panel:#2d3034; --pc-solid-control:#393c40;
-  --pc-solid-selected:#42454a; --pc-solid-highlight:#3e4145; --pc-solid-popover:#292c31; --pc-solid-work-popup:var(--pc-solid-popover);
-  --pc-depth-1:#202225; --pc-depth-15:#242629; --pc-depth-2:#292c31; --pc-depth-25:#2b2e32;
-  --pc-depth-3:#303338; --pc-depth-35:#36393d; --pc-depth-4:#393c40; --pc-depth-5:#484b50;
-  --pc-legacy-fg:#f6f6f8; --pc-legacy-text:#d2d3d7; --pc-legacy-muted:#b1b4bb;
-  --pc-ink:#f6f6f8; --pc-ink-muted:#ced0d5; --pc-ink-subtle:#b1b4bb;
+  /* A single, neutral window tint over the native compositor. Each named level
+     is a colour (not an image) so the shared-element aperture can interpolate it.
+     Until the OS acknowledges a *live* backdrop all four levels are solid. */
+  --pc-solid-base:#18191b; --pc-solid-stage:var(--pc-solid-base); --pc-solid-work-base:var(--pc-solid-base); --pc-solid-settings:var(--pc-solid-base);
+  --pc-solid-sidebar:#1b1c1e; --pc-solid-panel:#222326; --pc-solid-control:#28292c;
+  --pc-solid-selected:#343538; --pc-solid-highlight:#2e2f32; --pc-solid-popover:#252629; --pc-solid-work-popup:var(--pc-solid-popover);
+  --pc-depth-1:var(--pc-solid-base); --pc-depth-15:#202123; --pc-depth-2:#232426; --pc-depth-25:#28292c;
+  --pc-depth-3:var(--pc-solid-panel); --pc-depth-35:#313235; --pc-depth-4:var(--pc-solid-control); --pc-depth-5:#48494c;
+  --pc-ink:#f6f6f7; --pc-ink-muted:#e2e3e5; --pc-ink-subtle:#dbdcde;
+  --pc-legacy-fg:var(--pc-ink); --pc-legacy-text:var(--pc-ink-muted); --pc-legacy-muted:var(--pc-ink-subtle);
   --pc-ink-work:var(--pc-ink); --pc-ink-work-muted:var(--pc-ink-muted); --pc-ink-chrome:var(--pc-ink-muted);
-  --pc-divider-strong:#787b80; --pc-button-border:#ffffff30;
-  --pc-glass-matte:clamp(0, var(--glass-matte,.12),1);
-  --pc-glass-tone:color-mix(in srgb,#35383d calc(var(--pc-glass-matte) * 100%),#27292d);
-  --pc-window-solid:linear-gradient(147deg,var(--pc-glass-tone),#1b1d21);
-  --pc-glass-alpha:clamp(.76,calc(.73 + var(--pc-glass-matte) * .22),.95);
-  --pc-window-native:linear-gradient(147deg,rgb(35 37 41/var(--pc-glass-alpha)),rgb(24 26 30/var(--pc-glass-alpha)));
-  --pc-native-stage:rgb(26 28 31/var(--pc-glass-alpha)); --pc-native-material:var(--pc-native-stage);
-  --pc-native-work:var(--pc-native-stage); --pc-native-panel:rgb(45 48 52/.93); --pc-native-settings:var(--pc-native-stage);
-  --pc-native-selected:#ffffff20;
-  --pc-fill-sidebar:rgb(255 255 255/.055); --pc-fill-group:rgb(255 255 255/calc(.07 + var(--pc-glass-matte)*.07));
-  --pc-fill-control:rgb(255 255 255/.12); --pc-fill-hover:rgb(255 255 255/.085);
-  --pc-fill-selected:rgb(255 255 255/.17); --pc-fill-keycap:rgb(255 255 255/.09);
-  --pc-stroke-subtle:rgb(255 255 255/.15); --pc-stroke-edge:rgb(255 255 255/.25); --pc-stroke-keycap:rgb(255 255 255/.23);
-  --pc-control-outline:#a0a3ab;
-  --pc-shadow-popover:0 1px 0 #ffffff17 inset,0 2px 6px #0004,0 12px 30px #0006;
+  --pc-glass-matte:clamp(0,var(--glass-matte,.12),1);
+  --pc-glass-base:var(--pc-solid-base); --pc-glass-surface:var(--pc-solid-panel);
+  --pc-glass-liquid:var(--pc-solid-control); --pc-glass-floating:var(--pc-solid-popover);
+  /* Base edge and external shadow belong to the native window; do not draw a
+     second perimeter. Relief increases only on controls and floating panels. */
+  --pc-glass-surface-edge:color-mix(in srgb,var(--pc-ink) 10%,transparent);
+  --pc-glass-rim:color-mix(in srgb,var(--pc-ink) 12%,transparent);
+  --pc-glass-glint:rgb(255 255 255 / calc(.36 * var(--pc-glass-highlights,.35)));
+  --pc-glass-surface-shadow:inset 0 2px 6px -4px rgb(255 255 255 / calc(.20 * var(--pc-glass-highlights,.35)));
+  --pc-glass-float-shadow:inset 0 2px 6px -4px var(--pc-glass-glint),inset 0 -3px 8px -6px #0007,0 2px 6px #0004,0 12px 30px #0005;
+  --pc-window-solid:var(--pc-solid-base); --pc-window-native:var(--pc-glass-base);
+  --pc-native-stage:var(--pc-glass-base); --pc-native-material:var(--pc-glass-base);
+  --pc-native-work:var(--pc-glass-base); --pc-native-panel:var(--pc-glass-surface); --pc-native-settings:var(--pc-glass-base);
+  --pc-native-selected:rgb(255 255 255/.14); --pc-fill-group:var(--pc-glass-surface);
+  --pc-fill-popover:var(--pc-glass-floating); --pc-fill-control:var(--pc-glass-liquid); --pc-work-inset:var(--pc-glass-surface);
+  --pc-fill-sidebar:var(--pc-glass-surface); --pc-fill-hover:rgb(255 255 255/.065);
+  --pc-fill-selected:rgb(255 255 255/.14); --pc-fill-keycap:rgb(255 255 255/.075);
+  --pc-stroke-subtle:var(--pc-glass-surface-edge); --pc-stroke-edge:var(--pc-glass-rim); --pc-stroke-keycap:var(--pc-glass-rim);
+  --pc-divider-strong:#77787c; --pc-button-border:var(--pc-glass-rim); --pc-control-outline:#a4a5ab;
+  --pc-shadow-popover:var(--pc-glass-float-shadow); --pc-work-popup:var(--pc-glass-floating);
+}
+@media (forced-colors:none) and (prefers-contrast:no-preference) and (prefers-reduced-transparency:no-preference) {
+  :root[data-theme="liquid-glass"][data-material="acrylic"]:not([data-transparency="off"]) {
+    /* Windows Acrylic already blurs AND tints the desktop before WebView2.
+       A second dense grey sheet obscures the actual OS composition. Paint just
+       one neutral black tint, with full density only at the matte endpoint.
+       The 39% floor retains quiet-ink contrast over the native dark Acrylic
+       white-background sample (146,146,146) from actual DWM pixel testing. */
+    --pc-glass-base:color-mix(in srgb,#101012 calc(39% + 61% * var(--pc-glass-matte)),transparent);
+    --pc-glass-surface:color-mix(in srgb,var(--pc-solid-panel) calc(42% + 30% * var(--pc-glass-matte)),transparent);
+  }
+  /* The visual optics of small controls and local popovers need not depend
+     on native desktop transparency: they sample the *in-app* content below.
+     Never open the base channel without the compositor's acknowledgment. */
+  :root[data-theme="liquid-glass"]:not([data-transparency="off"],[data-pc-liquid-glass-enabled="false"]) {
+    --pc-glass-liquid:color-mix(in srgb,var(--pc-solid-control) calc(36% + 24% * var(--pc-glass-matte)),transparent);
+    --pc-glass-floating:color-mix(in srgb,var(--pc-solid-popover) calc(78% + 10% * var(--pc-glass-matte)),transparent);
+  }
 }
 /* Command-specific hierarchy participates in the same resolved palette. */
 :root:is([data-theme="light"],[data-theme="oled"],[data-theme="seasonal"],[data-theme="liquid-glass"]) {
@@ -245,20 +271,26 @@
 /* A native material is not a theme. Only use translucency after DWM
    acknowledges it, and only for an effective transparency-allowed theme. */
 @media (forced-colors:none) {
-  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]) {
+  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]):not([data-theme="liquid-glass"][data-material="mica"]) {
     --pc-command-window:var(--pc-command-native); --pc-fill-window:var(--pc-window-native); --pc-stage:var(--pc-native-stage); --pc-material:var(--pc-native-material);
     --pc-work-canvas:var(--pc-native-work); --pc-work-pane:var(--pc-native-panel);
     --pc-settings-stage:var(--pc-native-settings); --pc-settings-material:transparent; --pc-selected:var(--pc-native-selected);
   }
-  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]),
-  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]) body {background:transparent!important;}
+  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]):not([data-theme="liquid-glass"][data-material="mica"]),
+  html:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"],[data-transparency="off"]):not([data-theme="liquid-glass"][data-material="mica"]) body {background:transparent!important;}
 }
 @media (prefers-contrast: more) {
   :root:not([data-theme="light"]) { --pc-command-quiet:var(--pc-ink-muted); --pc-command-edge:var(--pc-stroke-edge); --pc-command-active:#ffffff22; --pc-ink-muted:#e2e2e6; --pc-ink-subtle:#d3d3d8; --pc-stroke-subtle:#77777e; --pc-stroke-edge:#94949a; --pc-stroke-keycap:#94949a; }
   :root[data-theme="light"] { --pc-ink-muted:#34343b; --pc-ink-subtle:#414148; --pc-stroke-subtle:#77777d; --pc-stroke-edge:#626269; --pc-stroke-keycap:#626269; }
 }
 @media (prefers-contrast:more),(prefers-reduced-transparency:reduce),(forced-colors:active) {
-  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"]) {
+  :root[data-theme="liquid-glass"] {
+    --pc-glass-base:var(--pc-solid-base); --pc-glass-surface:var(--pc-solid-panel);
+    --pc-glass-liquid:var(--pc-solid-control); --pc-glass-floating:var(--pc-solid-popover);
+    --pc-glass-rim:var(--pc-ink-muted); --pc-glass-glint:transparent; --pc-glass-float-shadow:none;
+  }
+  :root:is([data-material="acrylic"],[data-material="mica"]):not([data-theme="oled"],[data-theme="seasonal"]),
+  :root[data-theme="liquid-glass"][data-material]:not([data-transparency="off"]) {
     --pc-command-window:var(--pc-command-solid); --pc-fill-window:var(--pc-window-solid); --pc-stage:var(--pc-solid-stage); --pc-material:var(--pc-solid-base);
     --pc-work-canvas:var(--pc-solid-work-base); --pc-work-pane:var(--pc-solid-panel);
     --pc-settings-stage:var(--pc-solid-settings); --pc-settings-material:var(--pc-solid-settings); --pc-selected:var(--pc-solid-highlight);

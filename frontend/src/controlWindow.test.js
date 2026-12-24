@@ -10,7 +10,7 @@ import {pickControlSettings,validPatch,searchSettings} from './controlSchema.js'
 test('settings projection is category-scoped; account credentials are neither projected nor writable',()=>{
  const s={theme:'dark',uiScale:100,lang:'ru',username:'test',pcToken:'private',friendsToken:'private',elyby:{accessToken:'private'},defaultEnvVars:'private',customBg:'wallpaper'}
  const a=pickControlSettings(s,'appearance'),j=pickControlSettings(s,'java')
- assert.ok(!Object.hasOwn(a,'customBg'));assert.equal(s.customBg,'wallpaper');assert.equal(validPatch('customBg',''),false);assert.equal(validPatch('compactMode',true),false);assert.ok(!Object.hasOwn(a,'defaultEnvVars'));assert.equal(j.defaultEnvVars,'private')
+ assert.equal(a.customBg,'');assert.equal(s.customBg,'wallpaper');assert.equal(validPatch('customBg',''),true);assert.equal(validPatch('customBg','file:///private.jpg'),false);assert.equal(validPatch('compactMode',true),false);assert.ok(!Object.hasOwn(a,'defaultEnvVars'));assert.equal(j.defaultEnvVars,'private')
  for(const k of ['pcToken','friendsToken','elyby','__proto__','constructor']){assert.ok(!Object.hasOwn(a,k));assert.equal(validPatch(k,'private'),false)}
  assert.equal(validPatch('launchOnBoot',true),false);assert.equal(validPatch('memoryMb',65537),false);assert.equal(validPatch('memoryMb',4096),true)
  assert.deepEqual(searchSettings('озу'),[{key:'allocatedMemoryTitle',tab:'java'}])

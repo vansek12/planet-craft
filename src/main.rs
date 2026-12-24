@@ -6,16 +6,21 @@ mod window_material;
 #[cfg(windows)]
 mod window_shape;
 mod window_lifecycle;
+mod window_activity;
 mod storage;
 mod activity;
 mod catalog;
 mod discord;
+mod hardware;
 mod java;
+mod performance;
 mod live_packs;
 mod mod_rollback;
 mod local_input;
 mod runner;
+mod benchmark;
 mod versions;
+mod download_rate;
 
 use anyhow::Context;
 use directories::BaseDirs;
@@ -61,6 +66,7 @@ struct LaunchOutcome {
     started: Option<u64>,
     elapsed: u64,
     error: Option<String>,
+    performance:Option<performance::EffectivePerformance>,
 }
 
 #[derive(Serialize, Clone)]
@@ -148,24 +154,30 @@ async fn save_launcher_data(state: State<'_, AppState>, json: String) -> Result<
     }).await.map_err(|e| e.to_string())?
 }
 
-fn is_reparse_or_symlink(path: &Path) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(m) => {
-            if m.file_type().is_symlink() {
-                return true;
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                // FILE_ATTRIBUTE_REPARSE_POINT = 0x0400 (covers Windows Junctions)
-                if m.file_attributes() & 0x0400 != 0 {
-                    return true;
-                }
-            }
-            false
-        }
-        Err(_) => false,
+fn is_reparse_metadata(m: &std::fs::Metadata) -> bool {
+    if m.file_type().is_symlink() {
+        return true;
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT = 0x0400 (covers Windows Junctions)
+        if m.file_attributes() & 0x0400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_reparse_metadata(&m))
+}
+
+// The immutable asset fast path can decide from a single non-following stat.
+// It must neither accept reparse points nor count an empty regular file.
+fn existing_unlinked_nonempty_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !is_reparse_metadata(&m) && m.is_file() && m.len() > 0)
 }
 
 #[tauri::command]
@@ -185,11 +197,14 @@ async fn launch_instance(
     confirm_version: Option<String>,
     concurrency: Option<usize>,
 ) -> Result<LaunchOutcome, String> {
+    let launch_clock=std::time::Instant::now();
     let id = safe_segment(&instance_id)?;
     let client = state.client.clone();
     let base_dir = state.base_dir.clone();
     let game_dir = base_dir.join("instances").join(&id);
-
+    let opts=launch_opts.unwrap_or_default();let perf=performance::options(&opts,&java_path).map_err(|e|e.to_string())?;
+    // Reject malformed manually supplied arguments before any preparation.
+    performance::tokenize(&opts.jvm_args).map_err(|e|e.to_string())?;
     let guard = state.operation(&id)?;
     for directory in ["assets", "libraries", "versions", "runtime", "cache"] {
         storage::local(&base_dir, &base_dir.join(directory))?;
@@ -226,42 +241,45 @@ async fn launch_instance(
         })
     };
 
-    let prep_result: anyhow::Result<Option<(versions::PreparedVersion, PathBuf, runner::AuthPayload)>> = tokio::select! {
+    let prep_result: anyhow::Result<Option<(versions::PreparedVersion, java::RuntimeInfo, performance::JvmPlan, runner::AuthPayload)>> = tokio::select! {
         biased;
         _ = &mut kill_rx => Ok(None),
         res = async {
             tokio::fs::create_dir_all(&game_dir).await?;
             log_fn(format!("Подготовка сборки ({spec})..."));
             let prepared = versions::prepare_version(&client, &base_dir, &game_dir, &spec, &log_fn, &progress_fn, concurrency).await?;
-            let java_exe = if !java_path.trim().is_empty() {
-                PathBuf::from(java_path.trim())
-            } else {
-                java::ensure_runtime(&client, &base_dir, &prepared.java_component, &log_fn, &progress_fn, concurrency)
-                    .await.unwrap_or_else(|e| {
-                        log_fn(format!("Mojang Java: {e:#}. Пробую системную Java."));
-                        PathBuf::from("java")
-                    })
-            };
+            let runtime=performance::choose_runtime(&client,&base_dir,&prepared.java_requirement,&perf,&java_path,&log_fn,&progress_fn,concurrency).await?;
+            let plan=performance::launch_plan(&prepared.java_requirement,&runtime,&perf,&opts,memory_mb,&prepared.jvm_templates,hardware::memory_mb()).await?;
+            if plan.gc_logging{
+                let file=game_dir.join("logs").join("pc-gc.log");storage::local(&base_dir,&file).map_err(anyhow::Error::msg)?;
+                tokio::fs::create_dir_all(file.parent().unwrap()).await?;
+            }
+            for reason in &plan.warnings{log_fn(format!("[Performance] {reason}"));}
             let mut auth_cfg = auth.unwrap_or_default();
             if auth_cfg.kind == "elyby" && !auth_cfg.access_token.is_empty() {
                 auth_cfg.authlib_path = ensure_authlib_injector(&client, &base_dir).await?.to_string_lossy().into_owned();
             }
             storage::setup(&base_dir, &game_dir, shared, &prepared.minecraft_version, confirm_version.as_deref())?;
-            Ok(Some((prepared, java_exe, auth_cfg)))
+            Ok(Some((prepared,runtime,plan,auth_cfg)))
         } => res,
     };
     drop(preparation);
     progress_fn("done", 0, 0);
-    let mut session = None;
+    let mut session = None;let mut effective=None;
     let mut result = match prep_result {
-        Ok(Some((prepared, java_exe, auth_cfg))) => {
-            emit("starting");
-            runner::launch_game(&prepared, username.trim(), &java_exe, memory_mb,
-                &launch_opts.unwrap_or_default(), &auth_cfg, log_fn.clone(), kill_rx, || {
+        Ok(Some((prepared,runtime,plan,auth_cfg))) => {
+            emit("starting");effective=Some(performance::effective(&runtime,&plan,&prepared.jvm_templates));
+            let exe=PathBuf::from(&runtime.path);
+            let result=runner::launch_game(&prepared, username.trim(), &exe,&plan,
+                &opts, &auth_cfg, log_fn.clone(), kill_rx, |pid| {
                     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
                     session = Some((ts.as_millis() as u64, std::time::Instant::now()));
+                    crate::benchmark::register_instance(&id,&operation,pid,&game_dir,launch_clock.elapsed().as_millis() as u64,crate::benchmark::BenchmarkConfig{
+                      version:prepared.minecraft_version.clone(),loader:prepared.java_requirement.loader.clone(),java_major:Some(runtime.major),java_version:Some(runtime.version.clone()),java_distribution:Some(runtime.distribution.clone()),gc:plan.selected_gc.clone(),xms_mb:Some(plan.memory.xms_mb),xmx_mb:Some(plan.memory.xmx_mb),gc_logging:plan.gc_logging,
+                    });
                     emit("running");
-                }).await
+                }).await;
+            crate::benchmark::unregister_instance(&id,&operation);result
         }
         Ok(None) => Ok(true),
         Err(e) => Err(e),
@@ -279,7 +297,10 @@ async fn launch_instance(
     state.running.lock().map_err(|e| e.to_string())?.remove(&id);
     drop((worlds,guard));
     emit(phase);
-    Ok(LaunchOutcome { phase, started: session.map(|(ts,_)|ts), elapsed, error: result.err().map(|e| format!("{e:#}")) })
+    // Clean sustained exit is evidence of a usable JVM configuration; mere
+    // process spawn is not game-ready and must not overwrite recovery state.
+    if let Some(ref mut p)=effective{p.working=matches!(result,Ok(false))&&elapsed>=30_000;}
+    Ok(LaunchOutcome { phase, started: session.map(|(ts,_)|ts), elapsed, error: result.err().map(|e| format!("{e:#}")),performance:effective })
 }
 
 #[tauri::command]
@@ -614,13 +635,17 @@ async fn restore_mod_snapshot(state: State<'_, AppState>, instance_id: String) -
 }
 
 #[tauri::command]
-fn list_content(
+async fn list_content(
     state: State<'_, AppState>,
     folder: String,
 ) -> Result<Vec<catalog::ContentEntry>, String> {
     let dir = safe_join(&state.base_dir, &folder)?;
     storage::local(&state.base_dir, &dir)?;
-    catalog::list_content(&dir).map_err(|e| format!("{e:#}"))
+    // Listing a large installed-content directory must not block the window
+    // command dispatcher. Keep the existing confined path and result shape.
+    tokio::task::spawn_blocking(move || catalog::list_content(&dir))
+        .await.map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1275,6 +1300,9 @@ struct InstanceFolderEntry {
 struct StorageStats {
     base_dir: String,
     instances_bytes: u64,
+    chart_instances_bytes: u64,
+    volume_available_bytes: Option<u64>,
+    volume_total_bytes: Option<u64>,
     saves_bytes: u64,
     versions_bytes: u64,
     assets_bytes: u64,
@@ -1287,6 +1315,25 @@ struct StorageStats {
     downloaded_versions: Vec<DownloadedVersionEntry>,
     instance_folders: Vec<InstanceFolderEntry>,
 }
+
+// This is an informational disk query only; never infer free space from the
+// launcher folder contents or expose unrelated volumes.
+#[cfg(windows)]
+fn volume_storage_bytes(path: &Path) -> (Option<u64>, Option<u64>) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(directory: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: the UTF-16 path is terminated and all output pointers reference
+    // valid writable u64 values for the duration of this synchronous call.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
+    if ok != 0 && total > 0 { (Some(available.min(total)), Some(total)) } else { (None, None) }
+}
+#[cfg(not(windows))]
+fn volume_storage_bytes(_path: &Path) -> (Option<u64>, Option<u64>) { (None, None) }
 
 fn dir_or_zero(p: &Path) -> u64 {
     if p.is_dir() { dir_size_bytes(p) } else { 0 }
@@ -1382,9 +1429,13 @@ async fn get_storage_stats(state: State<'_, AppState>) -> Result<StorageStats, S
         }
         instance_folders.sort_by(|a, b| b.orphaned.cmp(&a.orphaned).then_with(|| b.size_bytes.cmp(&a.size_bytes)));
 
+        let (volume_available_bytes, volume_total_bytes) = volume_storage_bytes(&base);
         StorageStats {
             base_dir: base.to_string_lossy().to_string(),
             instances_bytes,
+            chart_instances_bytes: instances_bytes.saturating_sub(logs_bytes.saturating_sub(base_logs)),
+            volume_available_bytes,
+            volume_total_bytes,
             saves_bytes,
             versions_bytes,
             assets_bytes,
@@ -1493,57 +1544,143 @@ async fn set_app_dir(state: State<'_, AppState>, path: String) -> Result<String,
 struct AppUpdateInfo {
     version: String,
     body: Option<String>,
+    ready: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct AppUpdateStatus {
+    revision: u64,
+    update: Option<AppUpdateInfo>,
+}
+
+struct PreparedAppUpdate {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct AppUpdateCache {
+    revision: u64,
+    prepared: Option<PreparedAppUpdate>,
+}
+
+// One verified package, scoped to this process. No installer is written to the
+// user's library; retaining the package does not schedule an installation.
+#[derive(Default)]
+struct AppUpdateState(tokio::sync::Mutex<AppUpdateCache>);
+
+fn update_info(update: &tauri_plugin_updater::Update, ready: bool) -> AppUpdateInfo {
+    AppUpdateInfo { version: update.version.clone(), body: update.body.clone(), ready }
+}
+
+fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    app.updater_builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn check_app_update(app: tauri::AppHandle, english: Option<bool>) -> Result<Option<AppUpdateInfo>, String> {
-    let info = available_update(&app).await?;
+async fn check_app_update(app: tauri::AppHandle, english: Option<bool>) -> Result<AppUpdateStatus, String> {
+    let status = available_update(&app).await?;
     #[cfg(windows)]
-    desktop::initial(english.unwrap_or(false), info.as_ref());
-    Ok(info)
+    desktop::initial(english.unwrap_or(false), status.update.as_ref());
+    Ok(status)
 }
 
-async fn available_update(app: &tauri::AppHandle) -> Result<Option<AppUpdateInfo>, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
-    match updater.check().await.map_err(|e| e.to_string())? {
-        Some(u) => Ok(Some(AppUpdateInfo {
-            version: u.version.clone(),
-            body: u.body.clone(),
-        })),
-        None => Ok(None),
-    }
+async fn available_update(app: &tauri::AppHandle) -> Result<AppUpdateStatus, String> {
+    use tauri::Manager;
+    let state = app.state::<AppUpdateState>();
+    // Never hold the cache lock through a periodic metadata request. A later
+    // check or download supersedes this observation, including a stale None.
+    let revision = {
+        let mut cache = state.0.try_lock().map_err(|_| "UPDATE_BUSY")?;
+        cache.revision += 1;
+        cache.revision
+    };
+    let observed = updater(app)?.check().await;
+    let mut cache = state.0.try_lock().map_err(|_| "UPDATE_BUSY")?;
+    if cache.revision != revision { return Err("UPDATE_SUPERSEDED".into()); }
+    let found = match observed {
+        Ok(found) => found,
+        // A renderer reload while offline must still recover the one already
+        // verified package, not pretend the user needs to download it again.
+        Err(error) => return cache.prepared.as_ref().map(|p| AppUpdateStatus {
+            revision, update: Some(update_info(&p.update, true)),
+        }).ok_or_else(|| error.to_string()),
+    };
+    let ready = cache.prepared.as_ref().zip(found.as_ref()).is_some_and(|(prepared, latest)| {
+        prepared.update.version == latest.version && prepared.update.signature == latest.signature
+    });
+    if !ready { cache.prepared = None; }
+    Ok(AppUpdateStatus { revision, update: found.as_ref().map(|u| update_info(u, ready)) })
+}
+
+#[derive(Clone, Serialize)]
+struct AppUpdateProgress {
+    attempt: u64,
+    version: String,
+    stage: &'static str,
+    received: Option<u64>,
+    total: Option<u64>,
 }
 
 #[tauri::command]
-async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let _guard = state.maintenance()?;
-    use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| e.to_string())?;
-    if let Some(u) = updater.check().await.map_err(|e| e.to_string())? {
-        u.download_and_install(|_, _| {}, || {})
-            .await
-            .map_err(|e| e.to_string())?;
-        app.restart();
+async fn download_app_update(app: tauri::AppHandle, state: State<'_, AppUpdateState>, expected: String, attempt: u64) -> Result<AppUpdateStatus, String> {
+    use std::time::{Duration, Instant};
+    // Serialize only updater actions, not game/storage operations. The existing
+    // signed updater verifies the artifact before a ready state can be returned.
+    let mut cache = state.0.try_lock().map_err(|_| "UPDATE_BUSY")?;
+    cache.revision += 1;
+    let revision = cache.revision;
+    if let Some(prepared) = &cache.prepared {
+        if prepared.update.version == expected {
+            return Ok(AppUpdateStatus { revision, update: Some(update_info(&prepared.update, true)) });
+        }
     }
+    // A request for a different version discards any earlier prepared artifact.
+    cache.prepared = None;
+    let mut update = updater(&app)?.check().await.map_err(|e| e.to_string())?.ok_or("UPDATE_CHANGED")?;
+    if update.version != expected { return Err("UPDATE_CHANGED".into()); }
+    update.timeout = Some(Duration::from_secs(600));
+    let mut received = 0u64;
+    let mut last_emit = None::<Instant>;
+    let version = update.version.clone();
+    let bytes = update.download(|size, total| {
+        received = received.saturating_add(size as u64);
+        let total = total.filter(|len| *len > 0 && *len >= received);
+        if last_emit.is_none_or(|last| last.elapsed() >= Duration::from_millis(100)) || total == Some(received) {
+            last_emit = Some(Instant::now());
+            let _ = app.emit("launcher-update-progress", AppUpdateProgress { attempt, version: version.clone(), stage: "download", received: Some(received), total });
+        }
+    }, || {
+        let _ = app.emit("launcher-update-progress", AppUpdateProgress { attempt, version: version.clone(), stage: "verify", received: None, total: None });
+    }).await.map_err(|e| e.to_string())?;
+    let info = update_info(&update, true);
+    cache.prepared = Some(PreparedAppUpdate { update, bytes });
+    Ok(AppUpdateStatus { revision, update: Some(info) })
+}
+
+#[tauri::command]
+async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>, updates: State<'_, AppUpdateState>, expected: String) -> Result<(), String> {
+    // The launcher only calls this after explicit restart confirmation and a
+    // successful durable save. Preserve the existing exclusive native guard.
+    let _guard = state.maintenance()?;
+    let mut cache = updates.0.try_lock().map_err(|_| "UPDATE_BUSY")?;
+    let prepared = cache.prepared.as_ref().filter(|p| p.update.version == expected).ok_or("UPDATE_NOT_READY")?;
+    prepared.update.install(&prepared.bytes).map_err(|e| e.to_string())?;
+    cache.prepared = None;
+    cache.revision += 1;
+    // Windows' plugin launches the signed installer and exits the process itself.
+    // Other desktop platforms need an explicit relaunch after successful install.
+    #[cfg(not(windows))]
+    app.restart();
+    #[cfg(windows)]
+    let _ = app;
     Ok(())
 }
 
 #[tauri::command]
 fn physical_memory_mb() -> Option<u64> {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct MemoryStatus { length: u32, load: u32, total: u64, remaining: [u64; 6] }
-        #[link(name = "kernel32")]
-        extern "system" { fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32; }
-        let mut status = MemoryStatus {
-            length: std::mem::size_of::<MemoryStatus>() as u32, load: 0, total: 0, remaining: [0; 6],
-        };
-        // SAFETY: MEMORYSTATUSEX is initialized, has the Win32 layout and lives through the call.
-        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 { return Some(status.total >> 20); }
-    }
-    None
+    hardware::memory_mb().0
 }
 
 #[tauri::command]
@@ -1625,6 +1762,25 @@ async fn check_java(path:String)->Result<String,String>{
     let stderr=String::from_utf8_lossy(&err);let stdout=String::from_utf8_lossy(&out);
     java_version_line(&stderr).or_else(||java_version_line(&stdout)).map(str::to_owned)
         .ok_or_else(||"Java version unavailable".into())
+}
+
+#[tauri::command]
+async fn discover_java_runtimes(state:State<'_,AppState>,refresh:Option<bool>)->Result<Vec<java::RuntimeInfo>,String>{Ok(java::discover_refresh(&state.base_dir,refresh.unwrap_or(false)).await)}
+#[tauri::command]
+async fn probe_java_runtime(path:String)->Result<serde_json::Value,String>{
+    let runtime=java::probe_runtime(Path::new(path.trim()),"manual").await.map_err(|e|e.to_string())?;
+    let supported_gc=performance::supported_gc(&runtime).await;Ok(serde_json::json!({"runtime":runtime,"supported_gc":supported_gc}))
+}
+#[tauri::command]
+async fn performance_preview(state:State<'_,AppState>,spec:String,java_path:String,memory_mb:u32,launch_opts:Option<runner::LaunchOptions>)->Result<performance::PerformancePreview,String>{
+    performance::preview(&state.client,&state.base_dir,&spec,&java_path,memory_mb,launch_opts.unwrap_or_default()).await.map_err(|e|e.to_string())
+}
+#[tauri::command]
+async fn refresh_official_java(state:State<'_,AppState>,spec:String)->Result<java::RuntimeInfo,String>{
+    // Explicit user action only; the working runtime is never removed.
+    let _guard=state.maintenance()?;let (req,_)=versions::inspect_java_requirement(&state.client,&state.base_dir,&spec).await.map_err(|e|e.to_string())?;
+    let log:LogFn=Arc::new(|_|{});let progress:ProgressFn=Arc::new(|_,_,_|{});
+    let path=java::ensure_runtime(&state.client,&state.base_dir,&req.component,req.major,true,&log,&progress,4).await.map_err(|e|e.to_string())?;java::probe_runtime(&path,"mojang").await.map_err(|e|e.to_string())
 }
 
 #[cfg(windows)]
@@ -1810,6 +1966,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         })
         .manage(local_input::LocalInputs::default())
+        .manage(AppUpdateState::default())
         .manage(AppState {
             client,
             base_dir,
@@ -1821,6 +1978,9 @@ fn main() -> anyhow::Result<()> {
         })
         .invoke_handler(window_lifecycle::guard(tauri::generate_handler![
             window_material::set_window_material,
+            window_lifecycle::startup_frame,
+            window_lifecycle::schedule_startup_frame,
+            window_activity::get_main_window_activity,
             window_lifecycle::set_main_window_mode,
             window_lifecycle::set_command_content_height,
             window_lifecycle::open_control_window,
@@ -1848,6 +2008,7 @@ fn main() -> anyhow::Result<()> {
             apply_content_update,
             apply_mod_batch,
             has_mod_snapshot,
+            live_packs::inspect_live_pack_source,
             live_packs::publish_live_pack,
             live_packs::apply_live_pack,
             restore_mod_snapshot,
@@ -1875,11 +2036,24 @@ fn main() -> anyhow::Result<()> {
             pick_app_dir,
             set_app_dir,
             check_app_update,
+            download_app_update,
             install_app_update,
             save_dropped_file,
             physical_memory_mb,
+            benchmark::benchmark_status,
+            benchmark::benchmark_tool_check,
+            benchmark::benchmark_tool_install,
+            benchmark::benchmark_tool_install_status,
+            benchmark::benchmark_tool_install_cancel,
+            benchmark::benchmark_start,
+            benchmark::benchmark_cancel,
+            benchmark::benchmark_diagnostics,
+            download_rate::set_download_bandwidth,
+            hardware::get_hardware_info,
+            hardware::open_gpu_preferences,
             pick_java,
             check_java,
+            discover_java_runtimes, probe_java_runtime, performance_preview, refresh_official_java,
             set_window_icon,
             get_launch_on_boot,
             set_launch_on_boot,
@@ -1888,6 +2062,7 @@ fn main() -> anyhow::Result<()> {
         ]))
         .run(context)
         .context("Ошибка запуска Tauri")?;
+    benchmark::cancel_all();
 
     Ok(())
 }

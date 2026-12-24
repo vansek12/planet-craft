@@ -1,180 +1,153 @@
-import {HALFTONE_MAX_SHIELDS,mix,sampleHalftone,clamp} from './halftoneField.js'
-
-// Independent original solver. Evaluate relief once per lattice point on GPU,
-// not a full-screen fBm per pixel. The fragment program only engraves marks.
-export const vertexSource=`
-attribute vec2 a_point;
-uniform vec2 u_size;
-uniform float u_pitch,u_dpr,u_time,u_energy;
-uniform vec3 u_pointer,u_neutral,u_accent;
-uniform float u_light;
-uniform vec4 u_shields[8];
-uniform int u_shieldCount;
-varying mediump vec3 v_color;
-varying mediump vec4 v_mark;
-varying mediump float v_angle;
-float hash(vec2 p){float v=mod(dot(p,vec2(127.,311.))+1277.,2039.);v=mod(v*v+179.*v+47.,2039.);return mod(v*v+199.*v+17.,2039.)/2039.;}
-float noise(vec2 p){
- vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
- return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.)),f.x),f.y);
-}
-float fbm(vec2 p){
- float sum=0.,a=.53;
- for(int i=0;i<4;i++){sum+=a*noise(p);p=mat2(1.68,1.08,-1.08,1.68)*p+vec2(7.13,3.79);a*=.5;}
- return sum/.99375;
-}
-float terrain(vec2 p,float a){
- vec2 d=vec2(.62*(fbm(p*.75+vec2(1.1*cos(a),1.3*sin(a)))-.5),
- .78*(fbm(p*.82+vec2(7.8+.95*sin(2.*a),3.7+cos(a)))-.5));
- vec2 q=p+d;
- float broad=fbm(q+vec2(1.1*cos(a),.83*sin(a)));
- float folds=1.-abs(2.*noise(q*vec2(.93,1.32)+vec2(11.7,cos(2.*a)))-1.);
- return clamp(broad*.74+folds*.26,0.,1.);
-}
-void main(){
- float a=6.28318530718*u_time/48.;
- float scale=max(u_size.y,72.);
- vec2 d=(a_point-u_pointer.xy)/scale;
- float force=u_pointer.z*exp(-5.4*dot(d,d));
- vec2 q=a_point/scale*vec2(.69,1.5)+force*d*vec2(.52,.82)+vec2(.06*u_energy*sin(a+a_point.y*.02),0.);
- float h=terrain(q,a),e=terrain(q+vec2(.05,0.),a),n=terrain(q+vec2(0.,.05),a);
- float slope=clamp((h-e)*5.+(h-n)*4.,-.45,.45);
- float relief=smoothstep(.28,.66,h+slope*.19);
- float ridge=1.-smoothstep(.06,.19,abs(fract(h*11.)-.5));
- float band=smoothstep(.30,.64,h)*ridge;
- float shade=clamp(relief*.77+band*.21+slope*.14,0.,1.);
- float radius=mix(.055,.40,pow(shade,.91));
- float hatch=smoothstep(.47,.85,band)*smoothstep(.29,.64,relief);
- float attenuation=1.;
- for(int i=0;i<8;i++){
-  if(i<u_shieldCount){
-   vec4 r=u_shields[i];
-   vec2 delta=max(max(r.xy-a_point,a_point-r.zw),vec2(0.));
-   attenuation=min(attenuation,mix(.07,1.,smoothstep(0.,13.,length(delta))));
+/*! Vue/Planet Craft integration of React Bits Dither (David Haz 2026).
+ * MIT + Commons Clause: /third-party/react-bits-LICENSE.txt */
+import {VERTEX,WAVE_FRAGMENT,DITHER_FRAGMENT} from './ditherShaders.js'
+import {attenuation,ditherWave,ditherAlpha,cardInk,cardIntensity,ditherAmplitude} from './halftoneField.js'
+const linear=v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4
+function program(gl,fragment){
+ const shaders=[],p=gl.createProgram()
+ if(!p)throw Error('Dither: program unavailable')
+ try{
+  for(const [type,src] of [[gl.VERTEX_SHADER,VERTEX],[gl.FRAGMENT_SHADER,fragment]]){
+   const shader=gl.createShader(type);if(!shader)throw Error('Dither: shader unavailable')
+   shaders.push(shader);gl.shaderSource(shader,src);gl.compileShader(shader)
+   if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader)||'Dither: compile failed')
+   gl.attachShader(p,shader)
   }
- }
- float tint=clamp(.10+.58*smoothstep(.42,.82,h)+.13*u_energy+.08*band,0.,1.);
- v_color=mix(u_neutral,u_accent,tint);
- float alpha=(.045+.64*shade)*(.70+.30*relief)*attenuation*mix(1.,.85,u_light);
- v_mark=vec4(radius,hatch,alpha,u_pitch*u_dpr);
- v_angle=atan(h-e,n-h+1e-6);
- gl_Position=vec4(a_point/u_size*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
- gl_PointSize=ceil(u_pitch*u_dpr*1.22);
-}
-`
-export const fragmentSource=`
-precision mediump float;
-varying mediump vec3 v_color;
-varying mediump vec4 v_mark;
-varying mediump float v_angle;
-void main(){
- // A round dot becomes a tapered contour dash only in the narrow ridge band.
- vec2 p=(gl_PointCoord-.5)*ceil(v_mark.w*1.22)/v_mark.w;
- float c=cos(v_angle),s=sin(v_angle);
- p=mat2(c,s,-s,c)*p;
- float hatch=v_mark.y,r=v_mark.x;
- p*=vec2(1.-.24*hatch,1.+1.8*hatch);
- float feather=.57/max(v_mark.w,1.);
- float mask=1.-smoothstep(max(0.,r-feather),r+feather,length(p));
- gl_FragColor=vec4(v_color,v_mark.z*mask);
-}
-`
-function compile(gl,type,source){
- const shader=gl.createShader(type)
- if(!shader)throw Error('halftone shader unavailable')
- gl.shaderSource(shader,source);gl.compileShader(shader)
- if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)){const error=gl.getShaderInfoLog(shader);gl.deleteShader(shader);throw Error(error||'halftone shader failed')}
- return shader
-}
-function lattice(b){
- const result=new Float32Array(b.columns*b.rows*2)
- let i=0
- for(let y=0;y<b.rows;y++)for(let x=0;x<b.columns;x++){result[i++]=(x+.5)*b.pitch;result[i++]=(y+.5)*b.pitch}
- return result
+  gl.bindAttribLocation(p,0,'aPosition');gl.linkProgram(p)
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p)||'Dither: link failed')
+  const u={};for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){
+   const name=gl.getActiveUniform(p,i).name;u[name.replace('[0]','')]=gl.getUniformLocation(p,name)
+  }
+  return {p,u}
+ }catch(e){gl.deleteProgram(p);throw e}finally{for(const s of shaders)gl.deleteShader(s)}
 }
 export function createGLHalftone(canvas){
- let gl,program,vertex,fragment,buffer
- const destroy=()=>{
-  if(!gl||gl.isContextLost())return
-  if(buffer)gl.deleteBuffer(buffer)
-  if(program)gl.deleteProgram(program)
-  if(vertex)gl.deleteShader(vertex)
-  if(fragment)gl.deleteShader(fragment)
-  buffer=program=vertex=fragment=null
+ const gl=canvas?.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:true,depth:false,stencil:false,
+  powerPreference:'low-power',preserveDrawingBuffer:false})
+ if(!gl)return null
+ let wave,dither,vbo,vao,field,fbo,size
+ const copyBuffer=new Float32Array(32),inkBuffer=new Float32Array(3)
+ let previousAmplitude=NaN,previousIntro=NaN,previousTrailCount=-1,previousRippleCount=-1,previousIntensity=NaN,previousInk,previousCopyCount=-1
+ function suspend(){
+  if(!size)return
+  // The program stays warm, but neither a hidden default framebuffer nor the
+  // intermediate field needs full-card backing while no animation is painted.
+  if(!gl.isContextLost()){
+   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,field)
+   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+  }
+  if(canvas.width!==1)canvas.width=1;if(canvas.height!==1)canvas.height=1
+  size=null
+ }
+ function dispose(){
+  suspend()
+  if(!gl.isContextLost()){
+   if(wave)gl.deleteProgram(wave.p);if(dither)gl.deleteProgram(dither.p)
+   if(vbo)gl.deleteBuffer(vbo);if(vao)gl.deleteVertexArray(vao);if(field)gl.deleteTexture(field);if(fbo)gl.deleteFramebuffer(fbo)
+  }
+  wave=dither=vbo=vao=field=fbo=size=null
  }
  try{
-  gl=canvas.getContext('webgl',{alpha:true,antialias:false,premultipliedAlpha:false,depth:false,stencil:false,
-   preserveDrawingBuffer:false,powerPreference:'low-power',failIfMajorPerformanceCaveat:true})
-  if(!gl)return null
-  vertex=compile(gl,gl.VERTEX_SHADER,vertexSource);fragment=compile(gl,gl.FRAGMENT_SHADER,fragmentSource)
-  program=gl.createProgram();if(!program)throw Error('halftone program unavailable')
-  gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program)
-  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program)||'halftone program failed')
-  gl.deleteShader(vertex);gl.deleteShader(fragment);vertex=fragment=null
-  buffer=gl.createBuffer();if(!buffer)throw Error('halftone grid unavailable')
-  const locations=Object.fromEntries(['size','pitch','dpr','time','energy','pointer','neutral','accent','light','shieldCount'].map(s=>[s,gl.getUniformLocation(program,'u_'+s)]))
-  locations.shields=gl.getUniformLocation(program,'u_shields[0]')
-  const position=gl.getAttribLocation(program,'a_point')
-  let count=0,current=null
-  const shieldData=new Float32Array(HALFTONE_MAX_SHIELDS*4)
-  // The actual point-size limit is hardware-specific; use CPU fallback if a
-  // rare renderer cannot support these tiny marks at the bounded scale.
-  const maxPoint=gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]
-  function resize(b){
-   if(b===current)return true
-   if(Math.ceil(b.pitch*b.dpr*1.22)>maxPoint)return false
-   current=b;canvas.width=b.pixelWidth;canvas.height=b.pixelHeight
-   gl.viewport(0,0,canvas.width,canvas.height);gl.useProgram(program)
-   gl.bindBuffer(gl.ARRAY_BUFFER,buffer)
-   const points=lattice(b);count=points.length/2
-   gl.bufferData(gl.ARRAY_BUFFER,points,gl.STATIC_DRAW)
-   gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,2,gl.FLOAT,false,0,0)
-   return true
-  }
+  wave=program(gl,WAVE_FRAGMENT);dither=program(gl,DITHER_FRAGMENT)
+  vbo=gl.createBuffer();vao=gl.createVertexArray();field=gl.createTexture();fbo=gl.createFramebuffer()
+  if(!vbo||!vao||!field||!fbo)throw Error('Dither: GPU resource unavailable')
+  gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,vbo)
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0)
+  gl.bindTexture(gl.TEXTURE_2D,field)
+  for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST)
+  for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE)
+  // Canvas compositing receives premultiplied pixels; do not blend the
+  // fullscreen pass again. Disable hardware dithering of the packed field.
+  gl.disable(gl.BLEND);gl.disable(gl.DITHER)
+  gl.useProgram(wave.p);const w=wave.u
+  for(const [name,value] of Object.entries({uWaveSpeed:.05,uWaveFrequency:3,uWaveAmplitude:.3,uScale:1,uContrast:1,uBrightness:0,uRadius:.3,uStrength:1}))gl.uniform1f(w[name],value)
+  gl.uniform1i(w.uEffect,0)
+  gl.useProgram(dither.p);const d=dither.u
+  gl.uniform1i(d.uField,0);gl.uniform1i(d.uMode,0);gl.uniform1f(d.uColorNum,4);gl.uniform1f(d.uTransparent,1);gl.uniform1i(d.uPaletteCount,0)
   return {
-   draw(b,state){
-    if(gl.isContextLost()||!resize(b))return false
-    const l=locations;gl.useProgram(program)
-    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)
-    gl.uniform2f(l.size,b.width,b.height);gl.uniform1f(l.pitch,b.pitch);gl.uniform1f(l.dpr,b.dpr)
-    gl.uniform1f(l.time,state.time);gl.uniform1f(l.energy,state.energy)
-    gl.uniform3fv(l.pointer,state.pointer);gl.uniform3fv(l.neutral,state.neutral);gl.uniform3fv(l.accent,state.accent)
-    gl.uniform1f(l.light,state.light)
-    shieldData.fill(0);state.shields.slice(0,HALFTONE_MAX_SHIELDS).forEach((r,i)=>shieldData.set(r,i*4))
-    gl.uniform4fv(l.shields,shieldData);gl.uniform1i(l.shieldCount,Math.min(state.shields.length,HALFTONE_MAX_SHIELDS))
-    gl.drawArrays(gl.POINTS,0,count)
-    return true
-   },dispose:destroy,
+   draw(b,s){
+    if(gl.isContextLost()||!wave)return false
+    const {pixelWidth:width,pixelHeight:height,cell,columns,rows}=b
+    const resized=b!==size
+    if(resized){
+     if(canvas.width!==width)canvas.width=width;if(canvas.height!==height)canvas.height=height
+     gl.bindTexture(gl.TEXTURE_2D,field);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,columns,rows,0,gl.RGBA,gl.UNSIGNED_BYTE,null)
+     gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,field,0)
+     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Dither: incomplete field target')
+     size=b
+    }
+    gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.viewport(0,0,columns,rows);gl.useProgram(wave.p)
+    if(resized){gl.uniform2f(w.uResolution,width,height);gl.uniform1f(w.uCell,cell);gl.uniform1f(w.uReach,.5*Math.hypot(width/height,1)+.45)}
+    gl.uniform1f(w.uTime,s.time)
+    const amplitude=ditherAmplitude(s.intensity)
+    if(amplitude!==previousAmplitude){gl.uniform1f(w.uWaveAmplitude,amplitude);previousAmplitude=amplitude}
+    if(s.intro!==previousIntro){gl.uniform1f(w.uIntro,s.intro);previousIntro=s.intro}
+    if(s.trailCount!==previousTrailCount){gl.uniform1i(w.uTrailCount,s.trailCount);previousTrailCount=s.trailCount}
+    if(s.trailCount)gl.uniform3fv(w.uTrail,s.trail)
+    if(s.rippleCount!==previousRippleCount){gl.uniform1i(w.uRippleCount,s.rippleCount);previousRippleCount=s.rippleCount}
+    if(s.rippleCount)gl.uniform4fv(w.uRipples,s.ripples)
+    gl.drawArrays(gl.TRIANGLES,0,3)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,width,height);gl.useProgram(dither.p)
+    gl.bindTexture(gl.TEXTURE_2D,field)
+    if(resized){gl.uniform2i(d.uFieldSize,columns,rows);gl.uniform1f(d.uCellDevice,cell);gl.uniform2f(d.uCssPerDevice,b.width/width,b.height/height);gl.uniform1f(d.uHeight,b.height)}
+    const ink=cardInk(s),intensity=cardIntensity(s.light,s.intensity)
+    if(!previousInk||ink.some((v,i)=>v!==previousInk[i])){
+     for(let i=0;i<3;i++)inkBuffer[i]=linear(ink[i])
+     gl.uniform3fv(d.uWave,inkBuffer);previousInk=ink
+    }
+    if(intensity!==previousIntensity){gl.uniform1f(d.uIntensity,intensity);previousIntensity=intensity}
+    const count=Math.min(s.shields.length,copyBuffer.length/4)
+    let changed=count!==previousCopyCount
+    for(let i=0;i<count;i++)for(let j=0;j<4;j++){
+     const at=i*4+j,value=Math.fround(s.shields[i][j])
+     if(copyBuffer[at]!==value){copyBuffer[at]=value;changed=true}
+    }
+    if(changed){
+     if(count)gl.uniform4fv(d.uCopy,copyBuffer)
+     if(count!==previousCopyCount){gl.uniform1i(d.uCopyCount,count);previousCopyCount=count}
+    }
+    gl.drawArrays(gl.TRIANGLES,0,3);return true
+   },suspend,dispose
   }
- }catch{destroy();return null}
+ }catch(e){dispose();throw e}
 }
-
+// Static 2D mirrors the same field, Bayer ordering, four levels and cell size.
+// Only rerasterize expensive noise if geometry or time actually changes.
 export function createStaticHalftone(canvas){
- const ctx=canvas.getContext('2d',{alpha:true})
- if(!ctx)return null
+ const ctx=canvas?.getContext('2d',{alpha:true});if(!ctx)return null
+ let current=null,time=-1,amplitude=-1,levels,frame=null,paint=null
  return {
   draw(b,s){
-   canvas.width=b.pixelWidth;canvas.height=b.pixelHeight
-   ctx.setTransform(b.pixelWidth/b.width,0,0,b.pixelHeight/b.height,0,0)
-   const paths=new Map()
-   for(let j=0;j<b.rows;j++)for(let i=0;i<b.columns;i++){
-    const x=(i+.5)*b.pitch,y=(j+.5)*b.pitch
-    const mark=sampleHalftone(x,y,b,s.time,[0,0,0],s.energy,s.shields)
-    const alpha=Math.round(mark.alpha*mix(1,.85,s.light)*24)/24
-    if(alpha<.019)continue
-    const tint=Math.round(mark.tint*7)/7
-    const key=alpha+':'+tint
-    let bucket=paths.get(key)
-    if(!bucket){bucket={alpha,tint,path:new Path2D()};paths.set(key,bucket)}
-    const rx=mark.radius/(1-.24*mark.hatch),ry=mark.radius/(1+1.8*mark.hatch)
-    bucket.path.moveTo(x+Math.cos(mark.angle)*rx,y+Math.sin(mark.angle)*rx)
-    bucket.path.ellipse(x,y,rx,ry,mark.angle,0,Math.PI*2)
+   const {pixelWidth:w,pixelHeight:h,columns,rows,cell}=b
+   const nextAmplitude=ditherAmplitude(s.intensity)
+   const fieldChanged=current!==b||s.time!==time||amplitude!==nextAmplitude
+   if(fieldChanged){
+    levels=new Float32Array(columns*rows)
+    for(let j=0;j<rows;j++)for(let i=0;i<columns;i++){
+     const x=(i*cell-w*.5)/h,y=j*cell/h-.5
+     levels[j*columns+i]=ditherAlpha(ditherWave(x,y,s.time,nextAmplitude),i,j)
+    }
+    current=b;time=s.time;amplitude=nextAmplitude
    }
-   for(const {alpha,tint,path} of paths.values()){
-    const color=s.neutral.map((v,i)=>Math.round(mix(v,s.accent[i],tint)*255))
-    ctx.fillStyle='rgba('+color.join(',')+','+clamp(alpha)+')';ctx.fill(path)
+   const resized=canvas.width!==w||canvas.height!==h
+   const ink=cardInk(s).map(v=>Math.round(v*255)),intensity=cardIntensity(s.light,s.intensity)*255
+   const samePaint=paint&&paint.intensity===intensity&&ink.every((v,i)=>v===paint.ink[i])&&paint.shields.length===s.shields.length&&s.shields.every((box,i)=>box.every((v,j)=>v===paint.shields[i][j]))
+   if(!fieldChanged&&!resized&&samePaint)return true
+   if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h
+   if(!frame||frame.width!==w||frame.height!==h)frame=ctx.createImageData(w,h)
+   const pixels=frame.data;pixels.fill(0)
+   for(let j=0;j<rows;j++)for(let i=0;i<columns;i++){
+    const a=levels[j*columns+i];if(a<=0)continue
+    const left=i*cell,bottom=h-j*cell
+    const px=(left+cell/2)*b.width/w,py=(bottom-cell/2)*b.height/h
+    const alpha=Math.round(a*intensity*attenuation(px,py,s.shields))
+    for(let y=Math.max(0,bottom-cell);y<bottom;y++)for(let x=left;x<Math.min(w,left+cell);x++){
+     const k=(y*w+x)*4;pixels[k]=ink[0];pixels[k+1]=ink[1];pixels[k+2]=ink[2];pixels[k+3]=alpha
+    }
    }
-   return true
-  },dispose(){canvas.width=1;canvas.height=1},
+   ctx.putImageData(frame,0,0);paint={ink,intensity,shields:s.shields.map(box=>box.slice())};return true
+  },dispose({preserveCanvas=false}={}){if(!preserveCanvas)canvas.width=canvas.height=1;levels=frame=paint=current=null}
  }
 }

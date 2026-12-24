@@ -14,6 +14,11 @@
 .cc-search>svg,.cc-clear{flex:none}.cc-clear{display:grid;place-items:center;width:22px;height:24px;color:var(--cc-soft)}
 .cc-side-scroll{min-width:0;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:0 .56rem .5rem;scrollbar-width:thin;scrollbar-color:var(--cc-line) transparent}
 .cc-categories{position:relative;isolation:isolate;--pc-selection-color:var(--cc-category-selected);display:flex;flex-direction:column;align-items:stretch;gap:2px}
+/* Quiet category labels, never controls or additional navigational chrome. */
+.cc-nav-group-heading{display:block;flex:none;min-width:0;padding:.44rem .48rem .08rem;color:var(--cc-soft);font:500 .7rem/1.26 var(--pc-font-ui,'Segoe UI',sans-serif);letter-spacing:.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:none;pointer-events:none}
+.cc-nav-group-heading[data-cc-nav-group=basic]{padding-block-start:.1rem}
+.cc-frame.cc-compact-nav .cc-nav-group-heading{display:none}
+.cc-frame.cc-compact-nav .cc-tab[data-cc-group-start=true]{margin-block-start:.32rem}
 .cc-frame .cc-tab{display:flex;align-items:center;gap:.6rem;min-height:2.22rem;min-width:0;width:100%;padding:.25rem .48rem;border:0;border-radius:var(--pc-radius-row,.5rem);color:var(--cc-fg);background:transparent;text-align:start;font:var(--pc-type-row,500 .875rem/1.32 'Segoe UI',sans-serif);letter-spacing:var(--pc-track-row,normal)}
 .cc-frame .cc-tab:hover{background:var(--cc-hover)}.cc-frame .cc-tab[aria-selected=true]{color:var(--pc-ink-selected,var(--cc-fg));background:var(--cc-category-selected)}
 .cc-category-icon{display:inline-grid;place-items:center;flex:none;width:1.45rem;height:1.45rem;border-radius:.36rem;color:#fff;background:linear-gradient(180deg,#ffffff22,transparent 70%),var(--cc-icon-color);box-shadow:inset 0 0 0 1px #ffffff18,0 1px 1px #0003}
@@ -41,6 +46,11 @@
 .cc-flow .cc-caption-stack>.cc-caption,.cc-flow .cc-caption{display:block}
 .cc-frame .cc-help,.cc-flow .settings-toggle-row .grow>.secondary{margin:.18rem 0 0;font-weight:400}
 .cc-field{min-width:0;max-width:65%;display:flex;flex-direction:column;align-items:flex-end;gap:.12rem}
+.cc-field.cc-blur-field{flex-direction:row;align-items:center;gap:.58rem;max-width:100%;flex-shrink:0}
+.cc-edge-range{appearance:auto;accent-color:var(--color-brand);width:6.25rem;max-width:30vw;height:1.55rem;padding:0;margin:0;cursor:pointer}
+.cc-blur-number{min-width:3.3rem;white-space:nowrap;text-align:end;color:var(--cc-soft);font:var(--pc-type-meta,400 .8125rem/1.35 'Segoe UI',sans-serif);font-variant-numeric:tabular-nums}
+.cc-edge-range:focus-visible{outline:2px solid var(--pc-focus-ring,var(--cc-focus));outline-offset:3px;border-radius:.32rem}
+@media(forced-colors:active){.cc-edge-range{accent-color:auto}}
 .cc-flow .cc-topline{align-items:flex-start}.cc-flow .cc-topline>.cc-caption-stack,.cc-flow .cc-topline>.cc-caption{padding-block:.12rem}
 .cc-theme-options{display:flex;align-items:flex-start;justify-content:flex-end;flex-wrap:wrap;gap:.35rem}
 .cc-choice{display:inline-flex;position:relative;margin:0;cursor:pointer;color:var(--cc-soft)}
@@ -124,3 +134,93 @@ html:is([data-material=acrylic],[data-material=mica]):not([data-transparency=off
 
 .cc-search>svg{width:13px;height:13px}.cc-search input{caret-color:var(--cc-fg)}
 @media(forced-colors:active){.cc-search:focus-within{outline:2px solid Highlight;outline-offset:-1px;box-shadow:none}}
+
+/* Single aligned settings top row and resizable navigation. */
+.cc-frame{--cc-header-height:3.1rem;--cc-user-side-width:232px;grid-template-columns:min(var(--cc-user-side-width),max(64px,calc(100% - 238px)),44%) minmax(0,1fr)}
+.cc-frame.cc-compact-nav{grid-template-columns:64px minmax(0,1fr)}
+.cc-frame .cc-sidebar{grid-template-rows:var(--cc-header-height) minmax(0,1fr) 2rem;border-inline-end:1px solid color-mix(in srgb,var(--pc-stroke-subtle) 75%,transparent)}
+.cc-side-header{display:flex;align-items:center;gap:.22rem;padding:0 .48rem;min-width:0;overflow:hidden}
+.cc-brand-slot{width:2.15rem;height:2rem;flex:none;display:grid;place-items:center}
+.cc-brand-slot img{width:1.2rem;height:1.2rem;object-fit:contain}
+.cc-frame .cc-search{margin:0;height:1.94rem;flex:1;min-width:0;padding:0 .44rem;gap:.36rem}
+.cc-frame .cc-search>svg{width:.82rem;height:.82rem}
+.cc-frame.cc-compact-nav .cc-side-header{padding:0 .18rem;gap:0}
+.cc-frame.cc-compact-nav .cc-brand-slot{width:1.95rem}
+.cc-frame.cc-compact-nav .cc-search-icon{width:1.45rem;height:1.82rem;flex:1}
+.cc-sidebar-tools{display:flex;align-items:center;justify-content:flex-end;padding:0 .5rem .18rem}
+.cc-frame.cc-compact-nav .cc-sidebar-tools{justify-content:center;padding-inline:0}
+.cc-sidebar-divider{grid-row:1;grid-column:1;justify-self:end;align-self:stretch;width:9px;margin-inline-end:-4px;position:relative;z-index:21;cursor:col-resize;touch-action:none;user-select:none;outline-offset:-2px}
+.cc-sidebar-divider::after{content:'';position:absolute;inset:var(--cc-header-height) 4px 0;width:1px;background:transparent;pointer-events:none}
+.cc-sidebar-divider:hover::after,.cc-sidebar-divider:focus-visible::after,.cc-dragging-divider .cc-sidebar-divider::after{background:var(--cc-focus)}
+.cc-frame .cc-category-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;flex:1}
+.cc-frame .cc-tab{min-height:2.24rem;gap:.52rem;padding:.24rem .42rem}
+.cc-frame .cc-tab[aria-selected=true]{font-weight:550}
+.cc-frame .cc-categories{--pc-selection-color:color-mix(in srgb,var(--cc-fg) 8%,transparent)}
+.cc-frame .cc-tab[aria-selected=true]{background:color-mix(in srgb,var(--cc-fg) 8%,transparent)}
+.cc-frame.cc-compact-nav .cc-side-scroll{padding-inline:6px}
+.cc-frame.cc-compact-nav .cc-tab{justify-content:center;padding-inline:0}
+.cc-frame.cc-compact-nav .cc-category-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.cc-frame .cc-page-head{min-height:var(--cc-header-height);height:var(--cc-header-height);padding:.26rem 1rem;gap:.62rem;box-sizing:border-box}
+.cc-frame.cc-native-caption .cc-page-head{padding-inline-end:8rem}
+.cc-frame .cc-page-head h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;line-height:1.28}
+.cc-frame .cc-history{background:var(--cc-face);border:1px solid var(--cc-line);border-radius:.5rem;padding:1px;gap:1px;flex-shrink:0}
+.cc-frame .cc-history .cc-icon{width:1.6rem;height:1.55rem}
+.cc-frame .cc-history .cc-icon:first-child:not(:only-child){border-inline-end:1px solid var(--cc-line)}
+.cc-frame .cc-pane.settings-pane,.cc-frame .cc-side-scroll{scrollbar-color:transparent transparent}
+.cc-frame .cc-pane.settings-pane:is(:hover,[data-scrolling=true]),.cc-frame .cc-side-scroll:is(:hover,[data-scrolling=true]){scrollbar-color:color-mix(in srgb,var(--cc-muted) 30%,transparent) transparent}
+.cc-frame .cc-flow{padding-block-start:.2rem;padding-block-end:1rem}
+.cc-frame .cc-flow .cc-band,.cc-frame .cc-flow>.settings-block{background:color-mix(in srgb,var(--cc-inset) 78%,transparent);border-color:color-mix(in srgb,var(--cc-line) 72%,transparent);border-radius:var(--pc-radius-group,.625rem);margin-block-end:.66rem}
+.cc-frame .cc-flow .cc-band>:not(:first-child):not(.settings-sep){border-top-color:color-mix(in srgb,var(--cc-line) 68%,transparent)}
+.cc-frame .cc-group-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin:.9rem .22rem .32rem;min-width:0}
+.cc-frame .cc-group-head:first-child{margin-top:0}
+.cc-frame .cc-group-head .cc-group-label{font:var(--pc-type-row);font-weight:550;color:var(--cc-soft);margin:0;min-width:0;overflow-wrap:anywhere}
+.cc-group-reset{width:1.5rem;height:1.5rem;border-radius:.32rem;color:var(--cc-muted);display:grid;place-items:center;flex:none;background:transparent}
+.cc-group-reset:hover{background:var(--cc-hover);color:var(--cc-fg)}
+.cc-flow :is(.settings-toggle-row,.cc-form-row,.cc-row):has(>button.toggle[role=switch]:not(:disabled)):not(:has(input,textarea,select,button:not([role=switch]),a,summary)){cursor:pointer}
+.cc-flow :is(.settings-toggle-row,.cc-form-row,.cc-row):has(>button.toggle[role=switch]:not(:disabled)):not(:has(input,textarea,select,button:not([role=switch]),a,summary)):hover{background:color-mix(in srgb,var(--cc-hover) 36%,transparent)}
+.cc-flow .cc-form-row>.cc-field{margin-inline-start:auto}
+.cc-flow .cc-form-row>.cc-field.cc-blur-field{min-width:0;max-width:100%;justify-content:flex-end}
+.cc-frame [data-pc-setting-found]{outline:1.5px solid var(--pc-focus-visible,var(--cc-focus));outline-offset:3px;border-radius:.35rem}
+.cc-frame .pc-category-reset{display:flex;justify-content:flex-end;padding:.12rem .05rem .3rem}
+@container settings-detail (max-width:23rem){
+ .cc-frame .cc-flow .cc-form-row>.cc-field{margin-inline-start:0;align-self:flex-start;max-width:100%}
+ .cc-frame .cc-flow .cc-form-row:has(>button.toggle){flex-direction:row;align-items:center}
+}
+@media(max-width:620px){.cc-frame.cc-native-caption .cc-page-head{padding-inline:.56rem 96px}.cc-frame .cc-page-head{gap:.4rem}}
+@media(forced-colors:active){
+ .cc-frame .cc-tab[aria-selected=true]{background:Highlight;color:HighlightText}
+ .cc-frame .cc-pane.settings-pane,.cc-frame .cc-side-scroll{scrollbar-color:auto}
+ .cc-frame .cc-sidebar-divider:focus-visible::after{background:Highlight}
+}
+/* Main ControlCenter ranges share a measured track fill and quiet thumb. */
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]{appearance:none;display:inline-block;height:1.6rem;min-width:0;padding:0;margin:0;background:transparent;border:0;accent-color:var(--color-brand);cursor:pointer}
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]::-webkit-slider-runnable-track{height:.38rem;border-radius:1rem;background:linear-gradient(to right,var(--color-brand) 0%,var(--color-brand) var(--pc-range-fill,0%),var(--cc-face) var(--pc-range-fill,0%),var(--cc-face) 100%);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cc-fg) 10%,transparent)}
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]::-webkit-slider-thumb{appearance:none;width:.94rem;height:.94rem;margin-top:-.28rem;border:1px solid color-mix(in srgb,var(--cc-fg) 14%,transparent);border-radius:50%;background:#fafafa;box-shadow:0 1px 2px #0005}
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:hover::-webkit-slider-thumb{box-shadow:0 1px 3px #0006,0 0 0 2px color-mix(in srgb,var(--color-brand) 12%,transparent)}
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:active::-webkit-slider-thumb{box-shadow:0 1px 2px #0004,0 0 0 3px color-mix(in srgb,var(--color-brand) 18%,transparent)}
+.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:disabled{opacity:.55;cursor:default}
+@media(forced-colors:active){.cc-frame .cc-flow input[type=range][data-pc-range-styled=true]{appearance:auto;accent-color:auto}}
+
+/* Compact sidebar keeps both actual logo and search affordance in one row. */
+.cc-frame{grid-template-columns:min(var(--cc-user-side-width),max(64px,calc(100% - 280px)),35%) minmax(0,1fr)}
+.cc-frame.cc-compact-nav{grid-template-columns:max(64px,4rem) minmax(0,1fr)}
+.pc-shell.shell.in-control:has(.cc-frame.cc-compact-nav) .titlebar{padding-inline-start:.18rem}
+.pc-shell.shell.in-control:has(.cc-frame.cc-compact-nav) .titlebar .tb-left .pc-nav-trigger{width:1.95rem}
+@supports (interpolate-size:allow-keywords) and selector(details::details-content){
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cc-flow details:not([data-pc-search-open]){interpolate-size:allow-keywords}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cc-flow details:not([data-pc-search-open])::details-content{block-size:0;opacity:0;overflow:clip;transition:block-size 170ms ease-out,opacity 140ms ease-out,content-visibility 170ms allow-discrete}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cc-flow details[open]:not([data-pc-search-open])::details-content{block-size:auto;opacity:1}
+}
+@media(prefers-reduced-motion:reduce){.cc-frame details::details-content{transition:none!important}}
+
+/* Same grid track and same scrollport. A transparent local backdrop root
+   includes only rows/cards that actually scroll beneath Gradual Blur.
+   Re-sampling the native tint on each cumulative pass turns its alpha from
+   .39 to 1 in an empty gutter; isolate the row paint, never the whole window,
+   header, native backdrop or popover. The compositor hint changes no opacity. */
+.cc-scroll-plane{position:relative;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);min-width:0;min-height:0;}
+@media (forced-colors:none) {
+ html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off]) .cc-frame:not(.cc-opaque) .cc-scroll-plane:has(>[data-pc-edge-material=blur]){
+   will-change:opacity;
+ }
+}

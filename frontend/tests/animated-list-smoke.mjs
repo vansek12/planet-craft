@@ -9,7 +9,7 @@ import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
-const entry=path.join(root,'tests','animated-list-smoke-entry.js');
+const entry=path.join(root,'tests',process.argv.includes('--task-operation')?'task-operation-entry.js':process.argv.includes('--hotkeys')?'hotkeys-entry.js':process.argv.includes('--blur-settings')?'blur-settings-smoke-entry.js':process.argv.includes('--countup')?'countup-smoke-entry.js':'animated-list-smoke-entry.js');
 const browsers=[process.env.CHROME_PATH,process.env.PROGRAMFILES&&path.join(process.env.PROGRAMFILES,'Google','Chrome','Application','chrome.exe'),process.env['ProgramFiles(x86)']&&path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Application','msedge.exe'),'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/chromium','/usr/bin/google-chrome'].filter(Boolean);
 let chrome;for(const exe of browsers){try{await fs.access(exe);chrome=exe;break}catch{}}
 if(!chrome)throw Error('Set CHROME_PATH for the isolated component test.');

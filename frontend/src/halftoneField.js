@@ -1,106 +1,105 @@
-// Original terrain/engraving field. Continuous value noise, four-octave fBm,
-// and a periodic domain warp on a fixed lattice (not moving raster/particles).
-export const HALFTONE_PERIOD = 48
-export const HALFTONE_MAX_POINTS = 4608
-export const HALFTONE_MAX_PIXELS = 262144
-export const HALFTONE_MAX_SHIELDS = 8
-const TAU=Math.PI*2
+/*! Planet Craft adapter for the user-supplied React Bits Dither. David Haz 2026.
+ * MIT + Commons Clause; full notice: /third-party/react-bits-LICENSE.txt. */
+export const HALFTONE_MAX_SHIELDS=8, DITHER_MAX_CELLS=32768, DITHER_MAX_PIXELS=262144
+// Soft local foreground protection; one field is shared by GPU and static fallback.
+export const DITHER_SHIELD_REACH=22, DITHER_SHIELD_MIN=.08
 export const clamp=(n,lo=0,hi=1)=>Math.max(lo,Math.min(hi,n))
 export const mix=(a,b,t)=>a+(b-a)*t
 export const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a));return t*t*(3-2*t)}
 export const approach=(a,b,dt,rate=6)=>mix(a,b,1-Math.exp(-clamp(dt,0,.12)*rate))
-const fract=x=>x-Math.floor(x)
-// Small modular polynomial uses exactly representable integer products in
-// float32 as well as JS, so an unavailable GPU preserves the same relief.
-function hash(x,y){const mod=n=>((n%2039)+2039)%2039;let v=mod(x*127+y*311+1277);v=mod(v*v+179*v+47);return mod(v*v+199*v+17)/2039}
-function noise(x,y){
- const i=Math.floor(x),j=Math.floor(y),u=smooth(0,1,fract(x)),v=smooth(0,1,fract(y))
- return mix(mix(hash(i,j),hash(i+1,j),u),mix(hash(i,j+1),hash(i+1,j+1),u),v)
-}
-function fbm(x,y){
- let sum=0,a=.53
- for(let i=0;i<4;i++){sum+=a*noise(x,y);[x,y]=[1.68*x-1.08*y+7.13,1.08*x+1.68*y+3.79];a*=.5}
- return sum/.99375
-}
-function terrain(x,y,t){
- const a=TAU*t/HALFTONE_PERIOD
- const dx=.62*(fbm(.75*x+1.1*Math.cos(a),.75*y+1.3*Math.sin(a))-.5)
- const dy=.78*(fbm(.82*x+7.8+.95*Math.sin(2*a),.82*y+3.7+Math.cos(a))-.5)
- const qx=x+dx,qy=y+dy
- const broad=fbm(qx+1.1*Math.cos(a),qy+.83*Math.sin(a))
- const folds=1-Math.abs(2*noise(qx*.93+11.7,qy*1.32+Math.cos(2*a)) - 1)
- return clamp(broad*.74+folds*.26)
-}
-export function phaseEnergy(phase){
- // These are actual launch lifecycle phases, never a timer or inferred %.
- return ({checking:.36,preparing:.7,starting:1,stopping:.28,running:.14})[phase]??0
-}
 export function halftoneBudget(width,height,pixelRatio=1){
- width=Number(width);height=Number(height)
  if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)return null
- const dpr=Math.min(clamp(Number(pixelRatio)||1,.25,1.5),Math.sqrt(HALFTONE_MAX_PIXELS/(width*height)),2048/Math.max(width,height))
- let pitch=Math.max(3.65,Math.sqrt(width*height/(HALFTONE_MAX_POINTS*.91)))
- let columns=Math.ceil(width/pitch),rows=Math.ceil(height/pitch)
- // Geometrically bounded even for a very narrow or extremely wide resize.
- while(columns*rows>HALFTONE_MAX_POINTS){pitch*=1.08;columns=Math.ceil(width/pitch);rows=Math.ceil(height/pitch)}
- return {width,height,dpr,pitch,columns,rows,pixelWidth:Math.max(1,Math.floor(width*dpr)),pixelHeight:Math.max(1,Math.floor(height*dpr))}
+ const dpr=Math.min(clamp(Number(pixelRatio)||1,.25,1.5),Math.sqrt(DITHER_MAX_PIXELS/(width*height)),2048/Math.max(width,height))
+ const pixelWidth=Math.max(1,Math.floor(width*dpr)),pixelHeight=Math.max(1,Math.floor(height*dpr))
+ let cell=Math.max(1,Math.round(2*dpr))
+ while(Math.ceil(pixelWidth/cell)*Math.ceil(pixelHeight/cell)>DITHER_MAX_CELLS)cell++
+ return {width,height,dpr,pixelWidth,pixelHeight,cell,columns:Math.ceil(pixelWidth/cell),rows:Math.ceil(pixelHeight/cell)}
 }
-export function attenuation(x,y,shields=[]){
+export function attenuation(x,y,shields){
  let a=1
- for(const [l,t,r,b] of shields.slice(0,HALFTONE_MAX_SHIELDS)){
+ for(const [l,t,r,b] of shields){
   const dx=Math.max(l-x,x-r,0),dy=Math.max(t-y,y-b,0)
-  a=Math.min(a,mix(.07,1,smooth(0,13,Math.hypot(dx,dy))))
+  a=Math.min(a,mix(DITHER_SHIELD_MIN,1,smooth(0,DITHER_SHIELD_REACH,Math.hypot(dx,dy))))
  }
  return a
 }
-export function sampleHalftone(x,y,budget,time=0,pointer=[0,0,0],energy=0,shields=[]){
- const {width,height,pitch}=budget
- const t=((time%HALFTONE_PERIOD)+HALFTONE_PERIOD)%HALFTONE_PERIOD
- const a=TAU*t/HALFTONE_PERIOD
- const scale=Math.max(height,72),dx=(x-pointer[0])/scale,dy=(y-pointer[1])/scale
- const influence=clamp(pointer[2])*Math.exp(-5.4*(dx*dx+dy*dy))
- const qx=x/scale*.69+influence*dx*.52+.06*clamp(energy)*Math.sin(a+y*.02)
- const qy=y/scale*1.5+influence*dy*.82
- const h=terrain(qx,qy,t),east=terrain(qx+.05,qy,t),north=terrain(qx,qy+.05,t)
- const slope=clamp((h-east)*5+(h-north)*4,-.45,.45)
- const relief=smooth(.28,.66,h+slope*.19)
- const ridge=1-smooth(.06,.19,Math.abs(fract(h*11)-.5))
- const band=smooth(.30,.64,h)*ridge
- const shade=clamp(relief*.77+band*.21+slope*.14)
- const radius=pitch*mix(.055,.40,Math.pow(shade,.91))
- const hatch=smooth(.47,.85,band)*smooth(.29,.64,relief)
- const angle=Math.atan2(h-east,north-h)
- const tint=clamp(.10+.58*smooth(.42,.82,h)+.13*energy+.08*band)
- const alpha=clamp((.045+.64*shade)*(.70+.30*relief)*attenuation(x,y,shields),0,.70)
- return {radius,hatch,angle,tint,alpha,height:h}
+// Same classic gradient noise, four absolute octaves and scalar domain warp as
+// the supplied GLSL. Precomputed normalized gradients keep static paint bounded.
+const mod=n=>n-289*Math.floor(n/289),perm=n=>mod(((n*34)+1)*n)
+const gradients=Array.from({length:289},(_,i)=>{
+ const f=i/41-Math.floor(i/41);let x=f*2-1;const y=Math.abs(x)-.5
+ x-=Math.floor(x+.5);const norm=1.79284291400159-.85373472095314*(x*x+y*y)
+ return [x*norm,y*norm]
+})
+const fade=t=>t*t*t*(t*(t*6-15)+10)
+function gradient(ix,iy,fx,fy){const g=gradients[perm(perm(mod(ix))+mod(iy))];return g[0]*fx+g[1]*fy}
+function cnoise(x,y){
+ const ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy,u=fade(fx)
+ return 2.3*mix(mix(gradient(ix,iy,fx,fy),gradient(ix+1,iy,fx-1,fy),u),
+  mix(gradient(ix,iy+1,fx,fy-1),gradient(ix+1,iy+1,fx-1,fy-1),u),fade(fy))
 }
-export function halftonePolicy({visible=true,intersecting=true,hidden=false,paused=false,effectsPaused=false,motion='full',reduced=false,forced=false,staticOnly=false,level='normal'}={}){
- const paint=visible&&intersecting&&!hidden&&!paused&&!forced
+function fbm(x,y,amplitude){let val=0,amp=1;for(let i=0;i<4;i++){val+=amp*Math.abs(cnoise(x,y));x*=3;y*=3;amp*=amplitude}return val}
+export function ditherWave(x,y,time,amplitude=.3){const n=fbm(x-time*.05,y-time*.05,amplitude);return clamp(fbm(x+n,y+n,amplitude))}
+export const BAYER8=[0,48,12,60,3,51,15,63,32,16,44,28,35,19,47,31,8,56,4,52,11,59,7,55,40,24,36,20,43,27,39,23,2,50,14,62,1,49,13,61,34,18,46,30,33,17,45,29,10,58,6,54,9,57,5,53,42,26,38,22,41,25,37,21]
+export function ditherAlpha(field,col,row){
+ const v=field+(BAYER8[(row&7)*8+(col&7)]/64-.25)/3
+ return Math.round(clamp(v-.2*(1-smooth(.45,.8,v)))*3)/3
+}
+export function cardInk(state){
+ // Primarily neutral, like the supplied #bcbcbc example rather than the
+ // previous green topographic pattern. Theme/accent tint is deliberately slight.
+ const tint=state.light?.15:.12
+ return state.neutral.map((v,i)=>mix(v,state.accent[i],tint))
+}
+// Lower the four discrete tones together, not the Bayer detail or moving field.
+// Dark cards need a quiet luminous relief; light cards need less dark ink.
+export const effectScalar=value=>Number.isFinite(Number(value))&&Number(value)>0?clamp(Number(value),.5,1.5):1
+export const ditherAmplitude=(intensity=1)=>.3*Math.sqrt(effectScalar(intensity))
+export const cardIntensity=(light,intensity=1)=>clamp(mix(.46,.28,clamp(light))*effectScalar(intensity),0,.69)
+
+export function halftonePolicy({enabled=true,visible=true,intersecting=true,hidden=false,paused=false,effectsPaused=false,motion='full',reduced=false,forced=false,staticOnly=false,level='normal'}={}){
+ const paint=enabled&&visible&&intersecting&&!hidden&&!paused&&!forced
  return {paint,animate:paint&&!effectsPaused&&motion==='full'&&!reduced&&!staticOnly,fps:level==='max'?30:24}
 }
 // A single coalesced frame scheduler. setPolicy() cancels pending frame work
 // on invisibility and pauses the clock; static mode draws only when invalidated.
-export function createHalftoneLoop({request,cancel,draw}){
- let id=null,policy={paint:false,animate:false,fps:24},dirty=true,last=null,dead=false
- const schedule=()=>{if(!dead&&id===null&&policy.paint&&(policy.animate||dirty))id=request(frame)}
- function frame(now){
+export function createHalftoneLoop({request,cancel,draw,now,wait,clearWait}){
+ let id=null,wake=null,policy={paint:false,animate:false,fps:24},dirty=true,last=null,dead=false
+ const timed=typeof now==='function'&&typeof wait==='function'&&typeof clearWait==='function'
+ const active=()=>!dead&&policy.paint&&(policy.animate||dirty)
+ function stopPending(){
+  if(id!==null)cancel(id);id=null
+  if(wake!==null&&timed)clearWait(wake);wake=null
+ }
+ function queueFrame(){if(active()&&id===null)id=request(frame)}
+ function schedule(){
+  if(!active()||id!==null||wake!==null)return
+  // The card paints at its established 24/30 FPS. Do not wake JS at every
+  // 60/120/240 Hz vertical blank just to skip a frame. A short lead keeps
+  // the *same* RAF-based presentation deadline; timers never paint.
+  const gap=timed&&policy.animate&&last!==null?last+1000/policy.fps-now()-8:0
+  if(gap>3)wake=wait(()=>{wake=null;queueFrame()},gap)
+  else queueFrame()
+ }
+ function frame(stamp){
   id=null
   if(dead||!policy.paint)return
-  const gap=last===null?Infinity:now-last
-  if(last===null||(dirty||policy.animate)&&gap>=1000/policy.fps-.7){
+  const gap=last===null?Infinity:stamp-last
+  if(last===null||!policy.animate&&dirty||policy.animate&&gap>=1000/policy.fps-.7){
    const elapsed=policy.animate&&Number.isFinite(gap)?clamp(gap/1000,0,.1):0
-   last=now;dirty=false;draw(elapsed,policy.animate)
+   last=stamp;dirty=false;draw(elapsed,policy.animate)
   }
   schedule()
  }
  return {
   setPolicy(next){
    const previous=policy;policy=next
-   if(previous.paint!==next.paint||previous.animate!==next.animate){last=null;dirty=true}
-   if(!next.paint||!next.animate&&!dirty){if(id!==null)cancel(id);id=null}
+   if(previous.paint!==next.paint||previous.animate!==next.animate){stopPending();last=null;dirty=true}
+   else if(previous.fps!==next.fps)stopPending()
+   if(!next.paint||!next.animate&&!dirty)stopPending()
    schedule()
   },
   invalidate(){dirty=true;schedule()},
-  dispose(){dead=true;if(id!==null)cancel(id);id=null},
+  dispose(){dead=true;stopPending()},
  }
 }

@@ -2,7 +2,7 @@
 // Animata Aperture Reveal (https://animata.design/docs/scroll/aperture-reveal).
 // Measured native-client geometry; no copied React code, photos, or scaling text.
 export const quickApertureTargets=Object.freeze({library:'library',catalog:'browse',create:'create',settings:'settings'})
-export const QUICK_SURFACE_MS=700
+export const QUICK_SURFACE_MS=390
 const GRID=1000
 const clamp=(v,min,max)=>Math.min(max,Math.max(min,v))
 const finite=v=>Number.isFinite(v)
@@ -11,21 +11,25 @@ const tween=(a,b,t)=>a+(b-a)*t
 // the same aperture, rather than a fast resize followed by a long tail.
 export const apertureEase=t=>{t=clamp(t,0,1);return t*t*t*(t*(t*6-15)+10)}
 const ease=apertureEase
-// Crop naturally around a real content focal point; never stretch text
-// independently on X/Y. Forward live UI only translates, at unit scale.
-export function apertureContentPlacement(base,box,focus,p,reverse=false,dpr=1){
- const e=ease(p),weight=reverse?e:1-e
- const scale=reverse?clamp(Math.max(box.width/base.width,box.height/base.height,Math.min(1,box.width/base.width+0.12)* (1+0.12*e)),.65,1.22):1
- const focal=(Number.isFinite(focus?.y)?clamp(focus.y,0,1):.5)*base.height*scale
- const align=(start,size,lo,span,desired)=>{
-  const bottom=lo+span-size
-  return bottom<=lo?clamp(desired,bottom,lo):lo+(span-size)/2
- }
- const x=align(base.left,base.width*scale,box.left,box.width,box.left+(box.width-base.width*scale)/2)
- const y=align(base.top,base.height*scale,box.top,box.height,box.top+box.height/2-focal)
+// The same geometrical opening fraction drives content in both directions.
+// Translate the full-size page under the aperture; never scale its glyphs.
+export function apertureContentPlacement(base,box,focus,open,dpr=1){
+ const weight=1-clamp(open,0,1), focal=(Number.isFinite(focus?.y)?clamp(focus.y,0,1):.2)*base.height
+ const align=(size,lo,span,desired)=>{const end=lo+span-size;return end<=lo?clamp(desired,end,lo):lo+(span-size)/2}
+ const x=align(base.width,box.left,box.width,box.left+(box.width-base.width)/2)
+ const y=align(base.height,box.top,box.height,box.top+box.height/2-focal)
  const px=v=>Math.round(v*Math.max(.1,dpr))/Math.max(.1,dpr)
- return {scale,tx:px((x-base.left)*weight),ty:px((y-base.top)*weight)}
+ return {scale:1,tx:px((x-base.left)*weight),ty:px((y-base.top)*weight)}
 }
+// Geometry-based phase, independent of direction or elapsed time. The
+// reversed transition starts at the same physical aperture and content pose.
+export function surfaceProgress(anchor,target,shape){
+ let dot=0,norm=0
+ for(const k of ['l','t','r','b']){const d=target[k]-anchor[k];dot+=(shape[k]-anchor[k])*d;norm+=d*d}
+ return norm>1e-8?clamp(dot/norm,0,1):1
+}
+const ramp=(x,start,end)=>{const p=clamp((x-start)/(end-start),0,1);return p*p*(3-2*p)}
+export const apertureOpacity=open=>({home:1-ramp(open,.10,.86),surface:ramp(open,0,.035),page:ramp(open,0,.22)})
 export function normalizeAperture(row,stage,radius=0,key=''){
  if(!Object.hasOwn(quickApertureTargets,key)||![row?.left,row?.top,row?.right,row?.bottom,stage?.left,stage?.top,stage?.width,stage?.height,radius].every(finite)||stage.width<=0||stage.height<=0)return null
  const l=clamp((row.left-stage.left)/stage.width*GRID,0,GRID)
@@ -72,7 +76,7 @@ export function measureQuickAperture(stage,key,withPaint=true,retainedHome=null)
 const full={l:0,t:0,r:GRID,b:GRID,rx:0,ry:0}
 export function measureMorphTarget(stage,node,key){
  if(!stage?.isConnected||!Object.hasOwn(quickApertureTargets,key))return null
- if(!node||node===stage)return {...full,key,paint:solidPaint(stage,stage)}
+ if(!node||node===stage){const rect=stage.getBoundingClientRect(),radius=Number.parseFloat(stage.ownerDocument.defaultView.getComputedStyle(stage).borderTopLeftRadius)||0;return {...(normalizeAperture(rect,rect,radius,key)||{...full,key}),paint:solidPaint(stage,stage)}}
  const style=node.ownerDocument.defaultView.getComputedStyle(node)
  const a=normalizeAperture(node.getBoundingClientRect(),stage.getBoundingClientRect(),Number.parseFloat(style.borderTopLeftRadius)||0,key)
  return a?{...a,paint:solidPaint(stage,node)}:null

@@ -8,15 +8,16 @@
     <script>
       try {
         const root = document.documentElement;
-        const { theme, accent } = JSON.parse(localStorage.getItem('mcl.splash') || '{}');
+        const { theme, accent, cornerRadius } = JSON.parse(localStorage.getItem('mcl.splash') || '{}');
         const selected = ['dark','light','oled','liquid-glass','seasonal','system'].includes(theme) ? theme : 'dark';
         const resolved = selected === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : selected;
         const light = resolved === 'light';
-        const backgrounds = { dark:'#101012', light:'#fafbfc', oled:'#000000', seasonal:'#0c1930', 'liquid-glass':'#202225' };
+        const backgrounds = { dark:'#101012', light:'#fafbfc', oled:'#000000', seasonal:'#0c1930', 'liquid-glass':'#18191b' };
         root.dataset.theme=resolved;
         root.dataset.themeChoice=selected;
         root.dataset.color=light?'light':'dark';
         root.dataset.material='opaque';
+        root.dataset.cornerRadius=String(Number.isInteger(cornerRadius)?Math.min(40,Math.max(8,cornerRadius)):30);
         root.style.colorScheme=light?'light':'dark';
         root.style.setProperty('--launch-bg', backgrounds[resolved]);
         root.style.setProperty('--launch-fg', light ? '#14171d' : '#f5f5f5');
@@ -37,6 +38,7 @@
         transition: opacity .16s ease-out;
         user-select: none;
       }
+      html[data-theme="liquid-glass"] #splash { background:var(--launch-bg,#18191b); }
       #splash.hide { opacity: 0; pointer-events: none; }
       .sp-mark { position: relative; display: grid; place-items: center; width: 110px; height: 110px; }
       .sp-mark svg { width: 62px; color: var(--tint); filter: drop-shadow(0 5px 14px color-mix(in srgb, var(--tint) 32%, transparent)); }
@@ -66,6 +68,58 @@
       <div class="sp-brand">PLANET <span>CRAFT</span></div>
     </div>
     <div id="app"></div>
+    <script id="pc-window-startup">
+      // Available before Vue or any optional module has loaded. Stage the
+      // visible splash palette, then present the painted document once. The
+      // app can release it sooner when hydration has completed.
+      (() => {
+        const invoke = window.__TAURI__?.core?.invoke;
+        if (!invoke) return;
+        const root = document.documentElement;
+        const splashTheme = root.dataset.theme || 'dark';
+        const radius = raw => Math.min(40, Math.max(8, Number(raw) || 30));
+        const splashRadius = radius(root.dataset.cornerRadius);
+        const send = (ready, live) => {
+          const theme = live ? (root.dataset.theme || splashTheme) : splashTheme;
+          try {
+            Promise.resolve(invoke('startup_frame', {theme, dark: theme !== 'light', cornerRadius: live ? radius(root.dataset.cornerRadius) : splashRadius, ready}))
+              .catch(() => { /* Native deadline independently presents the recovery surface. */ });
+          } catch { /* Older/native-broken clients retain their original presentation path. */ }
+        };
+        send(false);
+        let requested = false, presented = false, preferLive = false, liveFallbackRequested = false, fallback;
+        function ready(live = true) {
+          if (live) {
+            preferLive = true;
+            // The Vue DOM is functional now. Hidden WebView2 can clamp its
+            // nominal 150ms timer: request a single native paint-grace timer
+            // as well, without awaiting IPC or removing the direct RAF path.
+            // Older native hosts safely ignore the optional command.
+            if (!presented && !liveFallbackRequested) {
+              liveFallbackRequested = true;
+              const theme = root.dataset.theme || splashTheme;
+              try { Promise.resolve(invoke('schedule_startup_frame', {theme, dark: theme !== 'light', cornerRadius: radius(root.dataset.cornerRadius)})).catch(() => {}); }
+              catch { /* The existing renderer and native recovery gates remain. */ }
+            }
+          }
+          if (requested) return;
+          requested = true;
+          clearTimeout(splashDeadline);
+          const finish = () => {
+            if (presented) return;
+            presented = true;
+            clearTimeout(fallback);
+            send(true, preferLive);
+          };
+          // Hidden WebView documents may throttle rAF. Never depend on its
+          // delivery: the committed DOM and CSS are already available.
+          fallback = setTimeout(finish, 150);
+          requestAnimationFrame(() => requestAnimationFrame(finish));
+        }
+        const splashDeadline = setTimeout(() => ready(false), 750);
+        window.pcStartupReady = ready;
+      })();
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

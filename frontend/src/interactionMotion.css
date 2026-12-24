@@ -166,3 +166,17 @@ body > .tooltip.glide {transition:opacity var(--pc-motion-hover) var(--pc-motion
 html[data-motion=full] .pc-shell :is(.btn:not(.icon),.tab,.pill,.inst-card,.pg,
   .cmd-footer button,.cmd-actions-item,.cc-choice,.cc-select-trigger,.lib-foot button,.lib-manage,.resume-play
 ):active:not(:disabled) { transform:none!important;scale:none!important;translate:none!important; }
+
+/* A restrained, one-shot highlight only on a real successful completion.
+   Its geometry belongs to the decorative paint, never the glyph or button. */
+[data-pc-light-burst-host]{position:relative}
+.pc-light-burst-paint{
+ position:absolute;display:block;inset:-3px;border-radius:inherit;pointer-events:none;user-select:none;z-index:1;opacity:0;
+ background:radial-gradient(ellipse at center,color-mix(in srgb,var(--color-brand,#68a9ef) 72%,white) 0%,color-mix(in srgb,var(--color-brand,#68a9ef) 38%,transparent) 40%,transparent 73%);
+ transform-origin:center;
+}
+html[data-color="light"] .pc-light-burst-paint{
+ background:radial-gradient(ellipse at center,color-mix(in srgb,var(--color-brand,#68a9ef) 68%,transparent) 0%,color-mix(in srgb,var(--color-brand,#68a9ef) 26%,transparent) 44%,transparent 73%);
+}
+html[data-pc-light-burst-enabled="false"] .pc-light-burst-paint,html[data-effects-paused="true"] .pc-light-burst-paint,html[data-paused="true"] .pc-light-burst-paint{display:none!important}
+@media (prefers-reduced-motion:reduce),(forced-colors:active){.pc-light-burst-paint{display:none!important}}

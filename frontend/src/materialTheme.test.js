@@ -10,3 +10,12 @@ test('concrete dark variants are distinct and only latest acknowledged material 
  assert.deepEqual(writes.at(-1),{enabled:false,dark:true,theme:'seasonal'});resolved.shift()('opaque');await done
  assert(seen.every(x=>x==='opaque'))
 })
+
+test('Liquid Glass accepts an actual Acrylic backdrop, not wallpaper-only Mica or an arbitrary truthy reply',async()=>{
+ for(const [theme,result,expected] of [
+  ['liquid-glass','acrylic','acrylic'],['liquid-glass','mica','opaque'],['liquid-glass','unknown','opaque'],
+  ['dark','mica','mica'],['light','acrylic','acrylic']
+ ]){
+  let mode;const queue=materialQueue(async()=>result,v=>mode=v);await queue(true,true,theme);assert.equal(mode,expected)
+ }
+})

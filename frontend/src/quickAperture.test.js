@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {normalizeAperture,validAperture,apertureFrames,surfaceShape,apertureEase,apertureContentPlacement,QUICK_SURFACE_MS} from './quickAperture.js'
+import {normalizeAperture,validAperture,apertureFrames,surfaceShape,apertureEase,surfaceProgress,apertureOpacity,apertureContentPlacement,QUICK_SURFACE_MS} from './quickAperture.js'
 test('measured quick row normalized into actual client stage',()=>{
  const a=normalizeAperture({left:20,top:330,right:820,bottom:374},{left:0,top:0,width:840,height:530},10,'library')
  assert(validAperture(a,'library'));assert(Math.abs(a.t-330/530*1000)<1e-6);assert(Math.abs(a.rx-10/840*1000)<1e-6)
- assert.equal(apertureFrames(a).length,25);assert.equal(QUICK_SURFACE_MS,700)
+ assert.equal(apertureFrames(a).length,25);assert.equal(QUICK_SURFACE_MS,390)
  const forward=apertureFrames(a),back=apertureFrames(a,true)
  assert.notEqual(forward[0].d,forward.at(-1).d);assert.notEqual(back[0].d,back.at(-1).d)
  assert.equal(back.at(-1).opacity,0);assert.equal(forward.at(-1).opacity,0)
@@ -32,6 +32,9 @@ test('reverse can retarget from its actual painted intermediate rectangle into t
  const mid=surfaceShape(a,panel,.45);const forward=apertureFrames(a,false,panel),reverse=apertureFrames(a,true,panel,mid)
  assert.equal(reverse[0].d,apertureFrames({...mid,key:'create'},false,panel)[0].d)
  assert.equal(reverse.at(-1).d,forward[0].d)
+ assert.ok(Math.abs(surfaceProgress(a,panel,mid)-apertureEase(.45))<1e-10)
+ assert.deepEqual(apertureOpacity(0),{home:1,surface:0,page:0});assert.deepEqual(apertureOpacity(1),{home:0,surface:1,page:1})
+ assert.ok(apertureOpacity(.5).home<.9&&apertureOpacity(.5).page===1)
 })
 
 test('video reference uses an exactly reversible, symmetric ease',()=>{
@@ -41,15 +44,15 @@ test('video reference uses an exactly reversible, symmetric ease',()=>{
 })
 test('actual focal content moves to the small aperture and never stretches along one axis',()=>{
  const base={left:0,top:0,width:840,height:530},pill={left:20,top:330,width:800,height:44},focus={y:.12}
- const opened=apertureContentPlacement(base,pill,focus,0,false,2)
+ const opened=apertureContentPlacement(base,pill,focus,0,2)
  assert.equal(opened.scale,1)
  assert(Math.abs(base.top+focus.y*base.height+opened.ty-(pill.top+pill.height/2))<1)
- const rest=apertureContentPlacement(base,base,focus,1,false,2)
+ const rest=apertureContentPlacement(base,base,focus,1,2)
  assert.deepEqual(rest,{scale:1,tx:0,ty:0})
  for(let i=0;i<=20;i++){
   const p=i/20,box={left:p*20,top:p*330,width:840-p*40,height:530-p*486}
-  const a=apertureContentPlacement(base,box,focus,p,true,2)
-  assert(Number.isFinite(a.tx)&&Number.isFinite(a.ty)&&a.scale>=.65&&a.scale<=1.22)
+  const a=apertureContentPlacement(base,box,focus,1-p,2)
+  assert(Number.isFinite(a.tx)&&Number.isFinite(a.ty)&&a.scale===1)
   assert(!('scaleX' in a)&&!('scaleY' in a))
  }
 })

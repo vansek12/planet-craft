@@ -14,6 +14,7 @@ function current(record){return pending.get(record.el)===record}
 function complete(record,remove=true){
  if(!current(record))return
  pending.delete(record.el);clearTimeout(record.timer)
+ if(remove&&!record.reverse)record.el.removeAttribute('data-pc-popup-moving')
  if(remove)record.done()
 }
 function track(el,done,reverse){
@@ -30,8 +31,9 @@ onBeforeUnmount(()=>{
  }
  cancelVisual(element);element=null
 })
-function present(el){element=el;el.inert=false;el.removeAttribute('aria-hidden')}
+function present(el){el.setAttribute('data-pc-popup-moving','');element=el;el.inert=false;el.removeAttribute('aria-hidden')}
 function dismiss(el){
+ el.setAttribute('data-pc-popup-moving','')
  el.inert=true
  const focused=el.ownerDocument?.activeElement;if(el.contains(focused))focused?.blur()
  el.setAttribute('aria-hidden','true')

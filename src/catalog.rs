@@ -33,6 +33,12 @@ pub struct ModHit {
     pub description: String,
     #[serde(default)]
     pub icon_url: Option<String>,
+    // Optional media already present in the existing /search payload.
+    // Older/cached responses may omit either field or explicitly send null.
+    #[serde(default)]
+    pub featured_gallery: Option<String>,
+    #[serde(default)]
+    pub gallery: Option<Vec<String>>,
     #[serde(default)]
     pub author: String,
     #[serde(default)]
@@ -600,7 +606,7 @@ pub fn list_content(dir: &Path) -> Result<Vec<ContentEntry>> {
             enabled,
         });
     }
-    out.sort_by(|a, b| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()));
+    out.sort_by_cached_key(|entry| entry.file_name.to_lowercase());
     Ok(out)
 }
 
@@ -625,12 +631,10 @@ fn sha1_file(path: &Path) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Сканирует папки mods / resourcepacks / shaderpacks сборки,
-/// считает SHA-1 файлов и определяет проекты через Modrinth API.
-pub async fn scan_installed_content(
-    client: &reqwest::Client,
-    instance_dir: &Path,
-) -> Result<ScanResult> {
+// Keep the SHA and filename semantics identical for the scan command.
+// Running this filesystem pass off the async executor lets UI IPC and
+// unrelated downloads continue while large mod files are hashed.
+fn scan_installed_hashes(instance_dir: &Path) -> Result<(HashMap<String, String>, Vec<String>)> {
     let mut hash_to_file: HashMap<String, String> = HashMap::new();
     let mut existing_files: Vec<String> = Vec::new();
 
@@ -657,6 +661,26 @@ pub async fn scan_installed_content(
             }
         }
     }
+    Ok((hash_to_file, existing_files))
+}
+
+/// Сканирует папки mods / resourcepacks / shaderpacks сборки,
+/// считает SHA-1 файлов и определяет проекты через Modrinth API.
+pub async fn scan_installed_content(
+    client: &reqwest::Client,
+    instance_dir: &Path,
+) -> Result<ScanResult> {
+    scan_installed_content_at(client, instance_dir, API).await
+}
+
+async fn scan_installed_content_at(
+    client: &reqwest::Client,
+    instance_dir: &Path,
+    api: &str,
+) -> Result<ScanResult> {
+    let owned = instance_dir.to_owned();
+    let (hash_to_file, existing_files) =
+        tokio::task::spawn_blocking(move || scan_installed_hashes(&owned)).await??;
 
     let mut detected: HashMap<String, String> = HashMap::new();
     if hash_to_file.is_empty() {
@@ -672,7 +696,7 @@ pub async fn scan_installed_content(
             "algorithm": "sha1"
         });
         if let Ok(resp) = client
-            .post(format!("{API}/version_files"))
+            .post(format!("{api}/version_files"))
             .json(&body)
             .send()
             .await
@@ -698,7 +722,7 @@ pub async fn scan_installed_content(
     for chunk in pids.chunks(100) {
         let ids_json = serde_json::to_string(chunk)?;
         if let Ok(resp) = client
-            .get(format!("{API}/projects"))
+            .get(format!("{api}/projects"))
             .query(&[("ids", ids_json.as_str())])
             .send()
             .await
@@ -802,22 +826,50 @@ fn update_loaders_for(folder: &str, loader: LoaderKind) -> Vec<&'static str> {
 }
 
 /// Проверяет обновления и совместимость для всех файлов в mods / resourcepacks / shaderpacks под указанную версию и загрузчик.
+struct LocalContentFile {
+    folder: String,
+    file_name: String,
+    enabled: bool,
+    sha1: String,
+}
+
+fn index_folder_hashes<'a>(
+    all: &'a [LocalContentFile],
+    folder: &str,
+) -> (Vec<&'a str>, HashMap<&'a str, Vec<&'a LocalContentFile>>) {
+    let mut hashes = Vec::new();
+    let mut rows = HashMap::<&str, Vec<&LocalContentFile>>::new();
+    for file in all.iter().filter(|file| file.folder == folder) {
+        let hash = file.sha1.as_str();
+        match rows.entry(hash) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                hashes.push(hash);
+                slot.insert(vec![file]);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => slot.get_mut().push(file),
+        }
+    }
+    (hashes, rows)
+}
+
 pub async fn check_content_updates(
     client: &reqwest::Client,
     instance_dir: &Path,
     version_spec: &str,
 ) -> Result<UpdateCheckResult> {
+    check_content_updates_at(client, instance_dir, version_spec, API).await
+}
+
+async fn check_content_updates_at(
+    client: &reqwest::Client,
+    instance_dir: &Path,
+    version_spec: &str,
+    api: &str,
+) -> Result<UpdateCheckResult> {
     let (game_version, loader) = parse_version_spec(version_spec)?;
 
-    struct LocalFile {
-        folder: String,
-        file_name: String,
-        enabled: bool,
-        sha1: String,
-    }
-
     let inst_owned = instance_dir.to_path_buf();
-    let all_files: Vec<LocalFile> = tokio::task::spawn_blocking(move || -> Result<Vec<LocalFile>> {
+    let all_files: Vec<LocalContentFile> = tokio::task::spawn_blocking(move || -> Result<Vec<LocalContentFile>> {
         let mut out = Vec::new();
         for sub in ["mods", "resourcepacks", "shaderpacks"] {
             let dir = inst_owned.join(sub);
@@ -838,7 +890,7 @@ pub async fn check_content_updates(
                     continue;
                 }
                 if let Ok(h) = sha1_file(&entry.path()) {
-                    out.push(LocalFile {
+                    out.push(LocalContentFile {
                         folder: sub.to_string(),
                         file_name: name,
                         enabled,
@@ -867,7 +919,7 @@ pub async fn check_content_updates(
     let mut current_by_hash: HashMap<String, CurrentVersionMeta> = HashMap::new();
     for chunk in all_hashes.chunks(100) {
         let body = serde_json::json!({ "hashes": chunk, "algorithm": "sha1" });
-        if let Ok(resp) = client.post(format!("{API}/version_files")).json(&body).send().await {
+        if let Ok(resp) = client.post(format!("{api}/version_files")).json(&body).send().await {
             if let Ok(ok_resp) = resp.error_for_status() {
                 if let Ok(map) = ok_resp.json::<HashMap<String, CurrentVersionMeta>>().await {
                     for (h, v) in map {
@@ -898,12 +950,11 @@ pub async fn check_content_updates(
     let mut supported_hashes: HashSet<String> = HashSet::new();
 
     for sub in ["mods", "resourcepacks", "shaderpacks"] {
-        let group: Vec<&LocalFile> = all_files.iter().filter(|f| f.folder == sub).collect();
-        if group.is_empty() {
+        let (hashes, files_by_hash) = index_folder_hashes(&all_files, sub);
+        if hashes.is_empty() {
             continue;
         }
         let loaders = update_loaders_for(sub, loader);
-        let hashes: Vec<&str> = group.iter().map(|f| f.sha1.as_str()).collect();
 
         for chunk in hashes.chunks(100) {
             let body = serde_json::json!({
@@ -913,7 +964,7 @@ pub async fn check_content_updates(
                 "game_versions": [game_version],
             });
             let Ok(resp) = client
-                .post(format!("{API}/version_files/update"))
+                .post(format!("{api}/version_files/update"))
                 .json(&body)
                 .send()
                 .await
@@ -935,7 +986,7 @@ pub async fn check_content_updates(
                 if file.hashes.sha1 == old_hash {
                     continue;
                 }
-                for lf in group.iter().filter(|f| f.sha1 == old_hash) {
+                for lf in files_by_hash.get(old_hash.as_str()).into_iter().flatten() {
                     pending.push(PendingUpdate {
                         folder: lf.folder.clone(),
                         old_file: lf.file_name.clone(),
@@ -957,7 +1008,7 @@ pub async fn check_content_updates(
     }
 
     struct PendingIncompat<'a> {
-        file: &'a LocalFile,
+        file: &'a LocalContentFile,
         project_id: String,
         current_version: String,
     }
@@ -998,7 +1049,7 @@ pub async fn check_content_updates(
     for chunk in pids.chunks(100) {
         let ids_json = serde_json::to_string(chunk)?;
         if let Ok(resp) = client
-            .get(format!("{API}/projects"))
+            .get(format!("{api}/projects"))
             .query(&[("ids", ids_json.as_str())])
             .send()
             .await
@@ -1814,17 +1865,13 @@ pub struct MissingDep {
     pub required_by: Vec<String>,
 }
 
-pub async fn check_missing_deps(
-    client: &reqwest::Client,
-    instance_dir: &Path,
-    version_spec: Option<&str>,
-) -> Result<Vec<MissingDep>> {
-    let mods_dir = instance_dir.join("mods");
+fn active_mod_hashes(mods_dir: &Path) -> Result<Vec<String>> {
     if !mods_dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut hashes = Vec::new();
-    for entry in std::fs::read_dir(&mods_dir)? {
+    let mut seen = HashSet::new();
+    for entry in std::fs::read_dir(mods_dir)? {
         let entry = entry?;
         let meta = entry.metadata()?;
         if !meta.is_file() {
@@ -1835,9 +1882,21 @@ pub async fn check_missing_deps(
             continue;
         }
         if let Ok(h) = sha1_file(&entry.path()) {
-            hashes.push(h);
+            if seen.insert(h.clone()) {
+                hashes.push(h);
+            }
         }
     }
+    Ok(hashes)
+}
+
+pub async fn check_missing_deps(
+    client: &reqwest::Client,
+    instance_dir: &Path,
+    version_spec: Option<&str>,
+) -> Result<Vec<MissingDep>> {
+    let mods_dir = instance_dir.join("mods");
+    let hashes = tokio::task::spawn_blocking(move || active_mod_hashes(&mods_dir)).await??;
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
@@ -2064,5 +2123,178 @@ mod pack_tests {
         fs::write(root.join("old/mods/user.jar"), "old").unwrap();
         assert!(crate::live_packs::replace(&root.join("old"), &root.join("new"), &root.join("backup"), &["mods", "missing"]).is_err());
         assert!(root.join("old/mods/user.jar").exists());
+    }
+}
+
+#[cfg(test)]
+mod search_media_tests {
+    use super::*;
+    #[test]
+    fn search_media_survives_without_requiring_new_fields() {
+        let response = serde_json::json!({"hits":[
+            {"slug":"with-media","title":"With","description":"","icon_url":"https://cdn.modrinth.com/icon.png",
+             "featured_gallery":"https://cdn.modrinth.com/featured.png",
+             "gallery":["https://cdn.modrinth.com/gallery.png"]},
+            {"slug":"old-hit","title":"Old","description":"","icon_url":null},
+            {"slug":"null-hit","title":"Null","description":"","featured_gallery":null,"gallery":null}
+        ],"total_hits":3});
+        let parsed: SearchResponse = serde_json::from_value(response).unwrap();
+        let exported = serde_json::to_value(parsed).unwrap();
+        assert_eq!(exported["hits"][0]["featured_gallery"], "https://cdn.modrinth.com/featured.png");
+        assert_eq!(exported["hits"][0]["gallery"][0], "https://cdn.modrinth.com/gallery.png");
+        assert!(exported["hits"][1]["featured_gallery"].is_null());
+        assert!(exported["hits"][2]["gallery"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod optimization_tests {
+    use super::*;
+    use std::{fs, time::Instant};
+    use tokio::{io::{AsyncReadExt,AsyncWriteExt}, net::TcpListener};
+
+    // The production scan and update functions accept their official API
+    // endpoint through private helpers. Use a disposable loopback response
+    // instead, counting actual unique hashes sent and the returned local rows.
+    #[tokio::test]
+    async fn optimization_catalog_batches_unique_hashes_without_losing_aliases() {
+        let temp=tempfile::tempdir().unwrap();
+        let mods=temp.path().join("mods");
+        fs::create_dir(&mods).unwrap();
+        let payload=b"fixture installed mod";
+        let old_hash=sha1_bytes(payload);
+        let new_hash=sha1_bytes(b"fixture update release");
+        const FILES:usize=221;
+        for i in 0..FILES {
+            let suffix=if i%2==0{".jar"}else{".jar.disabled"};
+            fs::write(mods.join(format!("fixture-{i:03}{suffix}")),payload).unwrap();
+        }
+        fs::write(mods.join("ignored.txt"),b"ignored").unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api=format!("http://{}",listener.local_addr().unwrap());
+        let update_requests=Arc::new(AtomicUsize::new(0));
+        let update_keys=Arc::new(AtomicUsize::new(0));
+        let server_requests=update_requests.clone();
+        let server_keys=update_keys.clone();
+        let (old,new)=(old_hash.clone(),new_hash.clone());
+        let server=tokio::spawn(async move {
+            while let Ok((mut socket,_))=listener.accept().await {
+                let (old,new,requests,keys)=(old.clone(),new.clone(),server_requests.clone(),server_keys.clone());
+                tokio::spawn(async move {
+                    let mut request=Vec::<u8>::new();
+                    let mut buf=[0u8;4096];
+                    let (header_end,content_len)=loop {
+                        if let Some(at)=request.windows(4).position(|w|w==b"\r\n\r\n") {
+                            let len=String::from_utf8_lossy(&request[..at]).lines().find_map(|line|{
+                                let (key,value)=line.split_once(':')?;
+                                if key.eq_ignore_ascii_case("content-length"){value.trim().parse::<usize>().ok()}else{None}
+                            }).unwrap_or(0);
+                            break (at+4,len);
+                        }
+                        let n=socket.read(&mut buf).await.unwrap_or(0);
+                        if n==0||request.len()+n>1024*1024{return;}request.extend_from_slice(&buf[..n]);
+                    };
+                    while request.len()<header_end+content_len{
+                        let n=socket.read(&mut buf).await.unwrap_or(0);
+                        if n==0{return;}request.extend_from_slice(&buf[..n]);
+                    }
+                    let target=String::from_utf8_lossy(&request[..header_end]).split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let mut status="200 OK";
+                    let response=if target=="/version_files/update" {
+                        let body:serde_json::Value=serde_json::from_slice(&request[header_end..header_end+content_len]).unwrap();
+                        let count=body["hashes"].as_array().unwrap().len();
+                        requests.fetch_add(1,Ordering::Relaxed);keys.fetch_add(count,Ordering::Relaxed);
+                        // Preserve original Modrinth loader/game-version request contract.
+                        assert_eq!(body["algorithm"],"sha1");
+                        assert!(body["loaders"].as_array().unwrap().iter().any(|v|v=="fabric"));
+                        assert_eq!(body["game_versions"][0],"1.21.4");
+                        serde_json::json!({(old):{"id":"fixture-version","project_id":"fixture-id","version_number":"2","name":"Update","files":[{"url":"https://example.invalid/update.jar","filename":"update.jar","primary":true,"hashes":{"sha1":new}}]}})
+                    }else if target=="/version_files" {
+                        serde_json::json!({(old):{"project_id":"fixture-id","version_number":"1","game_versions":["1.21.4"]}})
+                    }else if target.starts_with("/projects?") {
+                        serde_json::json!([{"id":"fixture-id","slug":"fixture-slug","title":"Fixture"}])
+                    }else{
+                        status="404 Not Found";serde_json::Value::Null
+                    }.to_string();
+                    let header=format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",response.len());
+                    let _=socket.write_all(header.as_bytes()).await;
+                    let _=socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let client=reqwest::Client::builder().no_proxy().build().unwrap();
+        let scan=scan_installed_content_at(&client,temp.path(),&api).await.unwrap();
+        assert_eq!(scan.existing_files.len(),FILES);
+        assert!(scan.detected.contains_key("fixture-slug"));
+        let start=Instant::now();
+        let updated=check_content_updates_at(&client,temp.path(),"1.21.4-fabric",&api).await.unwrap();
+        let elapsed=start.elapsed();
+        assert!(updated.incompatible.is_empty());
+        assert_eq!(updated.updates.len(),FILES,"every local enabled/disabled alias once");
+        assert_eq!(updated.updates.iter().filter(|u|u.enabled).count(),(FILES+1)/2);
+        assert!(updated.updates.iter().all(|u|u.old_hash==old_hash&&u.sha1==new_hash&&u.slug=="fixture-slug"&&u.old_version_number=="1"));
+        assert_eq!(updated.updates.iter().map(|u|&u.old_file).collect::<HashSet<_>>().len(),FILES);
+        let old_chunks=FILES.div_ceil(100);
+        assert_eq!(update_requests.load(Ordering::Relaxed),1);
+        assert_eq!(update_keys.load(Ordering::Relaxed),1);
+        assert_eq!(active_mod_hashes(&mods).unwrap(),vec![old_hash]);
+        let listed=list_content(&mods).unwrap();
+        assert_eq!(listed.len(),FILES);
+        assert!(listed.windows(2).all(|pair|pair[0].file_name.to_lowercase()<=pair[1].file_name.to_lowercase()));
+        println!("catalog aliases: {old_chunks}→1 update requests, {FILES}→1 SHA keys, {FILES} distinct real local rows; optimized loopback update {:?}",elapsed);
+        server.abort();
+    }
+
+    #[test]
+    fn optimization_catalog_hash_matching_bench() {
+        // Old implementation: one linear group scan per remote hash.
+        // New index: once per local file, then direct lookups for the same
+        // hashes. All aliases, including disabled, must still be represented.
+        let files=(0..4000).map(|i|LocalContentFile {
+            folder:"mods".to_owned(), file_name:format!("file-{i}.jar"),
+            enabled:i%2==0,sha1:format!("{:040x}",i/2),
+        }).collect::<Vec<_>>();
+        let query=(0..2000).map(|i|format!("{i:040x}")).collect::<Vec<_>>();
+        let start=Instant::now();
+        let before:usize=query.iter().map(|hash|files.iter().filter(|f|f.sha1==*hash).count()).sum();
+        let old=start.elapsed();
+        let start=Instant::now();
+        let (hashes,index)=index_folder_hashes(&files,"mods");
+        let after:usize=query.iter().map(|hash|index.get(hash.as_str()).map_or(0,Vec::len)).sum();
+        let new=start.elapsed();
+        assert_eq!(before,after);assert_eq!(after,files.len());assert_eq!(hashes.len(),query.len());
+        println!("catalog matching 8,000,000 string comparisons→4,000 inserts + 2,000 lookups: {:?}→{:?}",old,new);
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn optimization_hash_scan_keeps_async_executor_responsive() {
+        let root=tempfile::tempdir().unwrap();
+        let mods=root.path().join("mods");fs::create_dir(&mods).unwrap();
+        for i in 0..24u8 {
+            fs::write(mods.join(format!("file-{i}.jar")),vec![i;1024*1024]).unwrap();
+        }
+        let ticks=Arc::new(AtomicUsize::new(0));let running=ticks.clone();
+        let ticker=tokio::spawn(async move {loop{
+            tokio::task::yield_now().await;
+            running.fetch_add(1,Ordering::Relaxed);
+        }});
+        tokio::task::yield_now().await;
+        let start=Instant::now();
+        let before_tick=ticks.load(Ordering::Relaxed);
+        let before=scan_installed_hashes(root.path()).unwrap();
+        let old=start.elapsed();
+        let blocked=ticks.load(Ordering::Relaxed)-before_tick;
+        let start=Instant::now();
+        let before_tick=ticks.load(Ordering::Relaxed);
+        let owned=root.path().to_owned();
+        let after=tokio::task::spawn_blocking(move||scan_installed_hashes(&owned)).await.unwrap().unwrap();
+        let new=start.elapsed();
+        let responsive=ticks.load(Ordering::Relaxed)-before_tick;
+        ticker.abort();
+        assert_eq!(before.0,after.0);
+        let mut a=before.1;let mut b=after.1;a.sort();b.sort();assert_eq!(a,b);
+        assert_eq!(blocked,0,"old synchronous scan starves its runtime worker");
+        assert!(responsive>0,"new local scan lets other async IPC/network work run");
+        println!("24MiB warm fixture SHA scanning: {:?}→{:?} elapsed, async executor scheduling ticks while hashing {blocked}→{responsive}",old,new);
     }
 }

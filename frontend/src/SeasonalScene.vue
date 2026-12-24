@@ -143,6 +143,9 @@ const particles = Array.from({ length: 14 }, (_, index) => ({
   to { transform: translate(var(--drift), var(--fall, 135px)) scale(1.05); opacity: 0; }
 }
 
+:global(html[data-pc-inactive=true] .seasonal-scene.scene-animated .scene-particle),
+:global(html[data-paused=true] .seasonal-scene.scene-animated .scene-particle),
+:global(html[data-effects-paused=true] .seasonal-scene.scene-animated .scene-particle) { animation: none; top: var(--y); }
 @media (prefers-reduced-motion: reduce) {
   .scene-animated .scene-particle { animation: none; top: var(--y); }
 }

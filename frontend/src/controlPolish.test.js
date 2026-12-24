@@ -16,7 +16,7 @@ function compile(name){
 }
 async function loadComponent(name){
  const motion='data:text/javascript,export const slideSelection=()=>{},disposeMotionContainer=()=>{},revealInteraction=()=>{},cancelInteraction=()=>{},installInteractiveFeedback=()=>()=>{}'
- const src=compile(name).replace(/^import ['"].+\.css['"];?\s*$/gm,'').replace(/from (['"])(vue|lucide-vue-next|\.\/controlColor\.js|\.\/controlFieldUtils\.js|\.\/interactionMotion\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec.endsWith('interactionMotion.js')?motion:import.meta.resolve(spec)))
+ const src=compile(name).replace(/^import ['"].+\.css['"];?\s*$/gm,'').replace(/from (['"])(vue|lucide-vue-next|\.\/controlColor\.js|\.\/controlFieldUtils\.js|\.\/interactionMotion\.js|\.\/hotkeys\.js|\.\/controlRangePolish\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec.endsWith('interactionMotion.js')?motion:import.meta.resolve(spec)))
  return (await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'))).default
 }
 const event=(key,extras={})=>({key,...extras,preventDefault(){this.defaultPrevented=true},stopPropagation(){this.stopped=true}})
@@ -31,7 +31,7 @@ test('both local/global metadata search real description words and omit unavaila
  assert.ok(searchSettings('frosting',{theme:'liquid-glass'}).some(r=>r.key==='glassMatte'))
  assert.equal(settingSearchTerms('rpcDemo',{discordRpc:false}),null)
  assert.ok(searchSettings('local preview',{discordRpc:true}).some(r=>r.key==='rpcDemo'))
- assert.equal(settingSearchTerms('customBgTitle',{}),null)
+ assert.ok(settingSearchTerms('customBgTitle',{}).includes('background'))
  assert.ok(settingSearchTerms('appDirTitle',{}).includes('files are not moved')||settingSearchTerms('appDirTitle',{}).includes('не переносятся'))
 })
 

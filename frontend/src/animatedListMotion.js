@@ -1,7 +1,7 @@
 // App-internal animated visibility for the launcher's real keyed lists.
 // Behavioural reference: React Bits AnimatedList (https://reactbits.dev/components/animated-list).
 // Independent implementation; no React code, sample data, styling, or new selection model.
-import {disposeMotionContainer,reconcileMotionRows,revealListRowVisibility} from './interactionMotion.js'
+import {disposeMotionContainer,reconcileMotionRows,revealListRowVisibility,warmMotionFonts} from './interactionMotion.js'
 
 const KEY='data-motion-key'
 const THRESHOLD=.28
@@ -20,6 +20,7 @@ export function createAnimatedListMotion({
 }={}) {
   let owner=null,observer=null,rows=new Map(),nodes=new Map(),observed=new Set(),generation=0,ended=false
   const seen=new Set(),animations=new Map()
+  let waitingFontSet=null,measured=false,currentClip=null,largeFallback=false
 
   function settle(row){
     const animation=animations.get(row)
@@ -41,7 +42,7 @@ export function createAnimatedListMotion({
     if(row&&nodes.has(row))settle(row)
   }
   function leave(){
-    generation++
+    generation++;waitingFontSet=null;measured=false;currentClip=null;largeFallback=false
     try{observer?.disconnect()}catch{}
     observer=null;observed.clear()
     for(const row of [...animations.keys()])settle(row)
@@ -55,6 +56,26 @@ export function createAnimatedListMotion({
   }
   function delivered(entries,stamp){
     if(ended||stamp!==generation||!owner?.isConnected)return
+    // A view can be the first consumer of a lazily loaded face. An initial
+    // intersection during loading isn't a completed entrance. Re-observe the
+    // current rows after fonts settle; don't replay stale geometry meanwhile.
+    const doc=owner.ownerDocument
+    if(!warmMotionFonts(doc)&&doc.fonts?.ready){
+      const ready=doc.fonts.ready
+      if(waitingFontSet!==ready){
+        waitingFontSet=ready
+        Promise.resolve(ready).then(()=>{
+          if(ended||stamp!==generation||waitingFontSet!==ready||!observer)return
+          waitingFontSet=null
+          for(const row of observed){observer.unobserve(row);observer.observe(row)}
+        },()=>{if(waitingFontSet===ready)waitingFontSet=null})
+      }
+      return
+    }
+    if(!measured){
+      measured=true
+      reconcile(owner,{keyAttr:KEY,structural:false,entry:false,clipRoot:currentClip||owner})
+    }
     const visible=[],latest=new Map()
     // The browser may batch enter then exit for one row. Use its last report.
     for(const entry of entries)latest.set(entry.target,entry)
@@ -70,11 +91,11 @@ export function createAnimatedListMotion({
       // Already on-screen while motion is disabled/hidden: leave it at rest.
       // Don't replay it merely because a setting or selection changes.
       if(row.closest?.('[inert],[aria-hidden=true]')||row.hasAttribute('data-pc-list-static'))continue
-      visible.push({row,top:entry.boundingClientRect?.top||0,left:entry.boundingClientRect?.left||0})
+      visible.push({row,direction:entry.rootBounds && entry.boundingClientRect?.top < entry.rootBounds.top+entry.rootBounds.height*.45 ? -1 : 1,top:entry.boundingClientRect?.top||0,left:entry.boundingClientRect?.left||0})
     }
     visible.sort((a,b)=>a.top-b.top||a.left-b.left)
     for(const [index,{row}] of visible.slice(0,MAX_REVEALED).entries()){
-      const animation=reveal(row,{index})
+      const animation=reveal(row,{index,direction:visible[index].direction})
       if(!animation)continue
       animations.set(row,animation)
       const forget=()=>{if(animations.get(row)===animation)animations.delete(row)}
@@ -92,21 +113,28 @@ export function createAnimatedListMotion({
       }
     }
     if(!owner)return
-    // Reorder only, no duplicate enter: the visibility gate below owns entry.
-    reconcile(owner,{keyAttr:KEY,structural,entry:false,clipRoot})
+    currentClip=clipRoot
     const elements=owner.querySelectorAll('['+KEY+']')
-    // Avoid unbounded observer registration for unusually huge installations.
-    // The full ordinary list remains visible and usable in this fallback.
+    // Check the existing safety cap before scanning all rows into a second
+    // motion map. Oversized lists are still fully rendered and actionable.
     if(elements.length>MAX_OBSERVED){
-      observer?.disconnect();observer=null;generation++;observed.clear()
-      for(const row of [...animations.keys()])settle(row)
-      rows.clear();nodes.clear()
+      if(!largeFallback){
+        observer?.disconnect();observer=null;generation++;observed.clear();waitingFontSet=null;measured=false
+        for(const row of [...animations.keys()])settle(row)
+        rows.clear();nodes.clear();dispose(owner)
+      }
+      largeFallback=true
       return
     }
+    largeFallback=false
+    // Reuse the same DOM collection for keyed geometry and visibility.
+    // If fonts were already ready, the first intersection needn't repeat
+    // the initial layout baseline.
+    if(reconcile(owner,{keyAttr:KEY,structural,entry:false,clipRoot,elements})===true)measured=true
     const next=new Map(),nextNodes=new Map()
     for(const row of elements){
       const key=row.getAttribute(KEY)
-      if(key==null||next.has(key)||row.hasAttribute('data-pc-list-static'))continue
+      if(key==null||next.has(key)||row.hasAttribute('data-pc-list-leaving')||row.hasAttribute('data-pc-list-static'))continue
       next.set(key,row);nextNodes.set(row,key)
     }
     for(const [row,key] of nodes)if(nextNodes.get(row)!==key){

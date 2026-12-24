@@ -1,0 +1,83 @@
+// Synthetic authenticated live-pack protocol. There is NO real WebSocket,
+// account, native file operation or third-party network in this browser test.
+const OLD='a'.repeat(32),NEW='b'.repeat(32),TOKEN='c'.repeat(48),LOGIN='fixture-owner',ENDPOINT='ws://127.0.0.1:19091/',HTTP='http://127.0.0.1:19091'
+export function setupLivePackFixture(snapshot,modeOnly=false){
+ Object.assign(snapshot.settings,{friendsServer:ENDPOINT,pcAccountEndpoint:ENDPOINT,pcLogin:LOGIN,pcToken:TOKEN,pcAccountV2:true})
+ snapshot.instances[0].livePack={id:OLD,endpoint:HTTP,login:LOGIN,revision:3,dirty:0,role:'owner'}
+ const old={id:OLD,invite:'d'.repeat(48),name:snapshot.instances[0].name,version:snapshot.instances[0].version,loader:snapshot.instances[0].loader,role:'owner',revision:3,snapshotAvailable:true,storageWritable:true,members:[]};let candidate=null,socket=null
+ const requests=[],state={mode:'missing',local:{files:3,bytes:1024},uploadMode:'ok',clientKey:null,created:0,old,requests}
+ if(modeOnly){candidate={...old,id:NEW,invite:'e'.repeat(48),revision:1,snapshotAvailable:true};snapshot.instances[0].livePack.id=NEW;snapshot.instances[0].livePack.revision=1;state.mode='valid';state.created=1;}
+ const byId=id=>id===OLD?old:id===NEW?candidate:null
+ const history=pack=>[{revision:pack.revision,author:LOGIN,timestamp:1000,bytes:1024}]
+ const fail=(socket,m,error)=>socket.receive({t:'live_response',request:m.request,error})
+ function handle(ws,m){
+  if(m.t==='auth_token'){if(m.login!==LOGIN||m.token!==TOKEN)throw Error('wrong synthetic identity');ws.receive({t:'state',friends:[],requests:[],inbox:[],onlineCount:1});return}
+  if(!m.t?.startsWith('live_'))return;requests.push({type:m.t,id:m.id,clientKey:m.clientKey})
+  if(state.mode==='timeout')return
+  if(state.mode==='storage'){fail(ws,m,'LIVE_STORAGE_UNAVAILABLE');return}
+  if(m.t==='live_create'){
+   if(!/^[\w-]{1,64}$/.test(m.clientKey||'')){fail(ws,m,'LIVE_RESPONSE_INVALID');return}
+   if(!candidate){candidate={...old,id:NEW,invite:'e'.repeat(48),revision:0,snapshotAvailable:false,members:[]};state.created++;state.clientKey=m.clientKey}
+   if(state.clientKey!==m.clientKey)throw Error('recovery keys differ');ws.receive({t:'live_response',request:m.request,pack:structuredClone(candidate)});return
+  }
+  if(m.id===OLD&&state.mode==='missing'){fail(ws,m,'LIVE_PACK_MISSING');return}
+  const pack=byId(m.id);if(!pack){fail(ws,m,'LIVE_PACK_MISSING');return}
+  if(m.t==='live_history')ws.receive({t:'live_response',request:m.request,pack:{...structuredClone(pack),history:state.mode==='malformedHistory'?undefined:history(pack)}})
+  else if(m.t==='live_status')ws.receive({t:'live_response',request:m.request,pack:structuredClone(pack)})
+  else throw Error('unexpected fixture live request '+m.t)
+ }
+ class FixtureSocket {
+  static OPEN=1;static CLOSED=3;
+  constructor(url){if(url!==ENDPOINT)throw Error('external socket refused');this.url=url;this.readyState=0;socket=this;setTimeout(()=>{if(this.readyState===3)return;if(state.mode==='offline'){this.readyState=3;this.onerror?.();return}this.readyState=1;this.onopen?.()},12)}
+  send(raw){if(this.readyState!==1)throw Error('offline');handle(this,JSON.parse(raw))}
+  receive(value){setTimeout(()=>{if(this.readyState===1)this.onmessage?.({data:JSON.stringify(value)})},55)}
+  close(){this.readyState=3;this.onclose?.()}
+ }
+ state.install=()=>{window.WebSocket=FixtureSocket};state.disconnect=()=>{state.mode='offline';socket?.close()};state.online=()=>socket?.readyState===1;state.setCandidateRevision=n=>{candidate.revision=n;};state.pushRemote=()=>{if(!candidate)throw Error('missing fixture candidate');candidate.revision++;candidate.snapshotAvailable=true;socket?.receive({t:'live_changed',pack:structuredClone(candidate)});};state.apply=a=>{const t=a.transfer,p=byId(t.packId);if(!p||t.instanceId!=='fixture-a'||t.revision!==p.revision||t.login!==LOGIN||t.token!==TOKEN)throw Error('unsafe fixture apply');return 'fixture-backup-revision-'+p.revision;};
+ state.inspect=(a)=>{if(a.instanceId!=='fixture-a')throw Error('wrong synthetic instance');return structuredClone(state.local)};
+ state.publish=(a)=>{const t=a.transfer,p=byId(t.packId);if(!p||t.instanceId!=='fixture-a'||t.login!==LOGIN||t.token!==TOKEN||t.endpoint!==HTTP||t.revision!==p.revision||t.requireExisting!==true)throw Error('unsafe fixture publication');if(t.packId===NEW&&!t.requireNonEmpty)throw Error('recovery requires nonempty');if(state.uploadMode==='failBefore')throw Error('LIVE_TRANSFER_NETWORK');p.revision++;p.snapshotAvailable=true;if(state.uploadMode==='lostAck')throw Error('LIVE_TRANSFER_TIMEOUT');return structuredClone(p)};
+ return state
+}
+export async function verifyLivePack({q,all,visible,button,check,wait,delay,click,manage,options,esc,countOf,getSnapshot,backend,errors,unknown,blockedNet,remount,modeOnly=false}){
+ const status=()=>q('[data-live-action-status]'),sText=()=>status()?.textContent||'',errText=()=>q('.instance-page .target-banner.warn[role=alert]')?.textContent||''
+ const old=()=>getSnapshot().instances.find(i=>i.id==='fixture-a').livePack.id,counts=type=>backend.requests.filter(r=>r.type===type).length
+ const press=async(sel)=>click(await wait(()=>visible(sel)&&!q(sel).disabled&&q(sel),'enabled '+sel));
+ const complete=async(state,txt)=>wait(()=>status()?.dataset.state===state&&sText().includes(txt),'action feedback '+state+' '+txt,3500)
+ const historyModal=()=>visible('[data-live-history-dialog]'),closeHistory=async()=>{esc(q('[data-live-history-dialog] button'));await wait(()=>!historyModal(),'history dismissed')}
+ const confirm=()=>visible('.safety-layer'),confirmButton=text=>button('.safety-layer button',text)
+ await manage('Fixture Alpine');await options();
+ if(!modeOnly){await wait(()=>errText().includes('not found on the server'),'initial missing metadata')
+ check(old()===OLD,'original linked pack persists on missing server');check(all('[data-live-action-status]').length===1&&!q('.toasts')?.textContent.includes('not found on the server'),'single inline missing status; no duplicate toast')
+ let n=counts('live_status');await press('[data-live-retry]');check(status()?.dataset.state==='pending','Retry displays progress immediately');await complete('error','not found on the server');check(counts('live_status')===n+1,'Retry actually queries server')
+ n=counts('live_status');await press('[data-live-sync]');await complete('error','not found on the server');check(counts('live_status')===n+1&&countOf('publish_live_pack')===0,'Sync retries metadata, never publishes missing pack')
+ await press('[data-live-history]');await wait(()=>historyModal()?.textContent.includes('not found on the server'),'History missing error');check(!historyModal().textContent.includes('Snapshots appear'),'missing history is not fabricated empty data');await closeHistory()
+ check(q('[data-live-publish]').textContent.includes('Create a new shared pack'),'explicit recovery action in missing owner mode');await press('[data-live-publish]');await wait(confirm,'explicit confirmation');check(confirm().textContent.includes('NEW private shared pack')&&confirm().textContent.includes('history and members will not be restored'),'truthful recovery warning');await click(confirmButton('Cancel'));await complete('info','cancelled');check(counts('live_create')===0&&countOf('publish_live_pack')===0&&old()===OLD,'cancel leaves old link and no server writes')
+ backend.local={files:0,bytes:0};await press('[data-live-publish]');await complete('error','no recoverable files');check(!confirm()&&counts('live_create')===0,'empty local source blocks create');backend.local={files:3,bytes:1024}
+ backend.mode='storage';await press('[data-live-publish]');await complete('error','Persistent shared-pack storage is unavailable');check(!confirm()&&counts('live_create')===0,'storage outage is not mistaken for deleted pack')
+ backend.mode='valid';await press('[data-live-sync]');await complete('success','up to date');check(!errText(),'fresh valid status clears terminal diagnosis')
+ await press('[data-live-history]');await wait(()=>historyModal()?.textContent.includes('#3'),'real history');check(historyModal().textContent.includes('fixture-owner'),'actual returned server revision and author');await closeHistory()
+ backend.mode='malformedHistory';await press('[data-live-history]');await wait(()=>historyModal()?.textContent.includes('invalid shared-pack data'),'malformed history guarded');await closeHistory();backend.mode='valid'
+ backend.old.snapshotAvailable=false;await press('[data-live-sync]');await complete('error','snapshot');const before=countOf('publish_live_pack');await press('[data-live-publish]');await complete('success','published');await wait(()=>getSnapshot().instances[0].livePack.revision===4,'same-id publication persisted');check(countOf('publish_live_pack')===before+1&&counts('live_create')===0&&old()===OLD&&backend.old.snapshotAvailable,'missing blob republished exact revision into same ID')
+ backend.mode='timeout';await press('[data-live-sync]');check(status()?.dataset.state==='pending','timeout has visible pending state');await wait(()=>status()?.dataset.state==='error'&&sText().includes('did not respond'),'server timeout visible',12500);backend.mode='valid';await press('[data-live-sync]');await complete('success','up to date');check(!errText(),'timeout can recover on retry')
+ backend.disconnect();await delay(60);const offlineN=counts('live_status');await press('[data-live-sync]');await complete('error','unreachable');check(counts('live_status')===offlineN,'offline action gives immediate reason without stale socket');backend.mode='missing';await wait(()=>backend.online(),'synthetic reconnect',5000);await wait(()=>errText().includes('not found on the server'),'reconnect identifies missing')
+ // First confirmed synthetic recovery upload fails before writing. Retain the
+ // old link and persisted receipt; a second attempt uses the same server ID.
+ backend.uploadMode='failBefore';await press('[data-live-publish]');await wait(confirm,'recovery confirm after reconnect');await click(confirmButton('Create a new shared pack'));await complete('error','unreachable');await wait(()=>getSnapshot().instances[0].liveRecoveryReceipt?.uploadStarted,'durable recovery receipt');check(old()===OLD&&backend.created===1,'failed upload preserves old link; only one distinct new metadata record')
+ backend.uploadMode='lostAck';await press('[data-live-publish]');await wait(confirm,'explicit retry confirmation');await click(confirmButton('Create a new shared pack'));await complete('success','new shared pack was published');await wait(()=>old()===NEW,'verified new linkage persisted');check(backend.created===1&&counts('live_create')===2&&!getSnapshot().instances[0].liveRecoveryReceipt,'idempotent recovery reconciles lost PUT ack and commits only verified snapshot');check(q('[data-live-action-status]').textContent.includes('Copy the new invitation code'),'new invite action available');check(countOf('apply_live_pack')===0&&countOf('delete_instance_dir')===0,'no local apply/delete in recovery');
+ }else await wait(()=>backend.online()&&!q('[data-live-mode-toggle]')?.disabled,'existing share ready');
+ const mode=()=>q('[data-live-mode-toggle]'),stored=()=>getSnapshot().instances.find(i=>i.id==='fixture-a');
+ check(mode()?.getAttribute('aria-checked')==='true','linked instance ON by default');let beforePause=backend.requests.length,uploads=countOf('publish_live_pack');await click(mode());await wait(()=>mode()?.getAttribute('aria-checked')==='false'&&stored().sharedEnabled===false,'OFF saved');check(stored().livePack.id===NEW&&stored().livePack.revision===1&&stored().liveReviewRequired===true&&!q('[data-live-sync]')&&!q('[data-live-history]')&&!q('[data-live-publish]'),'OFF retains link/revision and hides all server actions');check(backend.requests.length===beforePause&&countOf('publish_live_pack')===uploads,'OFF did not send any request or upload');
+ await remount();await manage('Fixture Alpine');await options();await wait(()=>mode()?.getAttribute('aria-checked')==='false'&&backend.online(),'local mode restored after remount');await delay(600);check(backend.requests.length===beforePause&&stored().livePack.id===NEW,'initial reconnect skips paused pack');
+ backend.pushRemote();await delay(150);check(backend.requests.length===beforePause&&stored().livePack.revision===1,'remote broadcast cannot sync/update paused instance');
+ // Actual version settings can be edited locally, including commit; keep the
+ // synthetic pack's server version unchanged to test the later guard.
+ const version=q('select[aria-label="Minecraft version"]');await wait(()=>!version.disabled&&Array.from(version.options).some(o=>o.value==='1.19.4'),'local version editor enabled');version.value='1.19.4';version.dispatchEvent(new Event('change',{bubbles:true}));await delay(30);const versionCard=version.closest('.opt-card');const apply=await wait(()=>button('.btn','Apply changes',versionCard)||button('.instance-page button','Apply changes'),'local Apply changes control: '+versionCard?.textContent?.slice(0,200));const backs=all('input[type=checkbox]',versionCard);if(backs.at(-1)?.checked)await click(backs.at(-1),'local backup opt-out');await wait(()=>!apply.disabled,'local apply enabled');await click(apply,'apply local version');await wait(()=>stored().version==='1.19.4','local edit durably saved');check(stored().livePack.id===NEW&&stored().liveReviewRequired&&backend.requests.length===beforePause,'local version edit does not touch remote link');
+ await wait(()=>mode()&&!mode().disabled,'toggle enabled after local save');await click(mode(),'enable after saved local edit');await wait(()=>mode()?.getAttribute('aria-checked')==='true'&&stored().sharedEnabled===true,'ON saved');await delay(750);check(backend.requests.length===beforePause&&countOf('publish_live_pack')===uploads&&stored().version==='1.19.4'&&stored().livePack.revision===1,'ON does not automatically read/write or overwrite local edits');
+ await press('[data-live-sync]');check(mode().disabled,'toggle locked during actual in-flight status');await complete('info','need review');check(stored().livePack.revision===1&&countOf('apply_live_pack')===0&&countOf('publish_live_pack')===uploads,'manual review detects divergence without automatic apply');
+ await press('[data-live-publish]');await complete('error','changed');check(countOf('publish_live_pack')===uploads&&stored().version==='1.19.4','incompatible/remote-newer publish blocked');
+ backend.setCandidateRevision(1);await press('[data-live-publish]');await complete('error','game version or loader differs');check(countOf('publish_live_pack')===uploads&&stored().version==='1.19.4','same-head incompatible profile blocks publication too');backend.setCandidateRevision(2);await press('[data-live-sync]');await complete('info','need review');
+ await press('[data-live-reconcile]');await wait(()=>visible('.modal-back')?.textContent.includes('Apply server version'),'explicit server snapshot dialog');await click(button('.modal-back button','Cancel'));await wait(()=>!visible('.modal-back'),'cancel reconcile');check(countOf('apply_live_pack')===0,'cancel never applies');await press('[data-live-reconcile]');await wait(()=>visible('.modal-back')?.textContent.includes('Apply server version'),'explicit reconcile again');await click(button('.modal-back button','Apply server version'));await complete('success','revision applied');await wait(()=>stored().livePack.revision===2&&!stored().liveReviewRequired&&stored().version==='1.20.1','explicit reconcile commits actual server version');check(countOf('apply_live_pack')===1&&stored().livePack.localSnapshot==='fixture-backup-revision-2','reconcile preserves native backup reference');
+ await manage('Fixture Birch');await options();await wait(()=>mode()?.getAttribute('aria-checked')==='false','unlinked defaults local');const creates=counts('live_create');await click(mode());await wait(confirm,'unlinked explicit sharing confirmation');await click(confirmButton('Cancel'));await wait(()=>!confirm()&&mode()?.getAttribute('aria-checked')==='false','unlinked cancel');check(counts('live_create')===creates&&!getSnapshot().instances.find(i=>i.id==='fixture-b').livePack,'unlinked Cancel creates no pack');
+ check(errors.length===0&&unknown.length===0&&blockedNet.length===0,'zero unexpected errors, native commands or network')
+ return {verified:'missing/retry/sync/history/publish/empty/storage/valid/snapshot/timeout/offline/confirmed-recovery/off-remount/review/local-edit/unlinked-cancel',metadataRequests:counts('live_status'),newMetadata:backend.created,uploads:countOf('publish_live_pack')}
+}

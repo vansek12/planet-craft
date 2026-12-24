@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {contentMutationKey,contentViewMatches,catalogSlugForFile,removeCatalogFile} from './contentOwnership.js'
+import {contentMutationKey,contentViewMatches,catalogSlugForFile,catalogSlugIndex,normalizedContentFilename,removeCatalogFile} from './contentOwnership.js'
 test('late content response cannot update another build, kind or tab',()=>{
  assert.equal(contentViewMatches('b','mods','content','a','mods'),false);
  assert.equal(contentViewMatches('a','resourcepacks','content','a','mods'),false);
@@ -22,4 +22,20 @@ test('same filename in another content folder cannot open the wrong project',()=
  assert.equal(catalogSlugForFile(inst,'resourcepacks','same.zip.disabled',folder),'pack');
  assert.equal(catalogSlugForFile(inst,'mods','same.zip',folder),'mod');
  assert.equal(catalogSlugForFile(inst,'shaderpacks','same.zip',folder),'');
+});
+
+test('indexed content metadata exactly matches original owner/kind/case/duplicate lookups',()=>{
+ const inst={id:'fixture',installedFiles:{foreign:'same.jar',first:'Same.JAR.disabled',alias:'same.jar',pack:'resource.zip',missing:''},installedTypes:{foreign:'resourcepack',first:'mod',alias:'mod',pack:'resourcepack'}};
+ const folder=(type,i)=>'instances/'+i.id+'/'+({mod:'mods',resourcepack:'resourcepacks'}[type]);
+ for(const kind of ['mods','resourcepacks','shaderpacks']){
+  const index=catalogSlugIndex(inst,kind,folder);
+  for(const name of ['same.jar','SAME.JAR.disabled','resource.zip','absent.jar','']){
+   assert.equal(index.get(normalizedContentFilename(name))||'',catalogSlugForFile(inst,kind,name,folder));
+  }
+ }
+ assert.equal(catalogSlugIndex(inst,'mods',folder).get('same.jar'),'first');
+ let calls=0;
+ const index=catalogSlugIndex({id:'other',installedFiles:Object.fromEntries(Array.from({length:600},(_,i)=>['id'+i,'mod'+i+'.jar']))},'mods',(type,i)=>{calls++;return folder(type,i)});
+ assert.equal(index.size,600);
+ assert.equal(calls,1); // folder/type lookup independent of list length
 });

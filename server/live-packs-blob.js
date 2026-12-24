@@ -177,8 +177,8 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    return true;
   }catch(e){if(absent(e))return false;throw providerError(e)}
  }
- function push(p){
-  for(const u of [p.owner,...p.members.map(m=>m.login)])try{deliver(u,{t:'live_changed',pack:view(p,u)})}catch{}
+ function push(p,available=p.revision>0){
+  for(const u of [p.owner,...p.members.map(m=>m.login)])try{deliver(u,{t:'live_changed',pack:view(p,u,available)})}catch{}
  }
  async function reap(){
   if(cleaning)return;cleaning=true;
@@ -203,14 +203,18 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    if(typeof m.name!=='string'||!/^[\w.-]{1,32}$/.test(m.version||'')||!LOADERS.has(m.loader))throw Error('Invalid pack settings');
    const creation=typeof m.clientKey==='string'&&/^[\w-]{1,64}$/.test(m.clientKey)?m.clientKey:null;
    const id=randomId(),invite=crypto.randomBytes(24).toString('hex');
-   return change(index=>{
+   const {pack,index}=await change(index=>{
     currentGuard(current);
     const existing=creation&&Object.values(index.packs).find(p=>p.owner===user&&p.creation===creation);
-    if(existing)return {unchanged:true,value:view(existing,user)};
+    if(existing)return {unchanged:true,value:{pack:existing,index}};
     if(Object.keys(index.packs).length>=MAX_PACKS)throw quota();
     const p={id,invite,owner:user,members:[],revision:0,history:[],creation,name:m.name.trim().slice(0,48)||'Minecraft',version:m.version,loader:m.loader};
-    index.packs[id]=p;return {value:view(p,user)};
+    index.packs[id]=p;return {value:{pack:p,index}};
    });
+   // Retrying creation is a read of the same authenticated owner's pack.
+   // A valid revision number alone is not proof its archive still exists.
+   const available=await hasSnapshot(index,pack);currentGuard(current);
+   return view(pack,user,available);
   }
   const {index}=await readIndex(),p=getPack(index,m.id);
   if(m.t==='live_join'){
@@ -232,12 +236,17 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
   if(p.owner!==user)throw Error('LIVE_FORBIDDEN');
   if(m.t==='live_role'){
    if(!['viewer','editor'].includes(m.role))throw Error('Invalid pack role');
+   if(!p.members.some(x=>x.login===m.login))throw Error('Invalid pack role');
+   const available=await hasSnapshot(index,p);
    const updated=await change(doc=>{
     currentGuard(current);const next=getPack(doc,p.id);if(next.owner!==user)throw Error('LIVE_FORBIDDEN');
+    // Availability was inspected for this exact revision, not a concurrent
+    // publisher's newer head. Ask the owner to refresh instead of lying.
+    if(next.revision!==p.revision)throw conflict();
     const member=next.members.find(x=>x.login===m.login);if(!member)throw Error('Invalid pack role');
     if(member.role===m.role)return {unchanged:true,value:next};
     member.role=m.role;return {value:next};
-   });push(updated);return view(updated,user);
+   });push(updated,available);return view(updated,user,available);
   }
   if(m.t==='live_rollback'){
    const old=knownHistory(p,m.revision);

@@ -1,0 +1,102 @@
+/* One official WXperia background plane per eligible stable control.
+   Original GlassContainer optics: a backdrop-filtered empty .glass__warp
+   receives the unmodified upstream RGB SVG filter; no foreground is filtered.
+   The four shared definitions stay mounted for the WebView's lifetime.
+   DWM Acrylic is separate and desktop pixels cannot be refracted here. */
+.pc-wxperia-plane{display:none}
+html[data-theme="liquid-glass"]:is([data-material="acrylic"],[data-pc-native-webview=true]) .pc-arc-menu :is(.pc-arc-action,.pc-arc-close),
+html[data-theme="liquid-glass"] .pc-arc-menu:not([data-arc-settled=true]) :is(.pc-arc-action,.pc-arc-close){backdrop-filter:none!important}
+@supports (filter:url("#pc-wxperia-capsule")) and (backdrop-filter:blur(4px) saturate(130%)) {
+ @media (forced-colors:none) and (prefers-contrast:no-preference) and (prefers-reduced-motion:no-preference) and (prefers-reduced-transparency:no-preference) {
+  html[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not([data-paused=true],[data-effects-paused=true],[data-pc-inactive=true],[data-pc-liquid-glass-enabled=false]):has(svg[data-pc-wxperia-ready=true]) {
+   --pc-optic-energy:clamp(0,var(--pc-glass-intensity,.65),1);
+   --pc-optic-highlight:clamp(0,var(--pc-glass-highlights,.6),1);
+   --pc-optic-control:color-mix(in srgb,var(--pc-glass-liquid,rgb(27 29 33 / .4)) calc(75% + 25% * var(--pc-optic-energy)),var(--pc-solid-base,#18191b));
+   --pc-optic-glint:rgb(255 255 255 / calc(.66 * var(--pc-optic-highlight)));
+   --pc-optic-rim:rgb(255 255 255 / calc(.13 + .33 * var(--pc-optic-highlight)));
+   --pc-optic-rim-shadow:rgb(0 0 0 / calc(.24 + .18 * var(--pc-optic-energy)));
+   --pc-optic-light:linear-gradient(164deg,rgb(255 255 255/calc(.19 * var(--pc-optic-highlight))),transparent 40%,transparent 77%,rgb(255 255 255/calc(.09 * var(--pc-optic-highlight))));
+   --pc-optic-depth:inset 0 1px 1px var(--pc-optic-glint),inset 0 -1px 1px rgb(255 255 255 / calc(.28 * var(--pc-optic-highlight))),inset 0 0 5px var(--pc-optic-rim-shadow),0 3px 8px #0003;
+   --pc-wxperia-backdrop:blur(calc(4px + 3px * var(--pc-optic-energy))) saturate(130%);
+   --pc-wxperia-tint:color-mix(in srgb,var(--pc-solid-base,#18191b) calc(10% + 24% * (1 - var(--pc-optic-energy))),transparent);
+   /* All direct empty planes: border radius on BOTH layers is necessary to
+      prevent a filtered backdrop escaping the rounded capsule in Chromium. */
+   & .pc-wxperia-plane {
+    display:var(--pc-wxperia-visible,none);position:absolute;inset:var(--pc-wxperia-inset,0);
+    border-radius:var(--pc-wxperia-radius,999px);overflow:hidden;pointer-events:none;z-index:-1;
+   }
+   & .pc-wxperia-plane > .pc-wxperia-warp {
+    position:absolute;inset:0;pointer-events:none;border-radius:var(--pc-wxperia-radius,999px);
+    backdrop-filter:var(--pc-wxperia-backdrop);filter:var(--pc-wxperia-role,none)
+   }
+   & .pc-wxperia-plane::after {
+    content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+    background:var(--pc-optic-light),var(--pc-wxperia-tint)
+   }
+   /* Real Play triggers and the one Actions button. Repeated card/server
+      controls only render the effect at hover/focus, not in every visible row. */
+   & body .pc-shell.shell :is(.pc-chromatic-play:has(>.pc-wxperia-plane),.cmd-surface .cmd-footer .cmd-action-dock>.cmd-action):not(:disabled,[aria-busy=true],[aria-invalid=true]):not([data-pc-wxperia-transient]:not(:hover,:focus-visible)) {
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-capsule);
+    background:transparent;backdrop-filter:none;position:relative;isolation:isolate;
+    border-color:var(--pc-optic-rim);border-radius:999px;box-shadow:var(--pc-optic-depth)
+   }
+   & body .pc-shell.shell .cmd-surface .cmd-footer .cmd-action-dock>.cmd-action:not(:disabled) {box-shadow:inset 0 0 0 1px var(--pc-optic-rim),var(--pc-optic-depth)}
+   & body .pc-shell .cmd-footer-right:has(>.cmd-action-dock:only-child){background:transparent;border-color:transparent;box-shadow:none}
+   & body .pc-shell.shell .cmd-surface .cmd-footer .cmd-action-dock>.cmd-action:focus-visible{
+    outline:none!important;box-shadow:inset 0 0 0 2px var(--pc-focus-visible),var(--pc-optic-depth)
+   }
+   /* Search has the same inset geometry as before. No leftover painted
+      pseudo field, no double outline. The text/caret/keys are siblings. */
+   & body .pc-shell.shell .cmd-surface:not(.cmd-overlay)>.cmd-head {
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-field);
+    --pc-wxperia-radius:1rem;--pc-wxperia-inset:.625rem var(--cmd-gutter,1rem);
+    isolation:isolate;position:relative
+   }
+   & body .pc-shell.shell .cmd-surface:not(.cmd-overlay)>.cmd-head::after{content:none!important}
+   & body .pc-shell.shell .cmd-surface:not(.cmd-overlay)>.cmd-head>.pc-wxperia-plane{border:1px solid var(--pc-optic-rim);box-shadow:var(--pc-optic-depth)}
+   & body .pc-shell.shell .cmd-surface:not(.cmd-overlay)>.cmd-head:has(input:focus-visible)>.pc-wxperia-plane{border-color:color-mix(in srgb,var(--pc-focus-visible) 63%,var(--pc-optic-rim))}
+   /* The active tab/segment only. The existing animated selection is not
+      filtered as it moves; its filter plane is shown at settled selection. */
+   & :is(.cc-frame .cc-tab[aria-selected=true],.cc-frame .auth-seg-btn[aria-pressed=true],.pc-shell .tabs>.tab[aria-pressed=true]):not([data-pc-selection-transient],:disabled) {
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-field);
+    --pc-wxperia-radius:var(--pc-radius-row,.5rem);
+    --pc-wxperia-tint:color-mix(in srgb,var(--pc-optic-control),var(--color-brand) 14%);
+    position:relative;isolation:isolate;background:transparent;
+    box-shadow:inset 0 0 0 1px var(--pc-optic-rim),var(--pc-optic-depth)
+   }
+   & .cc-frame .cc-flow .cc-switch-thumb,
+   & .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]::-webkit-slider-thumb{
+    background:radial-gradient(ellipse at 35% 12%,rgb(255 255 255 / .9),transparent 58%),linear-gradient(142deg,rgb(242 247 253 / .7),rgb(205 224 238 / .39) 75%);
+    border:1px solid var(--pc-optic-rim);box-shadow:inset 0 1px 1px var(--pc-optic-glint),inset 0 -1px 1px #ffffff42,0 1px 4px #0008
+   }
+   & .cc-frame .cc-flow .toggle:is(:focus-visible,:hover,:active):not(:disabled)>.cc-switch-thumb{
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-bead);
+    --pc-wxperia-tint:rgb(239 246 255/.45);isolation:isolate;background:transparent
+   }
+   /* Chromium native range thumbs do not expose a working backdrop plane.
+      The actual tested pixels did not refract; retain this simple tactile
+      native thumb, never pretend a CSS filter declaration is optics. */
+   /* No nested compositor surfaces while the arc is moving, nor in native
+      WebView2 (RTSS hook compatibility). These circles still transmit the
+      genuine blurred native material. Standard browser settled arc can use
+      the same upstream bead warp with no per-item definition. */
+   & .pc-arc-menu[data-arc-open=true] [data-pc-arc-optical=true] {
+    background:var(--pc-optic-light),color-mix(in srgb,var(--pc-optic-control) var(--arc-opacity,90%),transparent);
+    backdrop-filter:none;border-color:var(--pc-optic-rim);box-shadow:var(--pc-optic-depth)
+   }
+   &:not([data-material="acrylic"],[data-pc-native-webview=true]) .pc-arc-menu[data-arc-open=true][data-arc-settled=true] [data-pc-arc-optical=true]:is(:hover,:focus-visible) {
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-bead);
+    background:transparent;isolation:isolate
+   }
+   & .pc-effect-glass-overlay:has(>.pc-wxperia-preview-plane){
+    --pc-wxperia-visible:block;--pc-wxperia-role:url(#pc-wxperia-field);
+    --pc-wxperia-radius:var(--pc-radius-popover);isolation:isolate;
+    background:transparent
+   }
+   & .pc-effect-glass-overlay>.pc-wxperia-preview-plane{position:absolute;z-index:-1}
+   & .pc-shell :is(.task-indicator .ti-count,.bar[role=progressbar]>.bar-fill){box-shadow:inset 0 1px 0 var(--pc-optic-glint)}
+  }
+ }
+}
+html[data-theme="liquid-glass"] .pc-lens-pointer-reflection{opacity:calc(var(--pc-glass-highlights,.35)*var(--pc-glass-intensity,.55))}
+html[data-theme="liquid-glass"]:is([data-pc-glass-animations=false],[data-pc-glass-glints=false]) .pc-lens-pointer-reflection{display:none}

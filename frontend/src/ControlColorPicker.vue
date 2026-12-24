@@ -1,4 +1,5 @@
 <script setup>
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,useId} from 'vue'
 import {Pipette} from 'lucide-vue-next'
 import {plainControlKey} from './controlFieldUtils.js'
@@ -75,7 +76,7 @@ onBeforeUnmount(()=>{++visibilityGeneration;signals.abort();ro?.disconnect()})
   @click="show" @keydown="openerKey">
   <Pipette :size="14" aria-hidden="true"/>
  </button>
- <Teleport to="body"><ControlPopupTransition :anchor="trigger" :prepare="arrange"><section v-if="open" data-pc-transition :id="id" ref="panel" class="cc-color-pop" role="dialog" :aria-labelledby="id+'-title'" :style="position" @keydown="key">
+ <Teleport to="body"><ControlPopupTransition :anchor="trigger" :prepare="arrange"><section v-if="open" data-pc-transition :id="id" ref="panel" class="cc-color-pop" role="dialog" :aria-labelledby="id+'-title'" :style="position" @keydown="key"><FloatingGlassPlane/>
    <h2 :id="id+'-title'">{{words.title}}</h2>
    <div class="cc-color-plane" :style="{'--plane-hue':'hsl('+hsv.h+' 100% 50%)'}" aria-hidden="true"
     @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="stopDrag" @lostpointercapture="stopDrag">

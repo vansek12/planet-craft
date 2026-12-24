@@ -1,52 +1,104 @@
-/* Native launcher-specific scroll-edge affordance. No global fading mask;
-   this paint-only pair of bands leaves layout, real scrollbars, native drag,
-   virtual focus and Vue/motion row identity intact. */
-[data-pc-scroll-edges] {position:relative;--pc-edge-tint:var(--pc-solid-base,var(--pc-stage));}
-.lib-master[data-pc-scroll-edges],.lib-detail-scroll[data-pc-scroll-edges],
-.friends-list[data-pc-scroll-edges],.ts-body[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-stage,var(--pc-solid-base));}
-.ws-master[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-work-base,var(--pc-solid-base));}
-.ws-detail[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-panel,var(--pc-solid-base));}
-.cc-side-scroll[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-sidebar,var(--pc-solid-base));}
-.cc-pane[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-settings,var(--pc-solid-base));}
-.cmd-overlay .cmd-results[data-pc-scroll-edges] {--pc-edge-tint:var(--pc-solid-popover,var(--pc-solid-base));}
-[data-pc-scroll-edges][data-pc-edge-top]::before,
-[data-pc-scroll-edges][data-pc-edge-bottom]::after {
-  content:"";position:absolute;left:var(--pc-edge-x,0px);width:var(--pc-edge-width,0px);
-  height:var(--pc-edge-depth,24px);z-index:3;pointer-events:none;user-select:none;
-  /* Discrete opacity is a direct function of remaining scroll room. No
-     trailing transition or texture animation during compositor scrolling. */
-  background:linear-gradient(var(--pc-edge-direction),transparent 0%,
-    color-mix(in srgb,var(--pc-edge-tint) 12%,transparent) 44%,
-    color-mix(in srgb,var(--pc-edge-tint) 54%,transparent) 100%);
+/* Gradual Blur over real scroll content. The viewport controls, hit targets,
+   scrollbar and keyboard focus are separate from these eight paint passes. */
+[data-pc-edge-host] {position:relative}
+[data-pc-edge-paint] {
+  position:absolute;inset:0;overflow:clip;z-index:2;
+  pointer-events:none!important;user-select:none;touch-action:none;
+  --pc-edge-tint:var(--pc-edge-surface,var(--wi-paper,var(--pc-solid-base,var(--pc-stage,#151519))));
+  --pc-edge-wash:14%;--pc-edge-fallback-wash:68%;
 }
-[data-pc-scroll-edges][data-pc-edge-top]::before {
-  --pc-edge-direction:to top;top:var(--pc-edge-top-y,0px);opacity:var(--pc-edge-top-alpha,0);
+/* Compact navigation has a soft edge only, not a blurred sheet over the labels. */
+[data-pc-edge-paint][data-pc-edge-scope=sidebar]{--pc-edge-wash:5%;--pc-edge-fallback-wash:30%}
+/* Acrylic already supplies the neutral tint. A painted gradient over these
+   isolated content planes would reintroduce a stripe when no rows are there. */
+html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off])
+.cc-scroll-plane > [data-pc-edge-paint]{
+ --pc-edge-wash:0%;--pc-edge-fallback-wash:0%;
 }
-[data-pc-scroll-edges][data-pc-edge-bottom]::after {
-  --pc-edge-direction:to bottom;top:var(--pc-edge-bottom-y,0px);opacity:var(--pc-edge-bottom-alpha,0);
+
+[data-pc-edge-band] {position:absolute;pointer-events:none}
+[data-pc-edge-band][hidden]{display:none!important}
+[data-pc-edge-band="top"] {--pc-edge-dir:to top}
+[data-pc-edge-band="bottom"] {--pc-edge-dir:to bottom}
+[data-pc-edge-sample],[data-pc-edge-band]::after {
+  position:absolute;inset:0;display:block;pointer-events:none;
 }
-/* Each eligible band blends one small real blurred sample into the live
-   content, using a smooth alpha ramp. The scheduler allows at most two
-   scrollers and caps total DPR-adjusted band area. No stacked 8-pass blur. */
-@supports (backdrop-filter:blur(1px)) and (mask-image:linear-gradient(black,transparent)) {
-  html[data-motion="full"]:not([data-paused="true"]):not([data-effects-paused="true"]):not([data-transparency="off"])
-  [data-pc-scroll-edges="blur"][data-pc-edge-top]::before,
-  html[data-motion="full"]:not([data-paused="true"]):not([data-effects-paused="true"]):not([data-transparency="off"])
-  [data-pc-scroll-edges="blur"][data-pc-edge-bottom]::after {
-    backdrop-filter:blur(5px);
-    mask-image:linear-gradient(var(--pc-edge-direction),transparent 0%,rgba(0,0,0,.10) 23%,rgba(0,0,0,.5) 52%,rgba(0,0,0,.85) 81%,#000 100%);
-    background:linear-gradient(var(--pc-edge-direction),transparent 0%,color-mix(in srgb,var(--pc-edge-tint) 44%,transparent) 100%);
+[data-pc-edge-sample] {
+  backdrop-filter:blur(calc(var(--pc-edge-sigma) * var(--pc-edge-strength,1) * var(--pc-edge-reveal,1)));
+  --pc-edge-mask:linear-gradient(var(--pc-edge-dir),transparent var(--pc-edge-sample-a,calc(var(--pc-edge-stop-a) * var(--pc-edge-ramp,1))),#000 var(--pc-edge-sample-b,calc(var(--pc-edge-stop-b) * var(--pc-edge-ramp,1))));
+  mask-image:var(--pc-edge-mask);
+}
+[data-pc-edge-band="top"]>[data-pc-edge-sample]{bottom:var(--pc-edge-sample-trim,0px)}
+[data-pc-edge-band="bottom"]>[data-pc-edge-sample]{top:var(--pc-edge-sample-trim,0px);--pc-edge-sample-top:var(--pc-edge-sample-trim,0px)}
+[data-pc-edge-band]::after {
+  content:"";background:color-mix(in srgb,var(--pc-edge-tint) var(--pc-edge-wash),transparent);
+  /* Optical blur is the primary effect. The very light tone just keeps
+     the text controls readable over high-contrast content. */
+  --pc-edge-mask:linear-gradient(var(--pc-edge-dir),transparent 0%,rgb(0 0 0 / .1) calc(35% * var(--pc-edge-ramp,1)),rgb(0 0 0 / .72) calc(75% * var(--pc-edge-ramp,1)),#000 calc(100% * var(--pc-edge-ramp,1)));
+  mask-image:var(--pc-edge-mask);
+  opacity:var(--pc-edge-reveal,1);
+}
+@supports(mask-composite:subtract) {
+  [data-pc-edge-material="blur"] [data-pc-edge-band][data-pc-edge-focus] :is([data-pc-edge-sample]),
+  [data-pc-edge-material="blur"] [data-pc-edge-band][data-pc-edge-focus]::after {
+    mask-image:var(--pc-edge-mask),linear-gradient(to bottom,transparent,#000 3px,#000 calc(100% - 3px),transparent);
+    mask-size:100% 100%,var(--pc-edge-cut-w) var(--pc-edge-cut-h);
+    mask-position:0 0,var(--pc-edge-cut-x) calc(var(--pc-edge-cut-y) - var(--pc-edge-sample-top,0px));mask-repeat:no-repeat;mask-composite:subtract;
   }
 }
-@media (prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce) {
-  [data-pc-scroll-edges]::before,[data-pc-scroll-edges]::after {backdrop-filter:none!important;mask-image:none!important;}
+[data-pc-edge-material="fade"] [data-pc-edge-band]::after {
+  background:linear-gradient(var(--pc-edge-dir),transparent,color-mix(in srgb,var(--pc-edge-tint) var(--pc-edge-fallback-wash),transparent));
+  mask-image:none;
 }
-:is([inert],[hidden],[aria-hidden="true"],.pc-quick-source,[data-pc-quick-masked]) [data-pc-scroll-edges]::before,
-:is([inert],[hidden],[aria-hidden="true"],.pc-quick-source,[data-pc-quick-masked]) [data-pc-scroll-edges]::after,
-[data-pc-scroll-edges]:is([inert],[hidden],[aria-hidden="true"],[data-pc-quick-masked])::before,
-[data-pc-scroll-edges]:is([inert],[hidden],[aria-hidden="true"],[data-pc-quick-masked])::after,
-html[data-paused="true"] [data-pc-scroll-edges]::before,
-html[data-paused="true"] [data-pc-scroll-edges]::after {content:none!important;}
-@media (forced-colors:active) {
-  [data-pc-scroll-edges]::before,[data-pc-scroll-edges]::after {content:none!important;}
+:is([inert],[hidden],.pc-quick-source,[data-pc-quick-masked]) [data-pc-edge-paint],
+html[data-paused="true"] [data-pc-edge-paint] {display:none!important}
+@media (forced-colors:active) {[data-pc-edge-paint]{display:none!important}}
+/* Secondary labels/actions remain in the tab order. On any focus, active
+   field/menu, reverse scroll or edge pointer approach they return. No icon
+   or glyph is transformed; primary actions never carry this attribute. */
+[data-pc-immersive-secondary] {transition:opacity calc(160ms / var(--pc-effect-speed,1)) ease-out}
+[data-pc-immersive-muted]:not(:focus-within) {opacity:0;pointer-events:none}
+html:is([data-motion="off"],[data-motion="reduced"],[data-effects-paused="true"],[data-paused="true"]) [data-pc-immersive-secondary] {transition:none}
+@media (prefers-reduced-motion:reduce),(forced-colors:active) {
+  [data-pc-immersive-secondary] {transition:none}
 }
+@media (forced-colors:active) {[data-pc-immersive-muted] {opacity:1!important;pointer-events:auto!important}}
+/* Library/catalog/manage layout is scoped to the owning views. In the compact
+   launcher keep the approved, content-fitted geometry entirely unchanged.
+   Only an overflowing list spans the same three grid tracks. Active header
+   and dock stay in place; their dimensions are included once in measureHome. */
+html:not([data-pc-navigation-mode="fixed"]) .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay):has(>.cmd-results[data-pc-real-overflow]) > .cmd-head {
+  grid-area:1/1;z-index:3;
+}
+html:not([data-pc-navigation-mode="fixed"]) .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay):has(>.cmd-results[data-pc-real-overflow]) > .cmd-footer {
+  grid-area:3/1;z-index:3;
+}
+html:not([data-pc-navigation-mode="fixed"]) .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay) > .cmd-results[data-pc-real-overflow] {
+  grid-area:1/1/4/2;align-self:stretch;
+  padding-block:var(--pc-immersive-top-size,4.25rem) calc(var(--pc-immersive-bottom-size,2.25rem) + 1.25rem);
+  scroll-padding-block:calc(var(--pc-immersive-top-size,4.25rem) + .25rem) calc(var(--pc-immersive-bottom-size,2.25rem) + 1.25rem);
+}
+.task-stage[data-pc-immersive-frame] {position:relative;grid-template-rows:minmax(0,1fr)}
+.task-stage[data-pc-immersive-frame] > .ts-head {
+  grid-area:1/1;align-self:start;position:relative;z-index:3;border-bottom:0;
+  background:linear-gradient(to bottom,color-mix(in srgb,var(--pc-solid-stage,var(--pc-solid-base)) 42%,transparent),transparent);
+}
+.task-stage[data-pc-immersive-frame] > .ts-body {
+  grid-area:1/1;align-self:stretch;
+  padding-block-start:calc(var(--pc-immersive-top-size,58px) + 8px);
+  scroll-padding-block:calc(var(--pc-immersive-top-size,58px) + 6px) 8px;
+}
+
+html[data-pc-content-reduce-transparency="true"] .task-stage > .ts-head {background:linear-gradient(to bottom,color-mix(in srgb,var(--pc-solid-stage,var(--pc-solid-base)) 90%,transparent),transparent)}
+html[data-pc-content-reduce-transparency="true"][data-pc-gradual-blur-enabled="false"] .task-stage > .ts-head {background:var(--pc-solid-stage,var(--pc-solid-base))}
+
+/* A fixed panel reserves its original grid row. Floating retains the
+   overlay but does not auto-hide; automatic mode is the previous behavior. */
+html[data-pc-navigation-mode="fixed"] .task-stage[data-pc-immersive-frame]{grid-template-rows:auto minmax(0,1fr)}
+html[data-pc-navigation-mode="fixed"] .task-stage[data-pc-immersive-frame]>.ts-head{grid-area:1/1;align-self:stretch;background:transparent}
+html[data-pc-navigation-mode="fixed"] .task-stage[data-pc-immersive-frame]>.ts-body{grid-area:2/1;padding-block-start:8px;scroll-padding-block:6px 8px}
+
+/* Dense utility content reads on its own single stable work surface.
+   Keep the shared edge optics and floating controls above that surface;
+   no translucent glass sheet on every result or operation row. */
+.pc-shell :is(.friends-stage,.task-stage){background-color:var(--pc-solid-stage,var(--pc-stage,var(--pc-solid-base)))}

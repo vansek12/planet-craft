@@ -1,4 +1,5 @@
 <script setup>
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
 import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue'
 import {Check,ChevronsUpDown} from 'lucide-vue-next'
 import ControlPopupTransition from './ControlPopupTransition.vue'
@@ -25,7 +26,7 @@ function key(e){
  if(e.key===' '||e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)open.value?choose(idx.value):show();return}
  const d=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0
  if(d||e.key==='Home'||e.key==='End'){e.preventDefault();if(!open.value){show();if(d)return}
- idx.value=d?(idx.value+d+n)%n:e.key==='Home'?0:n-1;nextTick(()=>list.value?.children[idx.value]?.scrollIntoView({block:'nearest'}));return}
+ idx.value=d?(idx.value+d+n)%n:e.key==='Home'?0:n-1;nextTick(()=>list.value?.querySelectorAll('[role=option]')[idx.value]?.scrollIntoView({block:'nearest'}));return}
  if(!e.altKey&&!e.ctrlKey&&!e.metaKey&&e.key.length===1){const i=props.options.findIndex(o=>o.label.toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()));if(i>=0){e.preventDefault();if(open.value)idx.value=i;else choose(i)}}
 }
 function outside(e){if(open.value&&!trigger.value?.contains(e.target)&&!list.value?.contains(e.target))close()}
@@ -37,6 +38,7 @@ onBeforeUnmount(()=>events.abort())
  <Teleport to="body"><ControlPopupTransition :anchor="trigger">
   <ul v-if="open" ref="list" :id="id+'-menu'" class="cc-select-menu" data-pc-transition role="listbox" :aria-label="label" :style="css">
    <li v-for="(opt,i) of options" :id="id+'-opt-'+i" :key="opt.value" role="option" :aria-selected="opt.value===modelValue" :class="{pointed:idx===i}" @mousedown.prevent @mouseenter="idx=i" @click="choose(i)"><Check v-if="opt.value===modelValue" :size="13"/><span>{{opt.label}}</span></li>
+   <FloatingGlassPlane as="li"/>
   </ul>
  </ControlPopupTransition></Teleport>
 </template>

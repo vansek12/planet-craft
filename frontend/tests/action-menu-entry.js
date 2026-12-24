@@ -19,7 +19,9 @@ const app=createApp({setup(){
  ])
 }})
 const root=document.documentElement, panel=()=>document.querySelector('.cmd-action-panel')
-const ownerAnim=el=>el.getAnimations().find(a=>a.effect.getKeyframes().some(k=>k.maskSize))
+const ownerAnim=el=>el.getAnimations().find(a=>a.effect.getKeyframes().some(k=>k.clipPath))
+const dx=node=>new DOMMatrixReadOnly(getComputedStyle(node).transform).m41
+const pose=(el,t)=>{for(const a of el.getAnimations({subtree:true})){a.pause();a.currentTime=t}}
 const key=(el,value)=>el.dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true}))
 const finish=async(el)=>{for(const a of el.getAnimations({subtree:true})) {if(Number.isFinite(a.effect.getTiming().iterations))a.finish()}await flush()}
 try {
@@ -32,10 +34,19 @@ try {
  ok(all.filter(v=>v.effect.target?.matches('.pc-action-sheets > i')).length===2,'two material fronts')
  ok(all.filter(v=>v.effect.target?.matches('.pc-action-label')).length===4,'staggered labels')
  ok(el.querySelectorAll('svg').length>=4 && [...el.querySelectorAll('svg')].every(n=>!n.getAnimations().length),'stationary icons')
- for(const v of all){v.pause();v.currentTime=112}
- ok(parseFloat(getComputedStyle(el).maskSize)>0 && parseFloat(getComputedStyle(el).maskSize)<100,'real intermediate reveal')
+ const face=el.querySelector('.pc-action-face'),sheets=el.querySelectorAll('.pc-action-sheets > i')
+ pose(el,34)
+ ok(dx(sheets[0])<dx(sheets[1])&&dx(sheets[1])<dx(face)&&dx(face)>el.offsetWidth*.5,'two distinct travelling prelayers precede the live face')
+ ok(getComputedStyle(el).maskImage==='none'&&getComputedStyle(el).clipPath.includes('inset'),'real geometric clip with no stock mask')
+ const labels=[...el.querySelectorAll('.pc-action-label')]
+ pose(el,69)
+ ok(labels[0].getBoundingClientRect().top<labels[0].parentNode.getBoundingClientRect().bottom+4 && getComputedStyle(labels[0]).transform!==getComputedStyle(labels[2]).transform,'staggered labels rise through their line clips')
+ const xBefore=dx(face)
+ // Reverse at an early frame where discontinuity would be visible.
+ const timeBefore=69
  key(field,'Escape');await flush()
- a=ownerAnim(el);ok(el.inert&&a?.playbackRate<0&&Math.abs(Number(a.currentTime)-112)<15,'reverse at current position')
+ a=ownerAnim(el);ok(el.inert&&a?.playbackRate<0&&Math.abs(Number(a.currentTime)-timeBefore)<15,'reverse at current position')
+ ok(Math.abs(dx(face)-xBefore)<3,'interrupted real face does not jump on Escape')
  open.value=true;await flush()
  el=panel();field=el.querySelector('input');a=ownerAnim(el)
  ok(a?.playbackRate>0&&Number(a.currentTime)>40,'reattach preserves interrupted sweep')
@@ -46,7 +57,21 @@ try {
  ok(chosen.join()==='2','filtered Enter executes original action once')
  if(el.isConnected)await finish(el)
  ok(!panel()&&document.activeElement===anchor.value,'removal + focus restoration')
- for(const [name,value] of [['paused','true'],['motion','reduced'],['effectsPaused','true']]){
+ // Fully open -> reference close moves the complete panel together, with
+ // no replay of the item roll. Reopening on the way out retains this pose.
+ open.value=true;await flush();el=panel();await finish(el)
+ ok(!el.dataset.actionStagger && getComputedStyle(el.querySelector('.pc-action-face')).transform==='none','resting menu releases compositor layers')
+ key(el.querySelector('input'),'Escape');await flush();a=ownerAnim(el)
+ ok(el.dataset.actionSequence==='exit'&&a.playbackRate===-1,'settled close uses compact whole-panel gathering pass')
+ pose(el,55);const closingX=dx(el.querySelector('.pc-action-face'))
+ ok(closingX>1 && el.querySelectorAll('.pc-action-label').length===4&&el.querySelectorAll('.pc-action-label')[0].getAnimations().length===0,'close carries actual labels in one geometry')
+ open.value=true;await flush();el=panel();a=ownerAnim(el)
+ ok(a.playbackRate>0 && Math.abs(closingX-dx(el.querySelector('.pc-action-face')))<4,'reopen a settled-close track without restarting from edge')
+ const option=el.querySelectorAll('[role=option]')[1]
+ option.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));option.click();await flush()
+ ok(chosen.join()==='2,1','mid-transition click runs exactly once')
+ if(el.isConnected)await finish(el)
+ for(const [name,value] of [['paused','true'],['motion','reduced'],['effectsPaused','true'],['pcStaggeredMenuEnabled','false']]){
    root.dataset[name]=value;open.value=true;await flush();el=panel()
    ok(!ownerAnim(el)&&!el.inert,'static accessible fallback: '+name)
    open.value=false;await flush();ok(!panel(),'instant removal: '+name)
@@ -56,7 +81,17 @@ try {
  root.dataset.paused='true';await flush()
  ok(!el.dataset.actionStagger&&!ownerAnim(el),'midflight cancellation on game pause')
  delete root.dataset.paused;open.value=false;await flush()
+ if(el.isConnected)await finish(el)
+ open.value=true;await flush();el=panel()
+ ok(!!ownerAnim(el),'re-enabled StaggeredMenu runs')
+ pose(el,75);root.dataset.pcStaggeredMenuEnabled='false';await flush()
+ ok(!ownerAnim(el)&&!el.inert&&document.activeElement===el.querySelector('input'),'live disabling settles the opening without losing focus')
+ root.dataset.pcStaggeredMenuEnabled='true';open.value=false;await flush()
+ ok(panel()?.inert,'closing menu grants no input during paint')
+ root.dataset.pcStaggeredMenuEnabled='false';await flush()
+ ok(!panel(),'live disabling completes Vue leave immediately')
+ delete root.dataset.pcStaggeredMenuEnabled
  app.unmount();await flush()
  ok(!panel()&&!document.querySelector('[data-action-stagger]'),'no remnant on Teleport owner unmount')
- log.textContent='PASS: anchor, real mask, layered stagger, fixed icons, mid-flight reversal/reopen, live search/keyboard/dispatch/focus, three static policies, runtime pause, Teleport teardown.'
+ log.textContent='PASS: three real travelling planes, anchored geometry, clipped label stagger, fixed glyphs, entry/exit interruption and continuity, search, keyboard, pointer dispatch, focus, static policies, pause and Teleport teardown.'
 } catch(e){log.textContent='FAIL: '+(e.stack||e)}

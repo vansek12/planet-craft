@@ -1,23 +1,29 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
+import {leaveAnimatedRow} from './interactionMotion.js';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, inject } from 'vue';
 import { ArrowLeft, ArrowUpRight, Clock3, Coffee, FolderInput, Library as LibraryIcon, ListFilter, MemoryStick, MoreHorizontal, Play, Plus, Search, Square, X } from 'lucide-vue-next';
 import { sortInstances, contentDisplayName, workspaceSession } from './workspaceModel.js';
 import { useWorkspaceMotion } from './useWorkspaceMotion.js';
+import {useWorkspacePane,capturePaneAnchor,recoverPaneAnchor} from './useWorkspacePane.js';
+import WorkspacePaneResize from './WorkspacePaneResize.vue';
 import InstanceMark from './InstanceMark.vue';
 import AnimatedCount from './AnimatedCount.vue';
-import {formatMemoryCount} from './animatedCount.js';
+import {formatMemoryCount,exactRam} from './animatedCount.js';
 import CommandActions from './CommandActions.vue';
+import KeyboardShortcut from './KeyboardShortcut.vue';
+import {hotkeyContext,matchesHotkey,chordFor,hotkeyLabels} from './hotkeys.js';
 import PopupMotionTransition from './ControlPopupTransition.vue';
 import {ignoreCommandKey} from './commandSearch.js';
 import './librarySurface.css';
 
 const props = defineProps({
   items: { type:Array, required:true }, total:Number, selectedId:String,
-  query:{ type:String, default:'' }, loader:{ type:String, default:'' }, versionFilter:{type:String,default:''},availableVersions:{type:Array,default:()=>[]},titleForSlug:Function,lang:String, compact:Boolean,launchLocked:Boolean,
+  query:{ type:String, default:'' }, loader:{ type:String, default:'' }, versionFilter:{type:String,default:''},availableVersions:{type:Array,default:()=>[]},titleForSlug:Function,lang:String, compact:Boolean,mode:String,cardSize:{type:String,default:'medium'},paneWidth:{type:Number,default:520},paneVisible:{type:Boolean,default:true},panePinned:{type:Boolean,default:true},launchLocked:Boolean,
   showPlaytime:Boolean, running:Function, stopping:Function, phase:Function,launchOperation:Function, fmtRel:Function,
   fmtPlaytime:Function, loaderName:Function, colorFor:Function, t:Function, defaults:Object, syncView:Function
 });
-const emit = defineEmits(['update:query','update:loader','update:versionFilter','preview-content','create','import','open','launch','stop','back']);
+const emit = defineEmits(['update:query','update:loader','update:versionFilter','preview-content','create','import','open','launch','stop','back','update:mode','update:cardSize','update:paneWidth','update:paneVisible','update:panePinned']);
 const txt = (ru,en) => props.lang === 'ru' ? ru : en;
 const order = ref(workspaceSession.librarySort);
 watch(order, value => { workspaceSession.librarySort=value; });
@@ -40,9 +46,11 @@ const memory = computed(() => {
 const java = computed(() => picked.value?.javaPath || props.defaults?.javaPath || '');
 const syncNote = computed(() => {
   const i=picked.value;if(!i)return '';
+  if(i.livePack&&i.sharedEnabled===false)return txt('Локальная сборка · синхронизация выключена','Local instance · sync off');
   if(!i.livePack)return i.syncFrom?.sid ? txt('Связанная сборка','Linked instance')+(i.syncFrom.owner?' · '+i.syncFrom.owner:'') : '';
   const view=props.syncView?.(i)||{},local=i.livePack.revision,remote=view.remote;
   const source=local!=null?txt('Совместная сборка · ревизия ','Shared instance · revision ')+local:txt('Совместная сборка','Shared instance');
+  if(i.liveReviewRequired)return source+' · '+txt('требуется сверка','review required');
   if(view.error)return source+' · '+txt('ошибка синхронизации','sync error');
   if(i.livePack.dirty&&remote!=null&&remote>local)return source+' · '+txt('локальные и удалённые изменения','local and remote changes');
   if(i.livePack.dirty)return source+' · '+txt('есть локальные изменения','local changes');
@@ -58,8 +66,8 @@ const actionItems=computed(()=>{
   const item=actionSelection.value,intent=actionIntent.value;
   return [
     ...(item?[{key:'primary:'+intentKey(intent),intent,command:'primary',label:intent.running?props.t('stop'):props.t('play'),icon:intent.running?Square:Play,disabled:disabled(item),shortcut:['↵']},
-      {key:'open',label:txt('Управление сборкой','Manage instance'),icon:ArrowUpRight,shortcut:[shortcut,'O'],code:'KeyO'}]:[]),
-    {key:'create',label:props.t('createShort'),icon:Plus,shortcut:[shortcut,'N'],code:'KeyN'},{key:'import',label:txt('Импорт сборки','Import instance'),icon:FolderInput,shortcut:[shortcut,'I'],code:'KeyI'}
+      {key:'open',label:txt('Управление сборкой','Manage instance'),icon:ArrowUpRight,shortcut:shortcutFor('libraryManage'),hotkey:'libraryManage'}]:[]),
+    {key:'create',label:props.t('createShort'),icon:Plus,shortcut:shortcutFor('create'),hotkey:'create'},{key:'import',label:txt('Импорт сборки','Import instance'),icon:FolderInput,shortcut:shortcutFor('import'),hotkey:'import'}
   ];
 });
 const INITIAL_CONTENT=4,CONTENT_STEP=24;
@@ -79,10 +87,54 @@ watch(()=>JSON.stringify([picked.value?.id,shownContent.value.map(row=>row.slug)
 },{immediate:true});
 const mobileInspect=ref(false), pop=ref(''), root=ref(), master=ref(), pane=ref(), search=ref(), filterButton=ref(), actionButton=ref();
 const rowRefs=new Map();
+const displayMode=computed(()=>['list','grid','compact'].includes(props.mode)?props.mode:props.compact?'compact':'list');
+const infoPane=useWorkspacePane(root,{width:()=>props.paneWidth,commit:n=>emit('update:paneWidth',n),fallback:520});
+const splitPossible=computed(()=>props.paneVisible!==false&&!infoPane.narrow.value);
+const splitShowing=computed(()=>splitPossible.value&&(props.panePinned!==false||mobileInspect.value));
+const fullInspect=computed(()=>mobileInspect.value&&!splitShowing.value);
+const detailShowing=computed(()=>!!picked.value&&(splitShowing.value||fullInspect.value));
+const libraryPositions=workspaceSession.libraryPositions||(workspaceSession.libraryPositions=new Map());
+let modeTicket=0,changingMode=false;
+function rememberPosition(port,mode=displayMode.value){
+  if(!port||port.clientWidth<=0)return;
+  libraryPositions.set(mode,port.scrollTop);
+  workspaceSession.libraryScroll=port.scrollTop;
+}
+function restorePosition(port,alignSelected=false){
+  if(!port)return;
+  if(libraryPositions.has(displayMode.value)){port.scrollTop=libraryPositions.get(displayMode.value);return}
+  if(alignSelected&&picked.value){const row=rowRefs.get(picked.value.id);if(row){port.scrollTop+=row.getBoundingClientRect().top-libraryTop(port);return}}
+  port.scrollTop=workspaceSession.libraryScroll||0;
+}
+function libraryTop(port){return port.getBoundingClientRect().top+(Number.parseFloat(port.ownerDocument.defaultView.getComputedStyle(port).scrollPaddingTop)||0);}
+watch(displayMode,async(next,prior)=>{
+  const ticket=++modeTicket,port=master.value;if(!port||port.clientWidth===0)return;
+  const atTop=port.scrollTop<=1,edge=libraryTop(port);
+  const row=atTop?null:[...port.querySelectorAll('.lib-item:not([data-pc-list-leaving])')].find(el=>el.getBoundingClientRect().bottom>edge+1);
+  const offset=row?row.getBoundingClientRect().top-edge:0;
+  rememberPosition(port,prior);changingMode=true;
+  await nextTick();if(ticket!==modeTicket)return;
+  if(master.value===port&&port.clientWidth>0&&displayMode.value===next){
+    if(atTop)port.scrollTop=0;
+    else if(row?.isConnected)port.scrollTop+=row.getBoundingClientRect().top-libraryTop(port)-offset;
+    else restorePosition(port);
+    rememberPosition(port,next);motion.syncLayout?.();
+  }
+  changingMode=false;
+},{flush:'pre'});
+
 const motionKeys=computed(()=>list.value.map(i=>String(i.id)));
 const motion=useWorkspaceMotion({master,pane,keys:motionKeys,selection:()=>picked.value?.id??null,
   selectedRow:()=>rowRefs.get(picked.value?.id),singlePane:narrow,inspecting:mobileInspect,heading:'.lib-detail-head',body:'.lib-summary',total:()=>props.total});
-const shortcut = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl';
+let paneLayoutTicket=0;
+watch(()=>infoPane.actual.value,async()=>{
+  const ticket=++paneLayoutTicket,anchor=capturePaneAnchor(master.value,'.lib-item:not([data-pc-list-leaving])');
+  await nextTick();if(ticket!==paneLayoutTicket)return;
+  recoverPaneAnchor(anchor);
+  if(!infoPane.dragging.value)motion.syncLayout?.();
+},{flush:'pre'});
+
+const bindings=inject(hotkeyContext,ref(null)), shortcutFor=id=>hotkeyLabels(chordFor(bindings.value,id));
 const shortDate=computed(()=>new Intl.DateTimeFormat(props.lang,{day:'numeric',month:'short'}));
 const fullDate=computed(()=>new Intl.DateTimeFormat(props.lang,{day:'numeric',month:'long',year:'numeric'}));
 const dateById=computed(()=>new Map(list.value.map(item=>{
@@ -92,15 +144,16 @@ const dateById=computed(()=>new Map(list.value.map(item=>{
     datetime:date.toISOString()
   }];
 })));
-function narrow(){return root.value?.clientWidth < 570;}
+function narrow(){return !splitPossible.value;}
 watch([()=>props.query,()=>props.loader,()=>props.versionFilter],()=>{
-  if(narrow()&&mobileInspect.value)mobileInspect.value=false;
+  if(mobileInspect.value)mobileInspect.value=false;
 });
 function select(item, inspect=true) {
+  if(inspect&&master.value?.clientWidth)rememberPosition(master.value);
   motion.beforeSelect(item.id,rowRefs.get(item.id),inspect);
   workspaceSession.libraryId=choice.value=item.id;
-  mobileInspect.value=inspect && narrow();
-  if (mobileInspect.value) nextTick(() => pane.value?.focus({preventScroll:true}));
+  mobileInspect.value=(inspect&&(narrow()||props.panePinned===false))||(!inspect&&splitPossible.value&&mobileInspect.value);
+  if(fullInspect.value)nextTick(()=>{if(detailScroll.value)detailScroll.value.scrollTop=0;pane.value?.focus({preventScroll:true})});
 }
 function enableMenu(el){el.inert=false;}
 function inertMenu(el){el.inert=true;}
@@ -128,7 +181,7 @@ function togglePop(kind){
 }
 function back() {
   if (pop.value) {closePop();return;}
-  if (mobileInspect.value && narrow()) { motion.beforeBack();mobileInspect.value=false;nextTick(()=>rowRefs.get(picked.value?.id)?.focus({preventScroll:true}));return; }
+  if (mobileInspect.value) { motion.beforeBack();const wasFull=fullInspect.value;mobileInspect.value=false;nextTick(()=>{if(wasFull)restorePosition(master.value,true);rowRefs.get(picked.value?.id)?.focus({preventScroll:true})});return; }
   emit('back');
 }
 function disabled(item){return !item || (props.running(item.id) ? props.stopping(item.id) : !!item.installing||props.launchLocked);}
@@ -167,7 +220,7 @@ function key(e){
     if(!pop.value&&!mobileInspect.value&&props.query){emit('update:query','');nextTick(()=>search.value?.focus());}else back();return;
   }
   const row=e.target.closest?.('[data-lib-row]');
-  if((e.ctrlKey||e.metaKey) && !e.shiftKey&&!e.altKey&&e.key==='.'){
+  if(matchesHotkey(e,bindings.value,'workspaceActions')){
     e.preventDefault();e.stopPropagation();if(e.repeat)return;
     if(!pop.value && row){
       const target=list.value.find(item=>String(item.id)===row.dataset.libRow);
@@ -183,29 +236,38 @@ function key(e){
     // Never use the previously selected instance for a command on a focused row.
     const target=row ? list.value.find(item=>String(item.id)===row.dataset.libRow) : picked.value;
     if(!target){if(e.key==='Enter')e.preventDefault();return;}
-    if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();moveBy(e.key==='ArrowDown'?1:-1,target);return;}
+    if(row && ['Home','End'].includes(e.key)){e.preventDefault();moveBy(e.key==='Home'?-list.value.length:list.value.length,target);return;}
+    if(['ArrowDown','ArrowUp'].includes(e.key)){
+      const grid=master.value?.querySelector('.lib-items'),cols=row&&displayMode.value==='grid'?(grid?.ownerDocument.defaultView.getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length||1):1;
+      e.preventDefault();moveBy(e.key==='ArrowDown'?cols:-cols,target);return;
+    }
+    if(row&&displayMode.value==='grid'&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();moveBy(e.key==='ArrowRight'?1:-1,target);return;}
     if(e.key==='Enter'){e.preventDefault();if(!e.repeat){if(row)select(target,false);primary(target);}return;}
     if(row && e.key==='ArrowRight'){e.preventDefault(); select(target);if(!narrow())nextTick(()=>pane.value?.focus({preventScroll:true}));}
   } else if(e.target===pane.value && e.key==='Enter'){e.preventDefault();if(!e.repeat)primary();}
 }
 function outside(e){if(pop.value && !e.target.closest?.('[data-lib-menu]'))closePop(false);}
-function rememberScroll(e){workspaceSession.libraryScroll=e.currentTarget.scrollTop;}
-onMounted(()=>{document.addEventListener('pointerdown',outside);if(master.value)master.value.scrollTop=workspaceSession.libraryScroll || 0;
+function rememberScroll(e){if(!changingMode&&!fullInspect.value)rememberPosition(e.currentTarget);}
+onMounted(()=>{document.addEventListener('pointerdown',outside);if(master.value)restorePosition(master.value);
   if(document.activeElement===document.body&&!document.querySelector('.modal-back,[aria-modal=true]'))search.value?.focus({preventScroll:true});
 });
 onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
 </script>
 
 <template>
-  <div ref="root" class="lib-frame" @keydown="key">
-    <section class="lib-surface" :aria-label="t('navLibrary')">
-      <header class="lib-top" data-tauri-drag-region>
+  <div ref="root" class="lib-frame" :data-pc-library-view="displayMode" :data-pc-card-size="cardSize" @keydown="key">
+    <section class="lib-surface" data-pc-immersive-frame :aria-label="t('navLibrary')">
+      <header class="lib-top" data-pc-immersive-top data-tauri-drag-region>
         <button class="lib-back" type="button" :aria-label="txt('Назад','Back')" :title="txt('Назад','Back')" @click="back"><ArrowLeft :size="17"/></button>
         <input ref="search" class="lib-search" type="search" :value="query" :placeholder="t('searchInstances')" :aria-label="t('searchInstances')" @input="emit('update:query',$event.target.value)">
-        <span v-if="filterLabel" class="lib-chip" :title="filterLabel"><span>{{ filterLabel }}</span><button type="button" :aria-label="t('reset')" :title="t('reset')" @click="clearFilters"><X :size="12"/></button></span>
+        <span v-if="filterLabel" class="lib-chip" data-pc-immersive-secondary :title="filterLabel"><span>{{ filterLabel }}</span><button type="button" :aria-label="t('reset')" :title="t('reset')" @click="clearFilters"><X :size="12"/></button></span>
         <div class="lib-anchor" data-lib-menu>
           <button ref="filterButton" class="lib-icon-button" type="button" :class="{ 'is-on': !!filterLabel || order!=='recent' }" :aria-label="t('filters')" :title="t('filters')" :aria-expanded="pop==='filter'" @click="togglePop('filter')"><ListFilter :size="16"/></button>
-          <Transition name="pc-menu" @before-enter="enableMenu" @before-leave="inertMenu"><div v-if="pop==='filter'" data-lib-pop data-pc-transition class="lib-pop lib-filter-pop" :aria-label="t('filters')">
+          <Transition name="pc-menu" @before-enter="enableMenu" @before-leave="inertMenu"><div v-if="pop==='filter'" data-lib-pop data-pc-edge-exempt data-pc-transition class="lib-pop lib-filter-pop" :aria-label="t('filters')"><FloatingGlassPlane/>
+            <label>{{ txt('Отображение','View mode') }}<select :value="displayMode" :aria-label="txt('Отображение библиотеки','Library view mode')" @change="emit('update:mode',$event.target.value)"><option value="list">{{txt('Список','List')}}</option><option value="grid">{{txt('Сетка','Grid')}}</option><option value="compact">{{txt('Компактный список','Compact list')}}</option></select></label>
+            <label v-if="displayMode==='grid'">{{ txt('Размер карточек','Card size') }}<select :value="cardSize" :aria-label="txt('Размер карточек библиотеки','Library card size')" @change="emit('update:cardSize',$event.target.value)"><option value="small">{{txt('Малый','Small')}}</option><option value="medium">{{txt('Средний','Medium')}}</option><option value="large">{{txt('Большой','Large')}}</option></select></label>
+            <label class="lib-pane-option">{{ txt('Показывать панель','Show details pane') }}<input type="checkbox" :checked="paneVisible!==false" @change="emit('update:paneVisible',$event.target.checked)"/></label>
+            <label class="lib-pane-option">{{ txt('Закрепить панель','Pin pane') }}<input type="checkbox" :checked="panePinned!==false" @change="emit('update:panePinned',$event.target.checked)"/></label>
             <label>{{ t('loader') }}<select :value="loader" @change="emit('update:loader',$event.target.value)"><option value="">{{ t('allLoaders') }}</option><option v-for="l in ['fabric','forge','neoforge','forgeoptifine','optifine','quilt','vanilla']" :key="l" :value="l">{{ loaderName(l) }}</option></select></label>
             <label>{{ txt('Версия Minecraft','Minecraft version') }}<select :value="versionFilter" @change="emit('update:versionFilter',$event.target.value)"><option value="">{{ txt('Все версии','All versions') }}</option><option v-for="v in availableVersions" :key="v" :value="v">{{ v }}</option></select></label>
             <label>{{ t('sortLabel') }}<select v-model="order"><option value="recent">{{ txt('Последний запуск','Last played') }}</option><option value="name">{{ txt('По названию','Name') }}</option><option value="version">{{ txt('Версия Minecraft','Minecraft version') }}</option><option value="loader">{{ txt('Загрузчик','Loader') }}</option><option value="created">{{ txt('Новые','Recently created') }}</option></select></label>
@@ -213,22 +275,26 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
         </div>
       </header>
 
-      <div v-if="list.length" class="lib-panes" :class="{inspecting:mobileInspect}">
-        <div ref="master" class="lib-master" :class="{dense:compact}" :aria-label="txt('Список сборок','Instances')" @scroll="rememberScroll">
+      <div v-if="list.length" class="lib-panes" :class="{inspecting:fullInspect,'has-info-pane':splitShowing}" :style="{'--pc-info-pane-width':infoPane.actual.value+'px'}">
+        <div v-show="!fullInspect" ref="master" class="lib-master" data-pc-immersive-scroll :class="{dense:displayMode==='compact'}" :aria-label="txt('Список сборок','Instances')" @scroll="rememberScroll">
+<TransitionGroup tag="div" class="lib-items" :css="false" @leave="leaveAnimatedRow">
           <button v-for="inst in list" :key="inst.id" :ref="el=>el?rowRefs.set(inst.id,el):rowRefs.delete(inst.id)" :data-lib-row="inst.id" :data-motion-key="String(inst.id)" data-pc-selection-target type="button" class="lib-item"
             :aria-pressed="picked?.id===inst.id" :title="inst.name" @click="select(inst)">
             <InstanceMark :instance="inst" :color-for="colorFor"/>
             <span class="lib-item-copy"><span class="lib-item-name"><strong :data-pc-shared="'instance:'+inst.id+':title'">{{ inst.name }}</strong><span v-if="running(inst.id)" class="lib-row-status" role="img" :aria-label="phase(inst.id)||txt('Активный запуск','Launch active')" :title="phase(inst.id)||txt('Активный запуск','Launch active')"></span></span><span class="lib-item-meta"><small :title="loaderName(inst.loader)+' · '+inst.version">{{ loaderName(inst.loader) }} · {{ inst.version }}</small>
               <time v-if="dateById.get(inst.id)" class="lib-date" :datetime="dateById.get(inst.id).datetime" :title="dateById.get(inst.id).full" :aria-label="dateById.get(inst.id).full">{{ dateById.get(inst.id).display }}</time></span></span>
           </button>
+</TransitionGroup>
         </div>
-        <article v-if="picked" ref="pane" tabindex="-1" class="lib-detail" :aria-label="picked.name">
+        <WorkspacePaneResize v-if="splitShowing" :width="infoPane.actual.value" :max="infoPane.max.value" :label="txt('Ширина панели подробностей','Details pane width')" @preview="infoPane.preview" @commit="infoPane.save"/>
+        <article v-if="detailShowing" ref="pane" tabindex="-1" class="lib-detail" :aria-label="picked.name">
+          <div ref="detailScroll" class="lib-detail-scroll" data-pc-immersive-scroll tabindex="0" role="region" :aria-label="txt('Параметры и контент','Settings and content')">
           <header class="lib-detail-head">
+            <button v-if="mobileInspect" class="lib-icon-button" type="button" :aria-label="txt('Скрыть подробности','Close details')" :title="txt('Скрыть подробности','Close details')" @click="back"><ArrowLeft :size="17"/></button>
             <InstanceMark :instance="picked" :color-for="colorFor" large/>
             <div class="lib-identity"><h2 :data-pc-shared="'instance:'+picked.id+':title'" :title="picked.name">{{ picked.name }}</h2><p>Minecraft {{ picked.version }} <span aria-hidden="true">·</span> {{ loaderName(picked.loader) }}</p></div>
             <button type="button" class="lib-manage" :aria-label="txt('Управление сборкой: ','Manage instance: ')+picked.name" @click="emit('open',picked)">{{ txt('Управление','Manage') }}<ArrowUpRight :size="14" aria-hidden="true"/></button>
           </header>
-          <div ref="detailScroll" class="lib-detail-scroll" tabindex="0" role="region" :aria-label="txt('Параметры и контент','Settings and content')">
           <div class="lib-summary">
             <p class="lib-recency"><Clock3 :size="14" aria-hidden="true"/>{{ picked.lastPlayed ? txt('Последний запуск: ','Last played: ')+fmtRel(picked.lastPlayed) : t('neverPlayed') }}<span v-if="showPlaytime && picked.playtimeMs"> · <AnimatedCount :value="picked.playtimeMs" :formatter="fmtPlaytime" :lang="lang" :reset-key="picked.id" :format-key="picked.playtimeMs<3600000?'minutes':'hours'"/> {{ txt('в игре','played') }}</span></p>
             <p v-if="phase(picked.id)" role="status">{{ phase(picked.id) }}</p>
@@ -239,7 +305,7 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
             <h3>{{ txt('Среда запуска','Runtime') }}</h3>
             <ul>
               <li><span class="lib-runtime-key"><Coffee :size="15" aria-hidden="true"/>Java</span><strong :title="java||undefined">{{ java?fileName(java):txt('Автоматически','Automatic') }}</strong><small v-if="!picked.javaPath && java">{{ t('inherited') }}</small><small v-else-if="java">{{ txt('Путь сборки','Instance path') }}</small></li>
-              <li><span class="lib-runtime-key"><MemoryStick :size="15" aria-hidden="true"/>{{ txt('Память','Memory') }}</span><strong><AnimatedCount v-if="memory" :value="memoryMb" :lang="lang" :formatter="(value,target)=>formatMemoryCount(value,target,lang)" :reset-key="picked.id" appear :once-key="'library:memory:'+picked.id"/><template v-else>{{t('inherited')}}</template></strong><small v-if="!picked.memoryMb && memory">{{ t('inherited') }}</small><small v-else-if="memory">{{ txt('Для этой сборки','For this instance') }}</small></li>
+              <li><span class="lib-runtime-key"><MemoryStick :size="15" aria-hidden="true"/>{{ txt('Память','Memory') }}</span><strong><AnimatedCount roll :duration="420" :exact-formatter="exactRam" v-if="memory" :value="memoryMb" :lang="lang" :formatter="(value,target)=>formatMemoryCount(value,target,lang)" :reset-key="picked.id" appear :once-key="'library:memory:'+picked.id"/><template v-else>{{t('inherited')}}</template></strong><small v-if="!picked.memoryMb && memory">{{ t('inherited') }}</small><small v-else-if="memory">{{ txt('Для этой сборки','For this instance') }}</small></li>
             </ul>
             <p v-if="picked.winWidth && picked.winHeight">{{ txt('Окно игры','Game window') }}: {{ picked.winWidth }} × {{ picked.winHeight }}</p>
             <p v-if="picked.serverAddress">{{ txt('Сервер при старте','Quick-connect') }}: {{ picked.serverAddress }}</p>
@@ -264,15 +330,15 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
         <button v-else type="button" class="lib-manage" @click="emit('create')">{{ t('createShort') }}<Plus :size="13"/></button>
       </div>
 
-      <footer class="lib-foot" data-tauri-drag-region>
-        <div class="lib-context" data-tauri-drag-region><span>{{ t('navLibrary') }}</span><span class="lib-count">{{ list.length }}<template v-if="total>list.length"> / {{ total }}</template></span></div>
+      <footer class="lib-foot" data-pc-immersive-bottom data-tauri-drag-region>
+        <div class="lib-context" data-pc-immersive-secondary data-tauri-drag-region><span>{{ t('navLibrary') }}</span><span class="lib-count">{{ list.length }}<template v-if="total>list.length"> / {{ total }}</template></span></div>
         <div class="lib-foot-actions">
-          <button v-if="picked" type="button" class="lib-primary" :class="{'is-stop':running(picked.id),'pc-chromatic-play':!running(picked.id)}" :disabled="disabled(picked)" @pointerdown="capturePrimary" @pointercancel="pressedPrimary=null" @keydown="capturePrimary" @blur="pressedPrimary=null" @click="clickPrimary"><Square v-if="running(picked.id)" :size="13" aria-hidden="true"/><Play v-else :size="13" aria-hidden="true"/>{{ running(picked.id)?t('stop'):t('play') }}<kbd class="pc-keycap" aria-hidden="true">↵</kbd></button>
+          <button v-if="picked" type="button" class="lib-primary" :class="{'is-stop':running(picked.id),'pc-chromatic-play':!running(picked.id)}" :disabled="disabled(picked)" @pointerdown="capturePrimary" @pointercancel="pressedPrimary=null" @keydown="capturePrimary" @blur="pressedPrimary=null" @click="clickPrimary"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span><Square v-if="running(picked.id)" :size="13" aria-hidden="true"/><Play v-else :size="13" aria-hidden="true"/>{{ running(picked.id)?t('stop'):t('play') }}<kbd class="pc-keycap" aria-hidden="true">↵</kbd></button>
           <span v-if="picked" class="lib-pipe"></span>
           <div class="lib-anchor" data-lib-menu>
-            <button ref="actionButton" class="lib-actions-toggle" type="button" :aria-label="txt('Действия','Actions')" :aria-expanded="pop==='actions'" @click="togglePop('actions')"><span>{{ txt('Действия','Actions') }}</span><kbd class="pc-keycap" aria-hidden="true">{{ shortcut }}</kbd><kbd class="pc-keycap" aria-hidden="true">.</kbd><MoreHorizontal class="lib-more-icon" :size="17"/></button>
+            <button ref="actionButton" class="lib-actions-toggle" type="button" :aria-label="txt('Действия','Actions')" :aria-expanded="pop==='actions'" @click="togglePop('actions')"><span>{{ txt('Действия','Actions') }}</span><KeyboardShortcut :keys="shortcutFor('workspaceActions')"/><MoreHorizontal class="lib-more-icon" :size="17"/></button>
             <PopupMotionTransition stagger :anchor="actionButton">
-              <CommandActions v-if="pop==='actions'" data-lib-pop data-pc-transition class="lib-action-pop" :options="actionItems" :title="actionSelection?.name || t('navLibrary')" :ru="lang==='ru'" @run="menuAction" @dismiss="closePop()"/>
+              <CommandActions v-if="pop==='actions'" data-lib-pop data-pc-edge-exempt data-pc-transition class="lib-action-pop" :options="actionItems" :title="actionSelection?.name || t('navLibrary')" :ru="lang==='ru'" @run="menuAction" @dismiss="closePop()"/>
             </PopupMotionTransition>
           </div>
         </div>

@@ -1,7 +1,8 @@
 <script setup>
-import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch,inject} from 'vue'
 import {ArrowLeft,Check,ChevronRight,Copy,Download,Ellipsis,Gamepad2,Inbox,SlidersHorizontal,UserPlus,Users,X} from 'lucide-vue-next'
 import CommandActions from './CommandActions.vue'
+import {hotkeyContext,matchesHotkey} from './hotkeys.js'
 import PopupMotionTransition from './ControlPopupTransition.vue'
 import {ignoreCommandKey} from './commandSearch.js'
 import './friendsSurface.css'
@@ -11,6 +12,7 @@ const p=defineProps({state:{type:Object,required:true},status:{type:String,requi
   draft:{type:String,default:''},username:String,handle:String,profileOpen:Boolean,serverOnline:Number,shareBusy:Boolean,displayName:Function,avatar:Function,elySkin:Function,relative:Function,loaderName:Function})
 const emit=defineEmits(['update:draft','back','profile','copy','settings','account','request','add','import','dismissShare'])
 const txt=(ru,en)=>p.lang==='ru'?ru:en
+const bindings=inject(hotkeyContext,ref(null))
 const listEl=ref(null);
 const query=ref(''),adding=ref(false),field=ref(),addField=ref(),addButton=ref(),root=ref(),menuRow=ref(''),lastProfile=ref('')
 const rows=new Map(),connected=computed(()=>p.status==='online')
@@ -65,7 +67,7 @@ function key(e){
     e.preventDefault();move(e.key==='ArrowDown'?1:-1,row?.dataset.friendRow);return
   }
   if(isSearch&&e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){e.preventDefault();if(!e.repeat&&visible.value.length===1)contextProfile(visible.value[0].name);else move(1);return}
-  if(row&&(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')||((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key==='.'))){e.preventDefault();if(!e.repeat)toggleContext(row.dataset.friendRow)}
+  if(row&&(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')||matchesHotkey(e,bindings.value,'workspaceActions'))){e.preventDefault();if(!e.repeat)toggleContext(row.dataset.friendRow)}
 }
 function clickOutside(e){if(menuRow.value&&!e.target.closest?.('.friends-context,.friends-menu-button'))menuRow.value=''}
 watch(()=>p.status,s=>{if(s!=='online'){adding.value=false;menuRow.value=''}})
@@ -79,12 +81,12 @@ watch(()=>p.profileOpen,async(open,previous)=>{
 },{flush:'post'})
 function refreshRows(){reconcileMotionRows(listEl.value)}
 watch(()=>JSON.stringify([requests.value,inbox.value.map(i=>i.id),groups.value.map(g=>[g.name,g.rows.map(f=>f.name)])]),refreshRows,{flush:'post'});
-onMounted(refreshRows);
-onBeforeUnmount(()=>disposeMotionContainer(listEl.value));
+onMounted(()=>{refreshRows();document.addEventListener('pointerdown',clickOutside)});
+onBeforeUnmount(()=>{document.removeEventListener('pointerdown',clickOutside);disposeMotionContainer(listEl.value)});
 onMounted(()=>{if(!document.querySelector('.modal-back,[aria-modal=true]'))field.value?.focus({preventScroll:true})})
 </script>
 <template>
-  <section ref="root" class="friends-stage" :data-friends-status="status" :inert="profileOpen" :aria-label="t('friendsTitle')" @keydown="key" @pointerdown="clickOutside">
+  <section ref="root" class="friends-stage" :data-friends-status="status" :inert="profileOpen" :aria-label="t('friendsTitle')" @keydown="key">
     <header class="friends-head" data-tauri-drag-region>
       <button type="button" class="friends-icon friends-back" :aria-label="txt('Назад','Back')" :title="txt('Назад','Back')" @click="emit('back')"><ArrowLeft :size="17"/></button>
       <input ref="field" v-model="query" type="search" class="friends-search" autocomplete="off" spellcheck="false" :aria-label="txt('Поиск друзей','Search friends')" :placeholder="txt('Найти друга…','Search friends…')">

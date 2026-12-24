@@ -1,0 +1,39 @@
+/* Functional settings content has its own restrained readability floor only
+   over an actual decorative or native translucent material. Ordinary theme
+   palettes and layout, user matte/dim, and real edge filters stay untouched. */
+@media (forced-colors:none) {
+ .pc-shell.in-control:has(>.pc-saved-wallpaper,>.seasonal-wallpaper) .cc-frame:not(.cc-opaque) .cc-main {
+   --cc-inset:color-mix(in srgb,var(--pc-solid-panel) 92%,transparent);
+   --cc-face:color-mix(in srgb,var(--pc-solid-control) 94%,transparent);
+ }
+ html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off]) .cc-frame:not(.cc-opaque) .cc-main {
+   --cc-inset:color-mix(in srgb,var(--pc-solid-panel) 72%,transparent);
+   --cc-face:color-mix(in srgb,var(--pc-solid-control) 78%,transparent);
+ }
+ /* The wallpaper's actual blur/dim and shell paint remain unchanged;
+    this local detail plane guarantees a readable minimum at dim=0 while
+    still responding continuously to the user's existing dim slider. */
+ .pc-shell.in-control:has(>.pc-saved-wallpaper) .cc-frame:not(.cc-opaque) .cc-main {
+   background-color:color-mix(in srgb,var(--cc-base) 72%,transparent);
+ }
+ html[data-color=light] .pc-shell.in-control:has(>.pc-saved-wallpaper) .cc-frame:not(.cc-opaque) .cc-main,
+ html:not([data-color])[data-theme=light] .pc-shell.in-control:has(>.pc-saved-wallpaper) .cc-frame:not(.cc-opaque) .cc-main {
+   background-color:color-mix(in srgb,var(--cc-base) 56%,transparent);
+ }
+ /* Only the seasonal detail surface receives a veil; the live scene remains a
+    real theme everywhere else. A saved wallpaper grades itself separately. */
+ .pc-shell.in-control:has(>.seasonal-wallpaper):not(:has(>.pc-saved-wallpaper)) .cc-frame:not(.cc-opaque) .cc-main {
+   background-color:color-mix(in srgb,var(--cc-base) 85%,transparent);
+ }
+ /* On real Acrylic, the window already owns the dark tint. Duplicate
+    detail paint mutes every colour, eliminates depth and causes a jump
+    during the page aperture. Groups and fields keep a local readable fill. */
+ html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off])
+ .pc-shell:not(:has(>.pc-saved-wallpaper)) .cc-frame:not(.cc-opaque) .cc-main {
+   background-color:transparent;
+ }
+ html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off])
+ .pc-shell .cc-frame:not(.cc-opaque) .cc-sidebar {
+   background:color-mix(in srgb,var(--pc-solid-sidebar) 26%,transparent);
+ }
+}

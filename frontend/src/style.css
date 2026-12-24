@@ -198,7 +198,7 @@ html[data-paused="true"] *, html[data-paused="true"] *::before, html[data-paused
   /* Render the final state even for popovers opened while Minecraft runs. */
   animation: none !important;
 }
-html[data-theme="liquid-glass"]:is([data-glass="low"],[data-transparency="off"],[data-effects-paused="true"]) * {
+html[data-theme="liquid-glass"]:is([data-glass="low"],[data-transparency="off"],[data-effects-paused="true"]) *:not([data-pc-edge-sample]) {
   backdrop-filter: none !important;
 }
 :focus-visible { outline: 2px solid var(--pc-focus-visible,var(--color-brand)) !important; outline-offset: 3px; }
@@ -512,7 +512,7 @@ html[data-theme="liquid-glass"][data-glass="full"]:not([data-transparency="off"]
   .inst-header, .proj-head, .tabs, .browse-pills, .pill-group, .home-empty
 ) {
   background: linear-gradient(145deg, #ffffff14, #ffffff03 58%, #ffffff0d), var(--glass-fill);
-  backdrop-filter: blur(var(--glass-blur)) url(#pc-glass-surface);
+  backdrop-filter: blur(var(--glass-blur));
   border: 1px solid #e1e1e129;
   box-shadow: inset 0 1px #f8f8f844, inset 0 -1px #cccccc26, 0 3px 12px #0e0e0e3d;
 }
@@ -550,7 +550,7 @@ html[data-theme="seasonal"] :is(.pop-shelf .pop-card, .hit, .inst-card, .content
 }
 html[data-theme="liquid-glass"][data-glass="full"]:not([data-transparency="off"]) .shell:not(.pc-shell) :is(.titlebar, .navbar) {
   background: linear-gradient(145deg, #c5c5c51b, #20202055);
-  backdrop-filter: blur(var(--glass-blur)) url(#pc-glass-surface);
+  backdrop-filter: blur(var(--glass-blur));
   background-color: var(--glass-fill);
   box-shadow: inset 0 1px #ebebeb4a, inset -1px 0 #d7d7d736;
 }
@@ -565,7 +565,7 @@ html[data-theme="liquid-glass"] .shell:not(.pc-shell) :is(
   box-shadow: inset 0 1px #f8f8f84f, inset 0 -1px #bbbbbb3d;
 }
 html[data-theme="liquid-glass"][data-glass="full"]:not([data-transparency="off"]) .shell:not(.pc-shell) :is(.input, .create-opt, .existing-inst-row) {
-  backdrop-filter: url(#pc-glass-panel);
+  backdrop-filter:none;
 }
 html[data-theme="liquid-glass"] .shell:not(.pc-shell) .input:hover:not(:focus),
 html[data-theme="liquid-glass"] .shell:not(.pc-shell) .input:focus {
@@ -586,7 +586,7 @@ html[data-theme="liquid-glass"][data-glass="full"]:not([data-transparency="off"]
 ) {
   background: linear-gradient(138deg, #cdcdcd19, #37373710 48%, #9a9a9a21), var(--glass-fill);
   backdrop-filter: blur(1.3px);
-  backdrop-filter: blur(var(--glass-blur)) url(#pc-glass-panel);
+  backdrop-filter: blur(var(--glass-blur));
   border: 1px solid #d7d7d75c;
   box-shadow: inset 0 1px #f6f6f679, inset 0 -1px #c4c4c440, 0 14px 28px #0e0e0e85;
 }
@@ -788,37 +788,93 @@ html[data-theme="liquid-glass"] .shell.has-custom-bg > .contents {
 }
 
 
-/* Existing GlassLens: real displacement of the WebView's own scene, not
-   the DWM desktop backdrop. Only compact floating surfaces participate.
-   A ready SVG and supported CSS are both required, so the existing solid
-   semantic surface is the unconditional fallback. */
-@supports (backdrop-filter:url("#pc-glass-surface")) {
-  @media (forced-colors:none) and (prefers-reduced-motion:no-preference) {
-    html[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not([data-paused="true"],[data-effects-paused="true"]):has(svg.glass-defs[data-pc-glass-ready="true"])
-    :is(.pc-shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,body>.cc-select-menu,body>.cc-color-pop):not([inert],[aria-hidden="true"]) {
-      /* Matte controls the 90–96% tint. Only the backdrop, never the
-         foreground glyphs, is displaced by the ready filter. */
-      --pc-optical-popover-opacity:clamp(90%,calc(90% + var(--pc-glass-matte,.12) * 6%),96%);
-      background:color-mix(in srgb,var(--pc-solid-popover) var(--pc-optical-popover-opacity),transparent);
-      backdrop-filter:blur(1px) url(#pc-glass-surface);
-      border-color:var(--pc-stroke-edge);
-      box-shadow:var(--pc-shadow-popover);
+/* Floating Glass: the same official WXperia GlassFilter (one shared
+   definition per WebView) as the verified Play/Actions material plane.
+   The popup is a real interactive owner, NEVER the filtered element. */
+.pc-wxperia-floating-seat {display:none}
+@media (forced-colors:none) {
+  html:root[data-theme="liquid-glass"] :is(
+    .pc-shell.shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,
+    .pc-shell .ict-bulk-panel,.pc-shell .cat-gallery-pop,.pc-shell .cat-gallery-search,
+    .pc-shell .ver-dropdown-list,.pc-shell .pc-action-menu,.pc-context-card,
+    body>.cc-select-menu,body>.cc-color-pop,.pc-shell .contents>.pc-context-panel
+  ) {
+    /* The menu remains complete/readable before optical readiness, during
+       motion, and when high contrast/reduced/low-power is requested. */
+    background:var(--pc-solid-popover);
+    border-color:var(--pc-stroke-edge);
+    box-shadow:var(--pc-shadow-popover);
+    backdrop-filter:none;
+  }
+  html:root[data-theme="liquid-glass"] :is(
+    .pc-shell.shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,
+    .pc-shell .ict-bulk-panel,.pc-shell .cat-gallery-pop,.pc-shell .ver-dropdown-list,
+    .pc-shell .pc-action-menu,.pc-context-card,body>.cc-select-menu
+  ) :is(button:focus-visible,button:hover,li.pointed):not(:disabled) {
+    background-color:var(--pc-solid-highlight);
+  }
+  html:root[data-theme="liquid-glass"] :is(
+    .pc-shell.shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,
+    .pc-shell .ver-dropdown-list,.pc-shell .pc-action-menu,body>.cc-select-menu
+  ) :is(.cmd-actions-item[aria-selected="true"],.nav-btn[aria-current="true"],li.pointed,.ver-dropdown-item.active):not(:disabled) {
+    background-color:var(--pc-solid-selected);
+  }
+}
+@supports (backdrop-filter:blur(1px)) and (filter:url("#pc-wxperia-floating")) {
+  @media (forced-colors:none) and (prefers-reduced-motion:no-preference) and (prefers-reduced-transparency:no-preference) and (prefers-contrast:no-preference) {
+    html:root[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not(
+      [data-paused="true"],[data-effects-paused="true"],[data-pc-inactive="true"],[data-pc-liquid-glass-enabled="false"]
+    ):has(svg.wxperia-glass-defs[data-pc-wxperia-ready="true"])
+    :is(.pc-shell.shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,
+      .pc-shell .ict-bulk-panel,.pc-shell .cat-gallery-pop,.pc-shell .cat-gallery-search,
+      .pc-shell .ver-dropdown-list,.pc-shell .pc-action-menu,.pc-context-card,
+      body>.cc-select-menu,body>.cc-color-pop,.pc-shell .contents>.pc-context-panel
+    ):has(>.pc-wxperia-floating-seat[data-pc-floating-ready="true"]):not(
+      [inert],[aria-hidden="true"],[data-pc-popup-moving],[data-action-sequence],
+      .pc-menu-enter-active,.pc-menu-leave-active,.pc-panel-enter-active,.pc-panel-leave-active,
+      .fade-enter-active,.fade-leave-active,.pc-context-help-enter-active,.pc-context-help-leave-active
+    ) {
+      /* One empty filter plane, one tint, zero foreground deformation.
+         The positioned seat stays behind the actual live menu. */
+      background:transparent;
+      border-color:var(--pc-glass-rim,var(--pc-stroke-edge));
+      box-shadow:var(--pc-glass-float-shadow,var(--pc-shadow-popover));
+      isolation:isolate;
+      & > .pc-wxperia-floating-seat {
+        display:block;position:absolute;inset:0 auto auto 0;z-index:-1;pointer-events:none;
+        border-radius:inherit;padding:0!important;margin:0!important;min-height:0!important;
+        min-width:0!important;list-style:none;border:0!important;
+      }
+      & > .pc-wxperia-floating-seat > .pc-wxperia-floating-plane {
+        display:block;position:sticky;top:0;width:100%;height:var(--pc-floating-view-height,0px);
+        border-radius:inherit;overflow:hidden;pointer-events:none;
+      }
+      & .pc-wxperia-floating-plane > .pc-wxperia-floating-warp {
+        position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+        backdrop-filter:blur(calc(3px + 3px * var(--pc-glass-intensity,.65))) saturate(120%);
+        filter:url(#pc-wxperia-floating);
+      }
+      & .pc-wxperia-floating-plane::after {
+        content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+        background:var(--pc-glass-floating,var(--pc-solid-popover));
+      }
     }
-    html[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not([data-paused="true"],[data-effects-paused="true"]):has(svg.glass-defs[data-pc-glass-ready="true"])
-    :is(.pc-shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,body>.cc-select-menu):not([inert],[aria-hidden="true"])
-    :is(.cmd-actions-item[aria-selected="true"],li.pointed,.nav-btn.active,button[aria-pressed="true"]) {
-      background:var(--pc-solid-selected);
+    /* Travelling sheets keep a neutral material until the geometry settles.
+       Never run a live backdrop/filter on moving native Acrylic popovers. */
+    html[data-theme="liquid-glass"] .pc-staggered-popup .pc-action-sheets>i:first-child {
+      background:color-mix(in srgb,var(--pc-ink) 9%,var(--pc-solid-popover));
     }
-    html[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not([data-paused="true"],[data-effects-paused="true"]):has(svg.glass-defs[data-pc-glass-ready="true"])
-    :is(.pc-shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop):not([inert],[aria-hidden="true"])
-    :is(.cmd-actions-item:not([aria-selected="true"]),.nav-btn:not(.active),.lib-pop button:not([aria-pressed="true"])):hover:not(:disabled) {
-      background:var(--pc-solid-highlight);
+    html[data-theme="liquid-glass"] .pc-staggered-popup .pc-action-sheets>i:last-child {
+      background:color-mix(in srgb,var(--pc-ink) 4%,var(--pc-solid-popover));
     }
   }
 }
-@media (forced-colors:active),(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
-  html[data-theme="liquid-glass"] :is(.cmd-action-panel,.pc-app-menu,.lib-pop,.cc-select-menu,.cc-color-pop) {backdrop-filter:none!important}
-  html[data-theme="liquid-glass"]:not([data-transparency="off"]) :is(.cmd-action-panel,.pc-app-menu,.lib-pop,.cc-select-menu,.cc-color-pop) {background:var(--pc-solid-popover)!important}
+/* Permanently docked inspectors are workspace planes, not floating lenses. */
+@media (forced-colors:none) and (min-width:1120px) {
+  html:root[data-theme="liquid-glass"] .pc-shell.shell.in-work .contents.pc-docked>.pc-context-panel {
+    background:var(--pc-work-pane)!important;border-color:var(--pc-work-rule)!important;box-shadow:none!important;
+  }
+  html:root[data-theme="liquid-glass"] .pc-shell.shell.in-work .contents.pc-docked>.pc-context-panel>.pc-wxperia-floating-seat{display:none!important}
 }
 
 /* Existing Notification primitive: one semantic readable surface, with a

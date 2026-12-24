@@ -2,7 +2,8 @@
    Ctrl+K overlay, keep their own skin. DWM owns the actual perimeter; a
    second rounded HTML card or rectangular inset frame would fight it. */
 .pc-shell.shell.in-command,
-.pc-shell.shell .cmd-surface.pc-quick-home-paint {
+.pc-shell.shell .cmd-surface.pc-quick-home-paint,
+.cmd-preview {
   --cmd-window: var(--pc-command-window);
   --cmd-plane: var(--pc-command-plane);
   --cmd-active: var(--pc-command-active);
@@ -19,237 +20,246 @@
 /* All rules from here target descendants of the live, in-window component.
    Only the results scroll. Neither a CSS fake desktop nor a filler element
    participates in height; sparsity is handled by the real window. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) {
   --cmd-gutter: clamp(.75rem, 2vw, 1rem);
   --cmd-row-height: var(--pc-row-command);
   /* Small annotations need a little more ink than the search placeholder.
      Use the existing palette endpoints, including light/Contrast themes. */
-  --cmd-help-ink: color-mix(in srgb,var(--cmd-quiet) 84%,var(--cmd-ink));
+  --cmd-help-ink: color-mix(in srgb,var(--cmd-quiet) 78%,var(--cmd-ink));
   --cmd-key-ink: color-mix(in srgb,var(--cmd-quiet) 70%,var(--cmd-ink));
   --cmd-key-edge: color-mix(in srgb,var(--cmd-ink) 19%,transparent);
   --cmd-group-edge: color-mix(in srgb,var(--cmd-quiet) 24%,transparent);
   color: var(--cmd-ink);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-head {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head {
   position:relative;isolation:isolate;align-items:center;gap:.5rem;min-height:4.25rem;height:4.25rem;
   /* The 28px logo slot shares the adjacent rows' icon axis. The shortcut
      ends on the same axis as their keycaps, including the button's 4px inset. */
   padding-inline:calc(var(--cmd-gutter) + .25rem) var(--cmd-gutter);background:transparent;
   border:0;box-shadow:none;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-head input {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-head input {
   box-sizing:border-box;min-width:0;height:var(--pc-row-command);margin:0;padding:.5rem 0;
   color:var(--cmd-ink);background:transparent;border:0;box-shadow:none;
   font:var(--pc-type-search);font-optical-sizing:auto;
   letter-spacing:var(--pc-track-search);caret-color:var(--cmd-ink);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-head input::placeholder {color:var(--cmd-quiet);opacity:1;}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-head .cmd-brand {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-head input::placeholder {color:var(--cmd-quiet);opacity:1;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-head .cmd-brand {
   display:block;width:1.5rem;height:1.5rem;margin-inline:.125rem;object-fit:contain;opacity:.94;flex-shrink:0;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-head-action {min-height:var(--pc-target-compact);padding:.25rem;align-self:center;flex:none;color:var(--cmd-help-ink);border-radius:var(--pc-radius-control);}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-head-action {min-height:var(--pc-target-compact);padding:.25rem;align-self:center;flex:none;color:var(--cmd-help-ink);border-radius:var(--pc-radius-control);}
 /* Focus follows the actual search surface, not a second caret beside the logo.
    Soft inset fill preserves resting hierarchy; the real caret and keyboard
    shortcut retain a visible focus indication without a browser outline. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-head:has(input:focus-visible) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head:has(input:focus-visible) {
   box-shadow:none;outline:0;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after {
   content:"";position:absolute;inset:.625rem var(--cmd-gutter);z-index:-1;pointer-events:none;
   border-radius:var(--pc-radius-row);background:color-mix(in srgb,var(--cmd-ink) 3.5%,transparent);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pc-focus-visible) 24%,transparent);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-head:has(input:focus-visible) .cmd-head-action .pc-keycap {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head:has(input:focus-visible) .cmd-head-action .pc-keycap {
   border-color:var(--pc-focus-visible);
 }
 
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-results {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-results {
   padding: 0 var(--cmd-gutter) .5rem; scroll-padding-block: .25rem .5rem;
   scrollbar-width: thin; scrollbar-color: color-mix(in srgb,var(--cmd-quiet) 22%,transparent) transparent;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-results:is(:hover,:focus-within) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-results:is(:hover,:focus-within) {
   scrollbar-color: color-mix(in srgb,var(--cmd-quiet) 50%,transparent) transparent;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-group {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-group {
   padding: .75rem .25rem .25rem;
   font: var(--pc-type-group); letter-spacing: var(--pc-track-group); color: var(--cmd-help-ink);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-group:first-child { padding-top: .25rem; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:not(.home-resume) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-group:first-child { padding-top: .25rem; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:not(.home-resume) {
   min-height: var(--cmd-row-height); height: var(--cmd-row-height);
   padding:0 .25rem;gap:.5rem;border:0;border-radius:var(--pc-radius-row);background:transparent;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:not(.home-resume):hover:not([aria-disabled="true"]) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:not(.home-resume):hover:not([aria-disabled="true"]) {
   background-color: var(--cmd-hover);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:not(.home-resume)[aria-selected="true"],
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:not(.home-resume)[aria-selected="true"]:hover {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:not(.home-resume)[aria-selected="true"],
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:not(.home-resume)[aria-selected="true"]:hover {
   background-color: var(--cmd-active);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .cmd-name {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .cmd-name {
   font: var(--pc-type-row); font-weight: 500; letter-spacing: var(--pc-track-row); color: var(--cmd-ink);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row :is(.cmd-type,.cmd-detail) { color: var(--cmd-help-ink); font: var(--pc-type-meta); }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row :is(.home-key,.home-run-indicator,.cmd-fav) { color: var(--cmd-quiet); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row :is(.cmd-type,.cmd-detail) { color: var(--cmd-help-ink); font: var(--pc-type-meta); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row :is(.home-key,.home-run-indicator,.cmd-fav) { color: var(--cmd-quiet); }
 
 /* The vector component owns its two-tone face, stroke and silhouette. A second
    tile behind it would turn the native-looking glyph into a badge inside a badge. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row img.cmd-tile { width:1.75rem;height:1.75rem;border-radius:.5rem; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .cmd-tile.home-symbol {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row img.cmd-tile { width:1.75rem;height:1.75rem;border-radius:.5rem; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .cmd-tile.home-symbol {
   display: inline-grid; place-items: center; flex: 0 0 1.75rem;
   width: 1.75rem; height: 1.75rem; border: 0; border-radius: .48rem;
   background: transparent; box-shadow: none;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .home-symbol svg { display: block; width: 100%; height: 100%; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle .home-resume {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .home-symbol svg { display: block; width: 100%; height: 100%; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview).launcher-idle .home-resume {
   position:relative;isolation:isolate;overflow:hidden;
   height:auto;min-height:5.5rem;padding:.5rem .75rem;gap:.75rem;
   color: var(--cmd-ink); background: var(--cmd-plane); border: 1px solid var(--cmd-edge);
   border-radius:1.125rem;box-shadow:none;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle .home-resume[aria-selected="true"] {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview).launcher-idle .home-resume[aria-selected="true"] {
   background: color-mix(in srgb,var(--cmd-plane) 97%,var(--cmd-ink));
   border-color: var(--cmd-edge);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .home-resume > [data-pc-halftone-shield] { position:relative;z-index:1; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-icon { width: 2.75rem; height: 2.75rem; border-radius: .625rem; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-copy { gap: .125rem; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-copy strong {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .home-resume > [data-pc-halftone-shield] { position:relative;z-index:1; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-icon { background-color:var(--cmd-plane); width: 2.75rem; height: 2.75rem; border-radius: .625rem; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-copy { gap: .125rem; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-copy strong {
   color:var(--cmd-ink);font:var(--pc-type-section);letter-spacing:var(--pc-track-row);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-copy > span { color: var(--cmd-help-ink); font: var(--pc-type-meta); }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-copy > span { color: var(--cmd-help-ink); font: var(--pc-type-meta); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play {
   min-height:var(--pc-target-main);min-width:5.75rem;padding:.5rem .75rem;gap:.5rem;flex-shrink:0;
   background:var(--cmd-field);color:var(--cmd-ink);
   border:1px solid var(--cmd-edge);border-radius:var(--pc-radius-row);font:var(--pc-type-row);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play:hover:not(:disabled) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play:hover:not(:disabled) {
   background:color-mix(in srgb,var(--cmd-field) 94%,var(--cmd-ink));
 }
 /* The actual idle Play takes the shared chromatic capsule style. Cancel/Stop
    remain the original neutral action; disabled/launch state is never decorative. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play:disabled {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play:disabled {
   color:var(--cmd-help-ink);background:var(--cmd-field);opacity:.66;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .home-resume[aria-disabled="true"] {opacity:1;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .home-resume[aria-disabled="true"] {opacity:1;}
 
-/* The footer itself shrink-wraps its real actions, including the slotted task
-   indicator. One floating cluster; no full-width slab or inside-out second pill. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-footer {
-  justify-self: end; align-self: end; width: max-content; max-width: calc(100% - 3.75rem);
-  min-height:var(--pc-target-main);height:auto;margin:.25rem var(--cmd-gutter) .5rem 0;
-  padding:.25rem;gap:.25rem;justify-content:flex-start;
-  background: var(--cmd-plane); color: var(--cmd-quiet); border: 1px solid var(--cmd-edge);
-  border-radius: .75rem; box-shadow: var(--cmd-dock-shadow);
+/* One transparent footer row, with the original shrink-wrapped floating
+   group anchored at the same right gutter. The left group alone owns the
+   avatar/update width; appearing/disappearing updates never move the dock. */
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-footer {
+  justify-self:stretch;align-self:end;width:auto;max-width:none;flex-wrap:nowrap;
+  min-height:var(--pc-target-main);height:auto;margin:.25rem var(--cmd-gutter) .5rem;
+  padding:0;gap:.5rem;justify-content:space-between;
+  background:transparent;color:var(--cmd-quiet);border:0;border-radius:0;box-shadow:none;
+  container:pc-home-footer / inline-size;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-footer > .cmd-action-dock {
+.cmd-footer-right{
+  display:flex;align-items:center;justify-content:flex-start;flex:0 0 auto;min-width:0;
+  margin-inline-start:auto;min-height:var(--pc-target-main);padding:.25rem;gap:.25rem;
+  background:var(--cmd-plane);color:var(--cmd-quiet);border:1px solid var(--cmd-edge);
+  border-radius:.75rem;box-shadow:var(--cmd-dock-shadow);
+}
+.cmd-overlay-actions{display:contents}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer :is(.cmd-footer-right,.cmd-overlay-actions) > .cmd-action-dock {
   gap: .0625rem; min-width: 0; padding: 0; border: 0; border-radius: 0;
   background: transparent; box-shadow: none;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-footer :is(.home-friends,[data-open-tasks],.cmd-action,.cmd-enter) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-footer :is(.home-friends,[data-open-tasks],.cmd-action,.cmd-enter) {
   min-height:2rem;padding:.25rem .5rem;gap:.25rem;
   border: 0; border-radius: .4375rem; color: var(--cmd-help-ink); background: transparent;
   font: var(--pc-type-meta); white-space: nowrap;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-footer .cmd-action-dock > .cmd-action { color: var(--cmd-ink); }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-footer button:is(:hover,[aria-expanded="true"]):not(:disabled) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .cmd-action-dock > .cmd-action { color: var(--cmd-ink); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-footer-right button:is(:hover,[aria-expanded="true"]):not(:disabled) {
   background: var(--cmd-active); color: var(--cmd-ink);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-footer .cmd-sep { display: none; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .cmd-sep { display: none; }
 /* Quiet footer grouping: Friends and Tasks are one utility group, with a
    single short separator before Actions. All existing controls remain. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle > .cmd-footer { column-gap: .25rem; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle .cmd-footer > [data-open-tasks] + .cmd-action-dock { position: relative; }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint).launcher-idle .cmd-footer > [data-open-tasks] + .cmd-action-dock::before {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview).launcher-idle > .cmd-footer .cmd-footer-right { column-gap: .25rem; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview).launcher-idle .cmd-footer-right > [data-open-tasks] + .cmd-action-dock { position: relative; }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview).launcher-idle .cmd-footer-right > [data-open-tasks] + .cmd-action-dock::before {
   content: ""; pointer-events: none; position: absolute;
   inset-inline-start:-.125rem;inset-block-start:50%;margin-block-start:-.375rem;
   block-size: .75rem; border-inline-start: 1px solid var(--cmd-group-edge);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) :is(.home-key,.cmd-head-action,.cmd-footer,.cmd-actions-item) .pc-shortcut > kbd.pc-keycap {
-  min-inline-size:1.25rem; min-block-size:1.25rem;padding-inline:.25rem;
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) :is(.home-key,.cmd-head-action,.cmd-footer,.cmd-actions-item) .pc-shortcut > kbd.pc-keycap {
+  min-inline-size:1.1rem; min-block-size:1.15rem;padding-inline:.2rem;
   border: 1px solid var(--cmd-key-edge); background: transparent; color: var(--cmd-key-ink);
   font: var(--pc-type-shortcut); font-variant-numeric: tabular-nums;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-action-panel {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-action-panel {
   inset-inline-end: var(--cmd-gutter); background: var(--cmd-plane); color: var(--cmd-ink);
   border-color: var(--cmd-edge); box-shadow: var(--cmd-dock-shadow);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-action-find { border-color: transparent; color: var(--cmd-quiet); }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-actions-item[aria-selected="true"] { background: var(--cmd-active); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-action-find { border-color: transparent; color: var(--cmd-quiet); }
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-actions-item[aria-selected="true"] { background: var(--cmd-active); }
 
 @media (forced-colors: none) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:not(.home-resume):active:not([aria-disabled="true"]),
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-footer button:active:not(:disabled) {
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:not(.home-resume):active:not([aria-disabled="true"]),
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-footer button:active:not(:disabled) {
     background-color: color-mix(in srgb,var(--cmd-ink) 9%,transparent);
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row {
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row {
     /* Arrow-key selection answers in one short fade. No row, icon, or scroll
        position moves and nothing waits for the transition to finish. */
     transition: background-color var(--pc-motion-hover) var(--pc-motion-ease), border-color var(--pc-motion-hover) ease-out;
   }
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row[aria-selected="true"],
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row:active { transition-duration: var(--pc-motion-press); }
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-footer button,
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play {
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row[aria-selected="true"],
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row:active { transition-duration: var(--pc-motion-press); }
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer button,
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play {
     transition:background-color var(--pc-motion-hover) var(--pc-motion-ease),box-shadow var(--pc-motion-press) var(--pc-motion-ease);
   }
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-footer button:active:not(:disabled),
-  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play:active:not(:disabled) {
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer button:active:not(:disabled),
+  html[data-motion="full"]:not([data-paused="true"]) :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play:active:not(:disabled) {
     translate:none;scale:none;transform:none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) :is(.cmd-row,.cmd-footer button,.resume-play) { transition: none; translate: none; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) :is(.cmd-row,.cmd-footer button,.resume-play) { transition: none; translate: none; }
 }
 @media (max-width: 500px) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) { --cmd-gutter: .75rem; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-icon { width: 2.375rem; height: 2.375rem; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-footer :is(.home-friends,[data-open-tasks],.cmd-action,.cmd-enter) { padding-inline: .25rem; gap: .1875rem; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) { --cmd-gutter: .75rem; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-icon { width: 2.375rem; height: 2.375rem; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-footer :is(.home-friends,[data-open-tasks],.cmd-action,.cmd-enter) { padding-inline: .25rem; gap: .1875rem; }
 }
 @media (prefers-contrast: more) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row[aria-selected="true"] { outline: 1px solid var(--pc-focus-ring); outline-offset: -2px; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row[aria-selected="true"] { outline: 1px solid var(--pc-focus-ring); outline-offset: -2px; }
 }
 @media (forced-colors: active) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) {
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) {
     --cmd-help-ink: CanvasText; --cmd-key-ink: ButtonText; --cmd-key-edge: ButtonText; --cmd-group-edge: GrayText;
   }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-results { scrollbar-color: auto; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after { background:Canvas;box-shadow:none;border:2px solid Highlight; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) :is(.home-resume,.resume-play,.cmd-footer,.cmd-action-panel) { border-color: ButtonText; box-shadow: none; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row[aria-selected="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 1px solid Highlight; outline-offset: -1px; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row[aria-selected="true"] :is(.cmd-name,.cmd-detail,.cmd-type,.home-key,.home-run-indicator,.cmd-fav,.resume-copy strong,.resume-copy span,.pc-keycap) { color: HighlightText; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .cmd-tile.cmd-glyph { forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; box-shadow: none; }
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-action-panel .cmd-actions-item[aria-selected="true"] { color: HighlightText; background: Highlight; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-results { scrollbar-color: auto; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after { background:Canvas;box-shadow:none;border:2px solid Highlight; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) :is(.home-resume,.resume-play,.cmd-footer,.cmd-action-panel) { border-color: ButtonText; box-shadow: none; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row[aria-selected="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 1px solid Highlight; outline-offset: -1px; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row[aria-selected="true"] :is(.cmd-name,.cmd-detail,.cmd-type,.home-key,.home-run-indicator,.cmd-fav,.resume-copy strong,.resume-copy span,.pc-keycap) { color: HighlightText; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .cmd-tile.cmd-glyph { forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; box-shadow: none; }
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-action-panel .cmd-actions-item[aria-selected="true"] { color: HighlightText; background: Highlight; }
 }
 
 
 /* Same optical slot for actual cover/icon/glyph; align the search and row
    baselines rather than introducing competing header/card chrome. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .cmd-glyph {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .cmd-glyph {
   width:1.75rem;height:1.75rem;border-radius:.5rem;flex:0 0 1.75rem;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row .cmd-glyph svg {width:1rem;height:1rem;}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-name {min-width:0;}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-detail {min-width:0;}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .home-empty-hint {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row .cmd-glyph svg {width:1rem;height:1rem;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-name {min-width:0;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-detail {min-width:0;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .home-empty-hint {
   padding: .5rem .25rem;color:var(--cmd-help-ink);font:var(--pc-type-description);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-notice[data-search-status="error"] {color:var(--pc-danger-ink);}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row[aria-disabled="true"]:not(.home-resume){opacity:.82;}
-/* A gentle full-row fill and a meaningful 2px selection mark. The latter is
-   deliberately a distinct state cue (>3:1 on representative theme surfaces),
-   not another full outline or a brightened entire row. */
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-row[aria-selected="true"]:not(.home-resume,[aria-disabled="true"]) {
-  box-shadow:inset 2px 0 0 var(--pc-selection-mark);
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-notice[data-search-status="error"] {color:var(--pc-danger-ink);}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row[aria-disabled="true"]:not(.home-resume){opacity:.82;}
+/* Selection is a soft full-row material only. Keyboard navigation receives
+   a separate complete focus cue instead of the decorative side stripe. */
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) .cmd-row[aria-selected="true"] {
+  box-shadow:none;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .home-resume[aria-selected="true"] {box-shadow:inset 2px 0 0 var(--pc-selection-mark);}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) :is(.resume-play,.home-friends,[data-open-tasks],.cmd-head-action,.cmd-action,.cmd-enter):focus-visible {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.cmd-overlay) .cmd-results[data-keyboard-select="true"] .cmd-row[aria-selected="true"] {
+  outline:1.5px solid var(--pc-focus-visible);outline-offset:-2px;
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) :is(.resume-play,.home-friends,[data-open-tasks],.cmd-head-action,.cmd-action,.cmd-enter):focus-visible {
   outline:2px solid var(--pc-focus-visible)!important;outline-offset:2px;
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play:disabled {cursor:not-allowed;}
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .resume-play .launch-action-copy {gap:.5rem;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play:disabled {cursor:not-allowed;}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .resume-play .launch-action-copy {gap:.5rem;}
 /* Shared existing Actions component is used in Library too. Its material,
    focus cue and density stay semantic; no route-specific second palette. */
 .pc-shell .cmd-action-panel .cmd-action-find {
@@ -268,7 +278,7 @@
 .pc-shell .cmd-action-panel .cmd-actions-item:is(:hover,[aria-selected="true"]):not(:disabled) {
   background-color:var(--pc-fill-selected);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-action-panel .cmd-actions-item:is(:hover,[aria-selected="true"]):not(:disabled) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-action-panel .cmd-actions-item:is(:hover,[aria-selected="true"]):not(:disabled) {
   background-color:var(--cmd-active);
 }
 .pc-shell .cmd-action-panel .cmd-actions-item[aria-selected="true"]:not(:disabled) {
@@ -277,11 +287,115 @@
 .pc-shell .cmd-action-panel .cmd-actions-item:focus-visible {outline:2px solid var(--pc-focus-visible)!important;outline-offset:-2px;}
 .pc-shell .cmd-action-panel .cmd-actions-item:disabled {opacity:.62;cursor:not-allowed;}
 @media (forced-colors:active) {
-  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint) .cmd-row[aria-selected="true"],.pc-shell .cmd-action-panel .cmd-actions-item[aria-selected="true"] {box-shadow:none;}
+  :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-row[aria-selected="true"],.pc-shell .cmd-action-panel .cmd-actions-item[aria-selected="true"] {box-shadow:none;}
   .pc-shell .cmd-action-panel .cmd-actions-item[aria-selected="true"] {background:Highlight;color:HighlightText;}
 }
 
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.launcher-idle) .cmd-action-dock > .cmd-enter:not(:disabled) {
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.launcher-idle) .cmd-action-dock > .cmd-enter:not(:disabled) {
   color:var(--cmd-ink);font:var(--pc-type-row);
 }
-:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint):not(.launcher-idle) .cmd-action-dock > .cmd-action {color:var(--cmd-help-ink);}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.launcher-idle) .cmd-action-dock > .cmd-action {color:var(--cmd-help-ink);}
+
+/* Same actual shared CommandSurface paint in Settings, no cloned screenshot or
+   transform-scaled glyphs. The wrapper scrolls the non-interactive preview. */
+.cmd-preview {width:100%;height:auto;max-height:none;min-height:0;max-width:none;margin:0;border:0;border-radius:inherit;box-shadow:none;grid-template-rows:auto auto auto;pointer-events:none}
+.cmd-preview .cmd-results {overflow:visible}
+.cmd-preview .cmd-head {min-height:var(--pc-target-main)}
+.cmd-preview .cmd-drag {flex:0 1 .5rem;min-width:0}
+.cmd-preview .cmd-footer {justify-content:space-between}
+.cmd-match {color:inherit;background:color-mix(in srgb,var(--color-brand) 18%,transparent);border-radius:.15em;font-weight:inherit}
+@media (forced-colors:active) {.cmd-match {background:Mark;color:MarkText}}
+
+/* Same 1.5rem logo + .125rem side margins footprint as the former image.
+   The button, not its glyph, changes material on hover/press/focus. */
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-logo-trigger{
+ display:inline-grid;place-items:center;flex:0 0 1.75rem;
+ width:1.75rem;height:1.75rem;min-height:0;padding:0;margin:0;
+ border:0;border-radius:var(--pc-radius-control);color:var(--cmd-ink);background:transparent;
+ line-height:0;cursor:pointer;
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-logo-trigger .cmd-brand{
+ width:1.5rem;height:1.5rem;margin:0;
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-logo-trigger:is(:hover,[aria-expanded=true]){background:var(--cmd-hover)}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-logo-trigger:active{background:var(--cmd-active)}
+.home-footer-left{
+ display:flex;align-items:center;gap:.375rem;flex:1 1 0;min-width:0;
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-account-trigger{
+ position:relative;display:grid;place-items:center;overflow:hidden;
+ flex:0 0 1.875rem;width:1.875rem;height:1.875rem;min-height:0;min-width:0;
+ margin:0;padding:0;border-radius:50%;border:1px solid var(--cmd-edge);
+ background:var(--cmd-plane);color:var(--cmd-help-ink);cursor:pointer;
+}
+.home-avatar-placeholder{display:grid;place-items:center;pointer-events:none}
+.home-avatar-img{
+ position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;
+ opacity:0;pointer-events:none;user-select:none;
+}
+.home-avatar-img.is-skin{
+ inset:-100% auto auto -100%;width:800%;height:auto;max-width:none;max-height:none;
+ image-rendering:pixelated;object-fit:fill;
+}
+.home-avatar-img.home-avatar-ready{opacity:1}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-account-trigger:is(:hover,[aria-expanded=true]){
+ border-color:var(--pc-control-outline,var(--cmd-edge));background:var(--cmd-active);
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-account-trigger:active{
+ border-color:var(--pc-focus-visible);box-shadow:inset 0 0 0 2px var(--cmd-edge);
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-update-pill{
+ display:inline-flex;align-items:center;flex:0 1 auto;min-width:1.875rem;min-height:1.875rem;height:1.875rem;
+ max-width:100%;gap:.375rem;padding:0 .625rem;margin:0;border-radius:999px;
+ border:1px solid color-mix(in srgb,var(--cmd-ink) 80%,transparent);
+ background:var(--cmd-ink);color:var(--pc-solid-base);
+ font:var(--pc-type-meta);font-weight:550;white-space:nowrap;cursor:pointer;
+}
+.home-update-pill svg{flex:none}
+.home-update-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-update-pill:is(:hover,[aria-expanded=true]):not(:disabled){
+ background:color-mix(in srgb,var(--cmd-ink) 92%,var(--pc-solid-base));color:var(--pc-solid-base);
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-update-pill:active:not(:disabled){
+ background:color-mix(in srgb,var(--cmd-ink) 85%,var(--pc-solid-base));
+}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) .cmd-footer .home-update-pill:disabled{opacity:.62;cursor:not-allowed}
+:is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview) :is(.cmd-logo-trigger,.home-account-trigger,.home-update-pill):focus-visible{
+ outline:2px solid var(--pc-focus-visible)!important;outline-offset:2px;
+}
+.home-update-leave-active,.home-avatar-leave-active{pointer-events:none}
+@media (prefers-reduced-motion:no-preference){
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) :is(.cmd-logo-trigger,.home-account-trigger,.home-update-pill){transition:background-color 140ms var(--pc-motion-ease),border-color 140ms var(--pc-motion-ease)}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .home-avatar-img{transition:opacity 170ms var(--pc-motion-ease)}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .home-avatar-leave-to{opacity:0!important}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) :is(.home-update-enter-active,.home-update-leave-active){transition:opacity 180ms var(--pc-motion-ease),clip-path 180ms var(--pc-motion-ease)}
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) :is(.home-update-enter-from,.home-update-leave-to){opacity:0;clip-path:inset(0 100% 0 0 round 999px)}
+}
+.cmd-preview :is(.home-avatar-img,.home-update-pill){transition:none!important}
+@container pc-home-footer (max-width:25rem){
+ .home-footer-left{gap:.25rem}
+ .home-update-pill .home-update-label{display:none}
+}
+@media (forced-colors:active){
+ .cmd-footer-right{background:Canvas;border:1px solid ButtonText;box-shadow:none}
+ .home-account-trigger,.home-update-pill{color:ButtonText!important;background:ButtonFace!important;border:1px solid ButtonText!important}
+ .cmd-logo-trigger:is(:hover,[aria-expanded=true]){background:Highlight;color:HighlightText}
+}
+
+/* One Arc trigger replaces the idle right group. An actual active-operation
+   dot carries status without adding another button or shifting its geometry. */
+.home-arc-trigger{position:relative}
+.home-actions-activity{
+ position:absolute;inset-block-start:.2rem;inset-inline-start:.2rem;
+ width:.3rem;height:.3rem;border-radius:50%;background:var(--pc-success-ink,var(--color-brand));
+ pointer-events:none;
+}
+@media (forced-colors:active){.home-actions-activity{background:Highlight}}
+
+/* Arc circles fly out *from behind* their actual footer anchor. Holding
+   this thin row above their paint also keeps a fast second click on Actions
+   a reversal, never an accidental click on an emerging circle. */
+/* Only real footer controls intercept the pointer. The elevated transparent
+   row previously swallowed the lower portion of an otherwise visible circle. */
+.cmd-surface:has(>.pc-arc-menu)>.cmd-footer{position:relative;z-index:46;pointer-events:none}
+.cmd-surface:has(>.pc-arc-menu)>.cmd-footer button{pointer-events:auto}

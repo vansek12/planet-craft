@@ -114,3 +114,25 @@
 }
 
 .pc-shell .instance-page .instance-read-error {color:var(--pc-danger-ink,var(--color-red));}
+
+/* Primary actions remain visible, secondary commands reuse the existing
+   anchored Action Panel. The real selection paint follows the active tab. */
+.pc-shell .instance-page .inst-header .grow{min-width:0;flex:1 1 0;margin-inline:3px 6px}
+.pc-shell .instance-page .inst-header .page-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.28}
+.pc-shell .instance-page .inst-header>.btn{flex:none}
+.pc-shell .instance-page .instance-profile{gap:4px 6px}
+.pc-shell .instance-page .instance-menu-anchor{position:relative;flex:none;display:inline-flex}
+.pc-shell.shell .instance-page .instance-menu-anchor .cmd-action-panel.instance-action-pop{
+  position:absolute;right:0;left:auto;top:calc(100% + 6px);bottom:auto;z-index:25;
+  width:min(270px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100dvh - 120px);
+}
+.pc-shell .instance-page .tabs{position:relative;--pc-selection-color:var(--ip-selected);gap:4px;align-items:center}
+.pc-shell .instance-page .tabs .pc-motion-selection{border-radius:5px}
+.pc-shell .instance-page .tabs .tab{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:450}
+.pc-shell .instance-page .instance-toolbar .input-icon{flex:1 1 9rem;min-width:108px}
+.pc-shell .instance-page .instance-toolbar .btn.icon{width:29px;height:29px}
+.pc-shell .instance-page .pc-content-read-note{padding:7px 8px;gap:6px;min-width:0;background:var(--pc-solid-panel,var(--ip-pane));border-radius:6px;margin-block:6px;font-size:.75rem;line-height:1.3}
+@media(max-width:440px){
+  .pc-shell .instance-page .inst-header .grow{flex:1 1 min(140px,40%)}
+  .pc-shell .instance-page .instance-toolbar .input-icon{flex-basis:100%}
+}

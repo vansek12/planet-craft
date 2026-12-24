@@ -247,11 +247,40 @@ installScrollEdges(root,{signal:lifetime.signal})
   on(window,'keydown',e=>{if(e.key==='Escape')hideImmediate()})
   on(document,'mouseout',e=>{if(cur&&(!(e.relatedTarget instanceof Node)||!cur.contains(e.relatedTarget)))hideSoft()})
   let dialog
-  const previous = new WeakMap()
+  const previous = new WeakMap(), coveredAria=new WeakMap()
+  function setCovered(layer,covered){
+    if(covered){
+      if(coveredAria.has(layer))return
+      coveredAria.set(layer,layer.getAttribute('aria-hidden'))
+      if(layer.contains(document.activeElement))document.activeElement?.blur()
+      layer.setAttribute('data-pc-modal-covered','')
+      layer.setAttribute('aria-hidden','true')
+    }else if(coveredAria.has(layer)){
+      const old=coveredAria.get(layer);coveredAria.delete(layer)
+      layer.removeAttribute('data-pc-modal-covered')
+      if(old==null)layer.removeAttribute('aria-hidden');else layer.setAttribute('aria-hidden',old)
+    }
+  }
   const focusables = el => [...el.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]')]
     .filter(node => node.tabIndex >= 0 && node.getClientRects().length && !node.closest('[inert],[aria-hidden=true]'))
   function syncDialog() {
-    const top = [...appRoot.querySelectorAll('.modal-back:not(.modal-leave-active):not([inert])')].filter(el=>el.getClientRects().length&&!el.closest('[inert]')).at(-1)
+    const layers=[...appRoot.querySelectorAll('.modal-back:not(.modal-leave-active):not([inert])')].filter(el=>el.getClientRects().length&&!el.closest('[inert]'))
+    // An explicit high-z safety or icon-editing sheet may precede the
+    // underlying dialog in DOM order. Match actual visual stacking.
+    const z=el=>Number.parseInt(getComputedStyle(el).zIndex)||0
+    const top=layers.reduce((chosen,el)=>!chosen||z(el)>=z(chosen)?el:chosen,null)
+    // If a real new sheet covers the old one, avoid compounded darkening
+    // and duplicate visible forms. The old DOM remains available for return.
+    const before=document.activeElement
+    for(const layer of layers){layer.removeAttribute('data-pc-modal-leaving-overlap');setCovered(layer,layer!==top)}
+    for(const layer of observedModals)if(!layers.includes(layer)&&layer!==top){
+      // A formerly covered sheet stays hidden during a leave. The sheet
+      // actually closing above its restored predecessor may retain its
+      // short exit motion, but never a second scrim.
+      const leaving=layer.classList.contains('modal-leave-active')
+      if(leaving&&top)layer.setAttribute('data-pc-modal-leaving-overlap','')
+      else {layer.removeAttribute('data-pc-modal-leaving-overlap');setCovered(layer,false)}
+    }
     if (dialog === top) return
     const target = dialog && previous.get(dialog)
     dialog = top
@@ -260,7 +289,7 @@ installScrollEdges(root,{signal:lifetime.signal})
       return
     }
     if (!top) return
-    previous.set(top, document.activeElement)
+    previous.set(top,before)
     const panel = top.querySelector('.modal, [role="dialog"]') || top
     if (!panel.hasAttribute('role')) panel.setAttribute('role', 'dialog')
     panel.setAttribute('aria-modal', 'true')

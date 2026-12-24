@@ -1,11 +1,11 @@
 // Motion describes an already committed UI state. No focus, data, geometry,
 // hit testing or business operation waits on a compositor callback.
 import { sampleSpring, motionProfiles } from './springMotion.js'
-import {measureQuickAperture,measureMorphTarget,validAperture,surfaceShape,surfacePath,apertureContentPlacement,QUICK_SURFACE_MS} from './quickAperture.js'
+import {measureQuickAperture,measureMorphTarget,validAperture,surfaceShape,surfacePath,surfaceProgress,apertureOpacity,apertureContentPlacement,QUICK_SURFACE_MS} from './quickAperture.js'
 const active = new WeakMap()
 const physical = new WeakMap()
 const morphStates = new WeakMap()
-const sharedPlayed = new WeakSet()
+const sharedPlayed = new WeakSet();const lightBursts = new WeakMap(), burstHosts = new WeakMap()
 const documents = new WeakMap()
 const selections = new WeakMap()
 const rowLists = new WeakMap()
@@ -67,6 +67,15 @@ const easeOut = 'cubic-bezier(.2,.72,.26,1)'
 const spring = 'cubic-bezier(.18,.84,.32,1)'
 const reduceQuery = '(prefers-reduced-motion: reduce)'
 function decorativeAllowed(el){return motionAllowed(el)&&el.ownerDocument.documentElement.dataset.effectsPaused!=='true'&&!el.ownerDocument.defaultView.matchMedia?.(contrastQuery)?.matches}
+const effectAttrs=Object.freeze({aperture:'data-pc-aperture-enabled',list:'data-pc-animated-list-enabled',lightBurst:'data-pc-light-burst-enabled'})
+function effectEnabled(el, kind){return el?.ownerDocument?.documentElement?.getAttribute?.(effectAttrs[kind])!=='false'}
+function kindFor(id){return id?.startsWith('pc-aperture')?'aperture':id?.startsWith('pc-row-')?'list':id==='pc-light-burst'?'lightBurst':null}
+const effectFactor=(el,key)=>{
+ const root=el?.ownerDocument?.documentElement,cssKey=key==='pcEffectSpeed'?'--pc-effect-speed':'--pc-effect-intensity'
+ return Math.max(.5,Math.min(1.5,Number(root?.dataset?.[key]||root?.style?.getPropertyValue?.(cssKey))||1))
+}
+const effectTime=(el,ms)=>Math.round(ms/effectFactor(el,'pcEffectSpeed'))
+const effectEnergy=el=>effectFactor(el,'pcEffectIntensity')
 function maxMode(el){return ['max','maximum'].includes(el?.ownerDocument?.documentElement?.dataset?.motionLevel)}
 function physicalState(el){
   const animation=active.get(el)?.animation, model=animation&&physical.get(animation)
@@ -105,10 +114,13 @@ function track(doc, stop) {
     const media = view.matchMedia?.(reduceQuery), contrast = view.matchMedia?.(contrastQuery)
     const check = () => {
       if (!motionAllowed(doc.documentElement) || contrast?.matches) for (const abort of [...stops]) abort()
-      else if(doc.documentElement.dataset.effectsPaused==='true')for (const abort of [...stops])if(abort.decorative)abort()
+      else for(const abort of [...stops]){
+        if((abort.decorative&&doc.documentElement.dataset.effectsPaused==='true')||
+           (abort.kind&&!effectEnabled(doc.documentElement,abort.kind)))abort()
+      }
     }
     const observer = view.MutationObserver ? new view.MutationObserver(check) : null
-    observer?.observe(doc.documentElement,{ attributes:true, attributeFilter:['data-motion','data-paused','data-effects-paused','data-motion-level'] })
+    observer?.observe(doc.documentElement,{ attributes:true, attributeFilter:['data-motion','data-paused','data-effects-paused','data-motion-level',...Object.values(effectAttrs)] })
     doc.addEventListener?.('visibilitychange',check)
     const fontLoading=()=>{for(const abort of [...stops])abort()}
     doc.fonts?.addEventListener?.('loading',fontLoading)
@@ -126,14 +138,16 @@ function track(doc, stop) {
 
 export function cancelInteraction(element) {
   if (!element) return
+  const burst=lightBursts.get(element);if(burst)cancelInteraction(burst.paint)
   const entry=active.get(element)
   if (entry) entry.stop()
 }
 function run(element, frames, options, cleanup=()=>{}) {
-  if (!motionAllowed(element) || !fontsStable(element) || typeof element.animate!=='function' || options.duration===0) {cleanup();return}
+  if ((kindFor(options.id)&&!effectEnabled(element,kindFor(options.id))) || !motionAllowed(element) || (options.id!=='pc-light-burst'&&!fontsStable(element)) || typeof element.animate!=='function' || options.duration===0) {cleanup();return}
   cancelInteraction(element)
   try {
-    const animation=element.animate(frames,{...options,fill:options.fill||'none'})
+    const kind=kindFor(options.id), timing=kind==='list'?{...options,duration:effectTime(element,options.duration),delay:effectTime(element,options.delay||0)}:options
+    const animation=element.animate(frames,{...timing,fill:options.fill||'none'})
     let done=false,untrack=()=>{}
     const finish=()=>{
       if(done)return
@@ -146,7 +160,8 @@ function run(element, frames, options, cleanup=()=>{}) {
     active.set(element,entry)
     animation.onfinish=finish
     animation.oncancel=finish
-    entry.stop.decorative=options.id?.startsWith('pc-aperture')||options.id==='pc-complete'||options.id==='pc-decorative'||options.id==='pc-row-visibility'
+    entry.stop.decorative=options.id?.startsWith('pc-aperture')||options.id==='pc-complete'||options.id==='pc-light-burst'||options.id==='pc-decorative'||options.id?.startsWith('pc-row-')
+    entry.stop.kind=kindFor(options.id)
     untrack=track(element.ownerDocument,entry.stop)
     return animation
   } catch { cleanup();return undefined }
@@ -156,7 +171,7 @@ function run(element, frames, options, cleanup=()=>{}) {
 
 
 // The moving contour clips the ACTUAL live destination or inert departing
-// view through an SVG alpha mask. CSS masking changes paint, not hit testing.
+// view through the same SVG clip path. Clipping also excludes hidden hit targets.
 // There is deliberately no filled overlay that could become a blank plate.
 const quickLayers=new WeakMap(),recentQuickShapes=new WeakMap()
 let quickMaskSerial=0
@@ -174,14 +189,16 @@ export function cancelQuickAperture(root){quickLayers.get(root)?.stop()}
 export function playQuickAperture(root,anchor,{reverse=false,target=null}={}){
  if(!root)return false
  cancelQuickAperture(root)
- if(!decorativeAllowed(root)||!fontsStable(root))return false
+ if(!effectEnabled(root,'aperture')||!decorativeAllowed(root)||!fontsStable(root)){recentQuickShapes.delete(root);return false}
  target=target||measureMorphTarget(root,root,anchor?.key)
  if(!target||!validAperture(anchor))return false
  const doc=root.ownerDocument,view=doc.defaultView,now=view.performance.now(),recent=recentQuickShapes.get(root)
+ const startStage=root.getBoundingClientRect()
  const oldHome=!reverse&&root.querySelector('.cmd-surface.launcher-idle:not([inert])')
  const homeBoxes=oldHome?{home:oldHome.getBoundingClientRect(),contents:oldHome.closest('.contents')?.getBoundingClientRect()}:null
- if(!view.CSS?.supports?.('mask-image','url("#pc-shape")'))return false
- const current=recent&&recent.key===anchor.key&&recent.reverse!==reverse&&now-recent.at<180?recent.shape:null
+ if(!view.CSS?.supports?.('clip-path','url("#pc-shape")'))return false
+ const interrupted=recent&&recent.key===anchor.key&&recent.reverse!==reverse&&now-recent.at<300?recent:null
+ const current=interrupted?.shape||null
  recentQuickShapes.delete(root)
  const ns='http://www.w3.org/2000/svg',svg=doc.createElementNS(ns,'svg'),defs=doc.createElementNS(ns,'defs'),path=doc.createElementNS(ns,'path')
  svg.setAttribute('class','pc-quick-aperture')
@@ -189,10 +206,12 @@ export function playQuickAperture(root,anchor,{reverse=false,target=null}={}){
  svg.setAttribute('viewBox','0 0 1000 1000');svg.setAttribute('preserveAspectRatio','none')
  svg.setAttribute('data-aperture-key',anchor.key);svg.setAttribute('data-aperture-direction',reverse?'back':'forward')
  path.setAttribute('class','pc-aperture-outline');path.setAttribute('vector-effect','non-scaling-stroke')
- const duration=QUICK_SURFACE_MS,from=current||(reverse?target:anchor)
+ const from=current||(reverse?target:anchor),initialOpen=surfaceProgress(anchor,target,from)
+ const duration=Math.max(interrupted?90:0,Math.round(effectTime(root,QUICK_SURFACE_MS)*(interrupted?(reverse?initialOpen:1-initialOpen):1)))
  let shape=from,latest=reverse?anchor:target,finished=false,deadline=0,frame=0,animation=null
  path.setAttribute('d',surfacePath(shape));svg.append(defs,path)
- const handlers=['pointerdown','keydown','wheel'],children=new Set(),masks=new Set()
+ const children=new Set(),masks=new Set(),fades=new Set(),outside=new Set()
+ const glassTheme=doc.documentElement.dataset.theme==='liquid-glass',nativeGlass=glassTheme&&doc.documentElement.dataset.transparency==='on'&&['acrylic','vibrancy'].includes(doc.documentElement.dataset.material)
  const boxPixels=(box,stage)=>({left:stage.left+box.l*stage.width/1000,top:stage.top+box.t*stage.height/1000,width:(box.r-box.l)*stage.width/1000,height:(box.b-box.t)*stage.height/1000})
  const paint=(p)=>{
   if(reverse){
@@ -201,26 +220,49 @@ export function playQuickAperture(root,anchor,{reverse=false,target=null}={}){
    const measured=measureQuickAperture(root,anchor.key,false)
    if(measured)latest=measured
   }
-  const physicalStart=!reverse&&!current&&entry.homeSource?measureQuickAperture(root,anchor.key,false,entry.homeSource):null
+  const stage=root.getBoundingClientRect()
+  // Retain original Home pixels at their actual coordinates, even when the
+  // new route introduces a titlebar or a different grid containing block.
+  const saved=entry.homeRetained
+  if(saved?.el.isConnected){
+   const actual=saved.el.getBoundingClientRect(),x=stage.left+saved.box.left-startStage.left+(stage.width-startStage.width)/2,y=stage.top+saved.box.top-startStage.top+(stage.height-startStage.height)/2
+   for(const [key,delta] of [['--pc-source-x',x-actual.left],['--pc-source-y',y-actual.top]])if(Math.abs(delta)>.1)saved.el.style.setProperty(key,(Number.parseFloat(saved.el.style.getPropertyValue(key))||0)+delta+'px')
+  }
+  const resized=Math.abs(stage.width-startStage.width)>1||Math.abs(stage.height-startStage.height)>1
+  const physicalStart=!reverse&&!current&&resized&&entry.homeSource?measureQuickAperture(root,anchor.key,false,entry.homeSource):null
   shape=surfaceShape(physicalStart||from,latest,p)
-  const d=surfacePath(shape),stage=root.getBoundingClientRect()
-  entry.currentShape=shape
-  path.setAttribute('d',d);svg.dataset.apertureProgress=String(p.toFixed(3))
+  const d=surfacePath(shape)
+  const open=surfaceProgress(reverse?latest:(physicalStart||anchor),target,shape)
+  const opacity=apertureOpacity(open)
+  entry.currentShape=shape;entry.open=open
+  path.setAttribute('d',d);svg.dataset.apertureProgress=String(p.toFixed(3));svg.dataset.apertureOpen=String(open.toFixed(4))
+  for(const record of fades)applyQuickFade(record,opacity[record.kind])
+  // Native translucent pages must not see the retained Home through their
+  // body. Exclude the exact same aperture from the Home layer, but leave the
+  // initial real button and a true modal's underlying content intact.
+  for(const record of outside){
+   const rect=record.el.getBoundingClientRect();if(rect.width<=0||rect.height<=0)continue
+   record.path.setAttribute('transform','matrix('+[stage.width/(rect.width*1000),0,0,stage.height/(rect.height*1000),(stage.left-rect.left)/rect.width,(stage.top-rect.top)/rect.height].join(' ')+')')
+   record.path.setAttribute('d','M 0 0 H 1000 V 1000 H 0 Z '+d)
+   const value=open>.025?record.url:record.old||'none';if(record.applied!==value){record.el.style.setProperty('clip-path',value);record.applied=record.el.style.getPropertyValue('clip-path')}
+  }
   for(const record of [...masks]){
    let rect=record.el.getBoundingClientRect()
+   if(record.material?.glass){
+    const m=record.material,percent=Math.round((1-open)*100),value='color-mix(in srgb,var(--pc-glass-liquid,'+m.fallback+') '+percent+'%,var(--pc-glass-base,'+m.fallback+'))'
+    if(m.applied!==value){record.el.style.setProperty(m.k,value);m.applied=record.el.style.getPropertyValue(m.k)}
+   }
    if(record.placement&&rect.width>0&&rect.height>0){
     const v=record.placement,next=boxPixels(shape,stage)
     if(!v.focus)v.focus=apertureFocal(record.el,anchor.key,rect)
-    // Keep a lazy route transparent until actual UI appears. The old Home
-    // remains visible beneath it, so there is no empty colour plate.
-    if(v.focus){
+    if(v.focus||record.el.childElementCount){
      if(record.material&&!record.material.applied){const m=record.material;record.el.style.setProperty(m.k,m.v);m.applied=record.el.style.getPropertyValue(m.k)}
-     const base={left:rect.left-v.tx,top:rect.top-v.ty,width:rect.width/v.scale,height:rect.height/v.scale}
-     const motion=apertureContentPlacement(base,next,v.focus,p,reverse,view.devicePixelRatio||1)
-     v.tx=motion.tx;v.ty=motion.ty;v.scale=motion.scale
-     // A live destination translates at unit scale, so its real hit boxes
-     // follow its visible UI. Only inert content can zoom, equally on X/Y.
-     const value='translate('+v.tx+'px,'+v.ty+'px) scale('+v.scale+')'
+     const base={left:rect.left-v.tx,top:rect.top-v.ty,width:rect.width,height:rect.height}
+     const motion=apertureContentPlacement(base,next,v.focus,open,view.devicePixelRatio||1)
+     v.tx=motion.tx;v.ty=motion.ty
+     // True final-layout pixels in both directions. The contour moves, not
+     // the typography. Translation merely positions the focal crop.
+     const value='translate('+v.tx+'px,'+v.ty+'px)'
      record.el.style.setProperty('transform',value);v.transform.applied=record.el.style.getPropertyValue('transform')
      rect=record.el.getBoundingClientRect()
     }
@@ -228,7 +270,7 @@ export function playQuickAperture(root,anchor,{reverse=false,target=null}={}){
    if(rect.width<=0||rect.height<=0)continue
    const sx=stage.width/(rect.width*1000),sy=stage.height/(rect.height*1000)
    const tx=(stage.left-rect.left)/rect.width,ty=(stage.top-rect.top)/rect.height
-   record.group.setAttribute('transform','matrix('+[sx,0,0,sy,tx,ty].join(' ')+')')
+   record.path.setAttribute('transform','matrix('+[sx,0,0,sy,tx,ty].join(' ')+')')
    record.path.setAttribute('d',d)
   }
  }
@@ -240,82 +282,124 @@ export function playQuickAperture(root,anchor,{reverse=false,target=null}={}){
  }
  const cleanup=()=>{
   if(finished)return
+  if(animation?.playState==='finished')paint(1)
   finished=true
   view.clearTimeout(deadline);if(frame)view.cancelAnimationFrame(frame)
   if(quickLayers.get(root)===entry){quickLayers.delete(root);root.removeAttribute('data-pc-quick-active')}
-  for(const name of handlers)view.removeEventListener(name,stop,true)
-  view.removeEventListener('blur',stop)
   for(const child of [...children])child()
   children.clear();svg.remove()
  }
  const stop=()=>{
-  if(animation&&!finished&&decorativeAllowed(root))recentQuickShapes.set(root,{key:anchor.key,reverse,at:view.performance.now(),shape})
+  if(animation&&!finished&&decorativeAllowed(root)&&effectEnabled(root,'aperture')){
+   const time=Number(animation.currentTime);if(Number.isFinite(time))paint(Math.min(1,Math.max(0,time/duration)))
+   recentQuickShapes.set(root,{key:anchor.key,reverse,at:view.performance.now(),shape,open:entry.open})
+  }
   cancelInteraction(path);cleanup()
  }
- const entry={stop,children,masks,defs,ns,paint,boxPixels,duration,started:now,reverse,destinations:new WeakSet(),animation:null,key:anchor.key,currentShape:from,homeSource:null,homeBoxes}
+ const entry={stop,children,masks,fades,outside,glassTheme,nativeGlass,defs,ns,paint,boxPixels,duration,started:now,reverse,destinations:new WeakSet(),animation:null,key:anchor.key,currentShape:from,open:initialOpen,homeSource:null,homeRetained:null,homeBoxes}
  quickLayers.set(root,entry);root.setAttribute('data-pc-quick-active','');root.appendChild(svg);paint(0)
- for(const name of handlers)view.addEventListener(name,stop,{capture:true,passive:true})
- view.addEventListener('blur',stop)
+ // Pointer and keyboard input must not force a full-page flash before the
+ // route handler can reverse from the current contour. Policy cancellations
+ // are still handled by the shared motion tracker.
  // Real WAAPI timeline drives the shared paint. A bounded RAF only maps the
  // same contour to the current native client and real element boxes.
- animation=run(path,[{opacity:.8,offset:0},{opacity:.6,offset:.60},{opacity:0,offset:1}],{id:'pc-aperture',duration,easing:'linear'},cleanup)
+ animation=run(path,[{opacity:Math.min(1,.8*effectEnergy(root)),offset:0},{opacity:Math.min(1,.6*effectEnergy(root)),offset:.60},{opacity:0,offset:1}],{id:'pc-aperture',duration,easing:'linear'},cleanup)
  entry.animation=animation
  if(!animation){cleanup();return false}
  if(!finished){frame=view.requestAnimationFrame(tick);deadline=view.setTimeout(stop,duration+130)}
  return true
 }
+function applyQuickFade(record,value){
+ const text=String(value);if(text!==record.applied){record.el.style.setProperty('opacity',text);record.applied=record.el.style.getPropertyValue('opacity')}
+ // A fully transparent layer must never catch clicks, independently of
+ // the clip path and the inert status of the departing route.
+ if(value<.12&&!record.pointerApplied){record.el.style.setProperty('pointer-events','none');record.pointerApplied=true}
+ else if(value>=.12&&record.pointerApplied){if(record.el.style.getPropertyValue('pointer-events')==='none'){if(record.oldPointer)record.el.style.setProperty('pointer-events',record.oldPointer,record.pointerPriority);else record.el.style.removeProperty('pointer-events')}record.pointerApplied=false}
+}
+function fadeQuickContent(entry,el,kind){
+ if(!el?.style||[...entry.fades].some(r=>r.el===el))return
+ const record={el,kind,old:el.style.getPropertyValue('opacity'),priority:el.style.getPropertyPriority('opacity'),applied:null,oldPointer:el.style.getPropertyValue('pointer-events'),pointerPriority:el.style.getPropertyPriority('pointer-events'),pointerApplied:false}
+ entry.fades.add(record)
+ const off=()=>{entry.fades.delete(record);entry.children.delete(off);if(record.pointerApplied&&el.style.getPropertyValue('pointer-events')==='none'){if(record.oldPointer)el.style.setProperty('pointer-events',record.oldPointer,record.pointerPriority);else el.style.removeProperty('pointer-events')}if(record.applied!=null&&el.style.getPropertyValue('opacity')===record.applied){if(record.old)el.style.setProperty('opacity',record.old,record.priority);else el.style.removeProperty('opacity')}}
+ entry.children.add(off)
+ applyQuickFade(record,apertureOpacity(entry.open)[kind])
+}
+function clipQuickHomeOutside(entry,el){
+ if(!entry.nativeGlass||entry.key==='create'||!el?.style||[...entry.outside].some(r=>r.el===el))return
+ const doc=el.ownerDocument,clip=doc.createElementNS(entry.ns,'clipPath'),path=doc.createElementNS(entry.ns,'path'),id='pc-quick-outside-'+(++quickMaskSerial)
+ clip.setAttribute('id',id);clip.setAttribute('clipPathUnits','objectBoundingBox');path.setAttribute('clip-rule','evenodd');clip.appendChild(path);entry.defs.appendChild(clip)
+ const record={el,path,url:'url("#'+id+'")',old:el.style.getPropertyValue('clip-path'),priority:el.style.getPropertyPriority('clip-path'),applied:null}
+ entry.outside.add(record)
+ const off=()=>{entry.outside.delete(record);entry.children.delete(off);clip.remove();if(record.applied!=null&&el.style.getPropertyValue('clip-path')===record.applied){if(record.old)el.style.setProperty('clip-path',record.old,record.priority);else el.style.removeProperty('clip-path')}}
+ entry.children.add(off)
+}
 function maskQuickContent(root,entry,el,front){
  if(!el?.isConnected||!entry||!el.style)return false
- const doc=root.ownerDocument,ns=entry.ns,id='pc-quick-mask-'+(++quickMaskSerial)
- const mask=doc.createElementNS(ns,'mask'),group=doc.createElementNS(ns,'g'),path=doc.createElementNS(ns,'path')
- mask.setAttribute('id',id);mask.setAttribute('maskUnits','objectBoundingBox');mask.setAttribute('maskContentUnits','objectBoundingBox')
- mask.setAttribute('x','0');mask.setAttribute('y','0');mask.setAttribute('width','1');mask.setAttribute('height','1');mask.setAttribute('mask-type','alpha')
- path.setAttribute('class','pc-aperture-mask-path');path.setAttribute('fill','white');group.appendChild(path);mask.appendChild(group);entry.defs.appendChild(mask)
- const props={'mask-image':'url("#'+id+'")','mask-mode':'alpha','mask-repeat':'no-repeat','mask-size':'100% 100%','mask-position':'center'}
+ const doc=root.ownerDocument,ns=entry.ns,id='pc-quick-clip-'+(++quickMaskSerial)
+ const clip=doc.createElementNS(ns,'clipPath'),path=doc.createElementNS(ns,'path')
+ clip.setAttribute('id',id);clip.setAttribute('clipPathUnits','objectBoundingBox')
+ path.setAttribute('class','pc-aperture-mask-path');clip.appendChild(path);entry.defs.appendChild(clip)
+ const props={'clip-path':'url("#'+id+'")'}
  const css=cssOf(el),material=measureMorphTarget(root,el,entry.key)?.paint
- const needsBody=!el.classList.contains('titlebar')&&(css?.backgroundColor==='rgba(0, 0, 0, 0)'||css?.backgroundColor==='transparent')&&material
+ const needsBody=material&&(css?.backgroundColor==='transparent'||css?.backgroundColor?.startsWith('rgba('))
  const placement=!el.classList.contains('titlebar')&&css?.transform==='none'&&(!css.scale||css.scale==='none')&&(!css.translate||css.translate==='none')?
-  {focus:apertureFocal(el,entry.key,el.getBoundingClientRect()),tx:0,ty:0,scale:1,transform:null}:null
- if(placement){props['transform-origin']='0 0';props.transform='translate(0px,0px) scale(1)'}
+  {focus:apertureFocal(el,entry.key,el.getBoundingClientRect()),tx:0,ty:0,transform:null}:null
+ if(placement){props['transform-origin']='0 0';props.transform='translate(0px,0px)'}
  const saved=Object.entries(props).map(([k,v])=>({k,v,old:el.style.getPropertyValue(k),priority:el.style.getPropertyPriority(k)}))
  for(const item of saved){el.style.setProperty(item.k,item.v);item.applied=el.style.getPropertyValue(item.k)}
  let bodyPaint=null
- if(needsBody&&placement){
-  const k='background-color';bodyPaint={k,v:'rgb('+material.join(',')+')',old:el.style.getPropertyValue(k),priority:el.style.getPropertyPriority(k),applied:null};saved.push(bodyPaint)
+ if(needsBody||entry.glassTheme){
+  const k='background-color',fallback=material?'rgb('+material.join(',')+')':'var(--pc-window-solid,#101012)'
+  bodyPaint={k,v:fallback,fallback,glass:entry.glassTheme,old:el.style.getPropertyValue(k),priority:el.style.getPropertyPriority(k),applied:null};saved.push(bodyPaint)
+  // In Liquid Glass preserve the native compositor's real translucent
+  // material, and transition from interactive tint to matte base.
+  if(!entry.glassTheme){el.style.setProperty(k,bodyPaint.v);bodyPaint.applied=el.style.getPropertyValue(k)}
  }
  if(front){el.classList.add('pc-quick-masked-front');if(css?.position==='static')el.classList.add('pc-quick-masked-position')}
  el.setAttribute('data-pc-quick-masked','')
  if(placement)placement.transform=saved.find(item=>item.k==='transform')
- const record={el,path,group,placement,material:bodyPaint}
+ const record={el,path,placement,material:bodyPaint}
  const off=()=>{
   if(!entry.masks.delete(record))return
-  entry.children.delete(off);mask.remove()
+  entry.children.delete(off);clip.remove()
   for(const item of saved)if(item.applied!=null&&el.style.getPropertyValue(item.k)===item.applied){if(item.old)el.style.setProperty(item.k,item.old,item.priority);else el.style.removeProperty(item.k)}
   el.classList.remove('pc-quick-masked-front','pc-quick-masked-position');el.removeAttribute('data-pc-quick-masked')
  }
  entry.masks.add(record);entry.children.add(off)
+ // The clipped page material and its internal content have separate
+ // opacity tracks. This prevents either complete page bleeding through
+ // the other while preserving the original real layout and button shape.
+ fadeQuickContent(entry,el,'surface')
+ for(const child of el.children)if(child instanceof el.ownerDocument.defaultView.HTMLElement&&!child.hasAttribute('data-pc-edge-paint'))fadeQuickContent(entry,child,'page')
  const elapsed=Number(entry.animation?.currentTime)
  entry.paint(Math.min(1,Math.max(0,(Number.isFinite(elapsed)?elapsed:0)/entry.duration)))
  return true
 }
 // An outgoing real Vue view is retained briefly for paint only. No cloned
 // nodes, focusable duplicates or delayed logical route.
-export function prepareQuickSource(el,done,{position=true,retain=false}={}){
+export function prepareQuickSource(el,done,{position=true,retain=false,rect:measured=null}={}){
  if(!el)return null
- const view=el.ownerDocument.defaultView,oldAria=el.getAttribute('aria-hidden')
+ const view=el.ownerDocument.defaultView,oldAria=el.getAttribute('aria-hidden'),oldInert=el.inert
  let finished=false,timer=0
- const rect=el.getBoundingClientRect()
+ const rect=measured||el.getBoundingClientRect()
  el.inert=true;el.setAttribute('aria-hidden','true')
- if(position){el.classList.add('pc-quick-source');el.style.setProperty('--pc-source-w',rect.width+'px');el.style.setProperty('--pc-source-h',rect.height+'px')}
+ if(position){
+  el.classList.add('pc-quick-source');el.style.setProperty('--pc-source-w',rect.width+'px');el.style.setProperty('--pc-source-h',rect.height+'px')
+  el.style.setProperty('--pc-source-x','0px');el.style.setProperty('--pc-source-y','0px')
+  const placed=el.getBoundingClientRect();el.style.setProperty('--pc-source-x',(rect.left-placed.left)+'px');el.style.setProperty('--pc-source-y',(rect.top-placed.top)+'px')
+ }
  const finish=()=>{
   if(finished)return;finished=true
   view.clearTimeout(timer)
-  if(position){el.classList.remove('pc-quick-source');el.style.removeProperty('--pc-source-w');el.style.removeProperty('--pc-source-h')}
-  if(retain){if(oldAria==null)el.removeAttribute('aria-hidden');else el.setAttribute('aria-hidden',oldAria)}
+  if(position){el.classList.remove('pc-quick-source');for(const name of ['--pc-source-w','--pc-source-h','--pc-source-x','--pc-source-y'])el.style.removeProperty(name)}
+  if(oldAria==null)el.removeAttribute('aria-hidden');else el.setAttribute('aria-hidden',oldAria)
+  // Retained Home is still logically inert while Settings owns the route;
+  // a departing Vue element may be reused when the route reverses.
+  if(!retain)el.inert=oldInert
   done?.()
  }
  const stop=()=>{cancelInteraction(el);finish()}
- timer=view.setTimeout(stop,QUICK_SURFACE_MS+250)
+ timer=view.setTimeout(stop,effectTime(el,QUICK_SURFACE_MS)+250)
  return {el,finish,stop,done:()=>finished}
 }
 export function attachQuickSource(root,record){
@@ -331,7 +415,7 @@ export function attachQuickSource(root,record){
    // change. Otherwise a work-stage fallback card shrinks the old row.
    const oldBox=el===home?entry.homeBoxes?.home:entry.homeBoxes?.contents
    if(oldBox?.width>0&&oldBox.height>0){
-    el.style.setProperty('--pc-source-w',oldBox.width+'px');el.style.setProperty('--pc-source-h',oldBox.height+'px')
+    el.style.setProperty('--pc-source-w',oldBox.width+'px');el.style.setProperty('--pc-source-h',oldBox.height+'px');entry.homeRetained={el,box:oldBox}
    }
    entry.children.add(()=>{home.classList.remove('pc-quick-home-paint');el.classList.remove('pc-quick-home-source')})
   }
@@ -345,14 +429,10 @@ export function attachQuickSource(root,record){
  }
  const stop=()=>{cancelInteraction(visual);record.stop()}
  entry.children.add(stop)
- const currentOpacity=Number.parseFloat(cssOf(visual)?.opacity)||1
- const t=Number(entry.animation?.currentTime)||0,left=Math.max(0,entry.duration-t)
- const hold=entry.reverse ? .91 : .88
- const frames=[{opacity:currentOpacity,offset:0},{opacity:currentOpacity,offset:hold},{opacity:0,offset:1}]
- const a=run(visual,frames,{id:'pc-aperture-source',duration:left,easing:'linear',fill:'both'},()=>{
-  entry.children.delete(stop);record.finish()
- })
- return !!a
+ if(!entry.reverse){fadeQuickContent(entry,visual,'home');clipQuickHomeOutside(entry,visual)}
+ // The same timeline owns the retained paint and its cleanup. On reverse
+ // the old content is already clipped and faded by maskQuickContent.
+ return true
 }
 export function observeQuickDestination(root,container,old){
  const entry=quickLayers.get(root),view=root?.ownerDocument?.defaultView
@@ -373,8 +453,9 @@ export function revealQuickDestination(root,el,{backdrop=false}={}){
  if(!entry.reverse){
   if(!maskQuickContent(root,entry,el,true)){entry.stop();return false}
  }
- // On reverse the actual Home is visible immediately behind the same
- // aperture. The shrinking content uncovers it, not a second crossfade.
+ // Return to actual Home outside the shrinking clip, using the same phase.
+ // A create sheet is not a full-page route, so its underlying Home stays put.
+ if(entry.reverse&&entry.key!=='create'&&el.matches('.cmd-surface.launcher-idle')){fadeQuickContent(entry,el,'home');clipQuickHomeOutside(entry,el)}
  if(backdrop&&el.parentElement?.classList.contains('modal-back')){
   const back=el.parentElement,original=cssOf(back)?.backgroundColor
   if(original){const abort=()=>cancelInteraction(back);entry.children.add(abort);run(back,[{backgroundColor:'transparent'},{backgroundColor:original}],{id:'pc-aperture-backdrop',duration:230,easing:'ease-out'},()=>entry.children.delete(abort))}
@@ -382,10 +463,32 @@ export function revealQuickDestination(root,el,{backdrop=false}={}){
  return true
 }
 
+// Light Burst is a one-shot optical acknowledgment of real, confirmed work.
+// It does not move the Play icon, label, progress bar or any hit target.
+export function playLightBurst(element){
+ if(!element||!effectEnabled(element,'lightBurst')||!decorativeAllowed(element))return
+ const host=element.closest?.('.ts-mark,.toast,button')||element
+ const doc=host.ownerDocument
+ if(!doc||host.namespaceURI!=='http://www.w3.org/1999/xhtml'||!host.getClientRects().length)return
+ const old=burstHosts.get(host);if(old)cancelInteraction(old.paint)
+ const paint=doc.createElement('span');paint.className='pc-light-burst-paint';paint.setAttribute('aria-hidden','true')
+ const positioned=cssOf(host)?.position==='static'
+ if(positioned)host.setAttribute('data-pc-light-burst-host','')
+ const entry={paint};lightBursts.set(element,entry);burstHosts.set(host,entry)
+ host.appendChild(paint)
+ const cleanup=()=>{
+  paint.remove()
+  if(lightBursts.get(element)===entry)lightBursts.delete(element)
+  if(burstHosts.get(host)===entry){burstHosts.delete(host);if(positioned)host.removeAttribute('data-pc-light-burst-host')}
+ }
+ const intensity=Math.min(.48,.32*effectEnergy(host))
+ const animation=run(paint,[{opacity:0,transform:'scale(.64)'},{opacity:intensity,transform:'scale(.9)',offset:.28},{opacity:0,transform:'scale(1.05)'}],
+  {id:'pc-light-burst',duration:effectTime(host,220),easing:easeOut},cleanup);animation?.finished?.then(()=>cancelInteraction(paint),()=>cancelInteraction(paint));return animation
+}
 export function revealInteraction(element, kind='category', variant) {
   if (!element || !Object.hasOwn(effects,kind)) return
   cancelInteraction(element)
-  if (!motionAllowed(element) || !fontsStable(element) || (kind==='complete'&&!decorativeAllowed(element))) return
+  if (!motionAllowed(element) || (kind==='complete'&&!decorativeAllowed(element))) return; if(kind==='complete')return playLightBurst(element); if(!fontsStable(element))return
   const effect=effects[kind], direction=typeof variant==='number'?variant:variant?.direction
   try {
     const css=cssOf(element), from={opacity:effect.opacity}, to={opacity:1}
@@ -394,9 +497,7 @@ export function revealInteraction(element, kind='category', variant) {
     // Authored route profiles: preserve the same final layout, vary only
     // short-lived visual geometry. Non-max mode uses quieter distances.
     const view=variant?.view
-    if(kind==='complete')return artworkOnly(element)?
-      physicalRun(element,{s:.965,a:.95},{s:1,a:1},{},'state',v=>({scale:String(v.s),opacity:Math.min(1,v.a)}),'pc-complete'):
-      physicalRun(element,{a:.90},{a:1},{},'state',v=>({opacity:Math.min(1,v.a)}),'pc-complete')
+    /* Completion is handled by the dedicated light-burst layer above. */
     if(kind==='page'||kind==='category'||kind==='panel'){
       const profiles={home:[6,'top',.92],library:[10,'left',.92],catalog:[8,'bottom',.93],friends:[7,'top',.92],tasks:[8,'bottom',.91],instance:[9,'left',.93]}
       const [n,preferred,a]=profiles[view]||[effect.distance||5,kind==='category'&&direction!==1&&direction!==-1?'top':'left',.92]
@@ -415,11 +516,15 @@ export function revealInteraction(element, kind='category', variant) {
   } catch { return undefined }
 }
 
-function rectIn(container,element) {
-  const c=container.getBoundingClientRect(),r=element.getBoundingClientRect()
-  return {x:r.left-c.left-(container.clientLeft||0)+(container.scrollLeft||0),
-    y:r.top-c.top-(container.clientTop||0)+(container.scrollTop||0),w:r.width,h:r.height}
+function motionReference(container){
+  const c=container.getBoundingClientRect()
+  return {rect:c,x:c.left+(container.clientLeft||0)-(container.scrollLeft||0),
+    y:c.top+(container.clientTop||0)-(container.scrollTop||0)}
 }
+function relativeRect(reference,r){
+  return {x:r.left-reference.x,y:r.top-reference.y,w:r.width,h:r.height}
+}
+function rectIn(container,element){return relativeRect(motionReference(container),element.getBoundingClientRect())}
 const usable = r => r && [r.x,r.y,r.w,r.h].every(Number.isFinite) && r.w>0 && r.h>0
 const equal = (a,b) => usable(a)&&usable(b)&&['x','y','w','h'].every(k=>Math.abs(a[k]-b[k])<.75)
 const clamp=(v,n)=>Math.max(-n,Math.min(n,v))
@@ -508,58 +613,114 @@ export function slideSelection(container, selectedElement, key) {
 
 // Opt-in IntersectionObserver entry uses the same cancellable WAAPI engine as
 // list reorder and motion settings. The helper doesn't mutate the row geometry.
-export function revealListRowVisibility(element,{index=0}={}) {
-  if(!element||!decorativeAllowed(element)||!fontsStable(element)||active.has(element)||element.closest?.('[inert],[aria-hidden=true]'))return undefined
+export function revealListRowVisibility(element,{index=0,direction=1}={}) {
+  if(!element||!effectEnabled(element,'list')||!decorativeAllowed(element)||!fontsStable(element)||active.has(element)||element.closest?.('[inert],[aria-hidden=true]'))return undefined
   const focused=element.ownerDocument.activeElement
   if(focused&&(element===focused||element.contains?.(focused)||element.id&&focused.getAttribute?.('aria-activedescendant')===element.id))return undefined
-  // Fade complete committed rows. Do not deform a glyph, individual icon,
-  // focus target, or the real selection surface just to reveal an item.
+  // The original top/bottom spring and stagger; never scale the launcher’s glyphs.
   if(element.matches?.('[aria-disabled=true],:disabled,[aria-selected=true],[aria-pressed=true]')||element.querySelector?.('[aria-pressed=true],[aria-selected=true]'))return undefined
-  const css=cssOf(element),duration=milliseconds(css,'--pc-motion-results',150)
-  const delay=Math.min(maxMode(element)?56:32,Math.max(0,Number(index)||0)*(maxMode(element)?8:5))
-  return run(element,[{opacity:.82},{opacity:1}],{id:'pc-row-visibility',duration,delay,easing:easeOut,fill:delay?'backwards':'none'})
+  const max=maxMode(element),css=cssOf(element),duration=milliseconds(css,'--pc-motion-results',170)
+  const delay=Math.min(max?90:48,Math.max(0,Number(index)||0)*(max?16:9))
+  const dy=direction*(max?12:7)
+  return run(element,travelFrames(element,0,dy,.2,max),{id:'pc-row-visibility',duration:Math.round(duration*(max?1.8:1.35)),delay,fill:delay?'backwards':'none'})
+}
+// Sample an underdamped spring onto physical pixels. Stepped interpolation keeps text
+// at native font size on the pixel grid, including at a fractional Windows scale.
+function travelFrames(el,dx,dy,opacity,expressive=true){
+  const view=el.ownerDocument?.defaultView
+  const zoom=(el.offsetWidth && el.getBoundingClientRect?.().width/el.offsetWidth)||1
+  const scale=(view?.devicePixelRatio||1)*zoom,energy=effectEnergy(el)
+  const n=expressive?23:14
+  return Array.from({length:n+1},(_,i)=>{
+    const t=i/n,r=i===n?0:Math.exp(-(expressive?6.6:8)*t)*(Math.cos((expressive?6.5:3.5)*t)+Math.sin((expressive?6.5:3.5)*t))
+    const x=snapMotionPixel(dx*r*energy,scale),y=snapMotionPixel(dy*r*energy,scale)
+    return {offset:t,translate:x+'px '+y+'px',opacity:1-(1-opacity)*(1-t)**3,easing:'steps(1,end)'}
+  })
+}
+const departing=new WeakMap()
+export function leaveAnimatedRow(el,done){
+  const parent=el.parentElement
+  if(!parent||!el.hasAttribute('data-motion-key')||el.hasAttribute('data-pc-list-static')||
+    !effectEnabled(el,'list')||!decorativeAllowed(el)||!fontsStable(el)||el.contains(el.ownerDocument.activeElement)||
+    el.closest('[inert],[hidden]')||(departing.get(parent)||0)>=6){done();return}
+  const viewport=el.closest('[data-pc-immersive-scroll],.cmd-results,.ws-master,.lib-master,.viewport')||parent
+  if(!inView(viewport.getBoundingClientRect(),el.getBoundingClientRect())){done();return}
+  const box={left:el.offsetLeft,top:el.offsetTop,width:el.offsetWidth,height:el.offsetHeight}
+  if(!box.width||!box.height){done();return}
+  const cells=el.tagName==='TR'?[...el.cells].map(c=>[c,c.offsetWidth,c.style.width]):[]
+  const style=el.getAttribute('style'),wasInert=el.inert,aria=el.getAttribute('aria-hidden')
+  const id=el.getAttribute('id'),selected=el.getAttribute('aria-selected')
+  if(id)el.removeAttribute('id') // a surviving option may already own this keyboard index
+  if(selected!=null)el.removeAttribute('aria-selected')
+  departing.set(parent,(departing.get(parent)||0)+1)
+  el.inert=true;el.setAttribute('aria-hidden','true');el.setAttribute('data-pc-list-leaving','')
+  Object.assign(el.style,{position:'absolute',margin:'0',left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',pointerEvents:'none',zIndex:'1'})
+  if(cells.length){el.style.display='table';el.style.tableLayout='fixed';for(const [cell,width] of cells)if(width)cell.style.width=width+'px'}
+  run(el,[{opacity:.9,clipPath:'inset(0 0 0 0 round 5px)'},{opacity:0,clipPath:'inset(0 0 22% 0 round 5px)'}],
+    {id:'pc-row-leave',duration:maxMode(el)?150:105,easing:easeOut},()=>{
+      departing.set(parent,Math.max(0,(departing.get(parent)||1)-1))
+      el.removeAttribute('data-pc-list-leaving');el.inert=wasInert
+      if(id)el.setAttribute('id',id);if(selected!=null)el.setAttribute('aria-selected',selected)
+      aria==null?el.removeAttribute('aria-hidden'):el.setAttribute('aria-hidden',aria)
+      style==null?el.removeAttribute('style'):el.setAttribute('style',style)
+      for(const [cell,,width] of cells)cell.style.width=width
+      done()
+    })
 }
 // Post-render keyed reconciliation. Unchanged identities stay at rest; an
 // opt-in scroll observer owns entries separately from genuine order changes.
-export function reconcileMotionRows(container,{keyAttr='data-motion-key',structural=false,entry=true,clipRoot=container}={}) {
+export function reconcileMotionRows(container,{keyAttr='data-motion-key',structural=false,entry=true,clipRoot=container,elements=null}={}) {
   if(!container || !/^data-[\w-]+$/.test(keyAttr))return
-  const prior=rowLists.get(container), enabled=liveMotion(container)
-  const nodes=[...container.querySelectorAll('['+keyAttr+']')]
+  const prior=rowLists.get(container),allowed=liveMotion(container),game=container.ownerDocument?.documentElement?.dataset?.effectsPaused==='true'
+  const enabled=allowed&&!game&&effectEnabled(container,'list')
+  const nodes=elements||container.querySelectorAll('['+keyAttr+']')
   const next=new Map()
-  const viewportRect=(clipRoot||container).getBoundingClientRect()
   // Bound layout work: very long lists use ordinary CSS, not hundreds of effects.
-  const canMeasure=enabled&&fontsStable(container)&&nodes.length<=120
+  // While only this visual effect is disabled, keep the bounded geometry
+  // baseline current at structural commits. Otherwise the first reorder after
+  // re-enabling has no old positions and loses its movement.
+  const canMeasure=allowed&&!game&&fontsStable(container)&&nodes.length<=120
+  const reference=canMeasure?motionReference(container):null
+  const viewportRect=reference?(!clipRoot||clipRoot===container?reference.rect:clipRoot.getBoundingClientRect()):null
   for(const el of nodes){
     const key=el.getAttribute(keyAttr)
-    if(key==null || next.has(key)||(!entry&&el.hasAttribute?.('data-pc-list-static')))continue
-    next.set(key,{el,rect:canMeasure?rectIn(container,el):null})
+    if(key==null || next.has(key)||el.hasAttribute?.('data-pc-list-leaving')||(!entry&&el.hasAttribute?.('data-pc-list-static')))continue
+    const painted=reference?el.getBoundingClientRect():null
+    const rect=painted?relativeRect(reference,painted):null
+    // Unlike offsetTop, visual rects include an in-flight translation; keep layout
+    // and painted displacement separately to retarget from the current frame.
+    const running=active.get(el)?.animation?.id
+    const paint=rect&&running?.startsWith('pc-row-') ? String(cssOf(el)?.translate||'').split(' ').map(x=>Number.parseFloat(x)||0) : []
+    if(rect){rect.x-=paint[0]||0;rect.y-=paint[1]||0}
+    next.set(key,{el,rect,paint,visible:!!painted&&inView(viewportRect,painted)})
   }
   rowLists.set(container,next)
-  if(!prior)return
-  for(const [key,old] of prior)if(!next.has(key)||next.get(key).el!==old.el||!enabled)cancelInteraction(old.el)
-  if(!canMeasure)return
+  if(!prior)return canMeasure
+  for(const [key,old] of prior)if((!next.has(key)||next.get(key).el!==old.el||!enabled)&&!old.el.hasAttribute?.('data-pc-list-leaving'))cancelInteraction(old.el)
+  if(!enabled||!canMeasure)return canMeasure
   const keys=[...next.keys()],previousKeys=[...prior.keys()]
   const sameSet=prior.size===next.size && keys.every(k=>prior.has(k))
-  const reordered=(sameSet && keys.some((key,i)=>key!==previousKeys[i]))||(!sameSet&&structural)
+  const reordered=(sameSet && keys.some((key,i)=>key!==previousKeys[i]))||(!sameSet&&(structural||keys.some(k=>prior.has(k))))
+  if(!reordered&&!entry)return canMeasure
   let budget=12
   for(const [key,row] of next) {
-    if(!budget || !usable(row.rect) || !inView(viewportRect,row.el.getBoundingClientRect()))continue
-    const old=prior.get(key), css=cssOf(row.el)
+    if(!budget || !usable(row.rect) || !row.visible)continue
+    const old=prior.get(key)
     if(!old) {
       if(!entry)continue
       budget--
       const delay=maxMode(container)?Math.min(60,(11-budget)*8):0
       run(row.el,[{opacity:.80},{opacity:1}],
-        {id:'pc-row-enter',duration:milliseconds(css,'--pc-motion-results',130),delay,easing:easeOut,fill:delay?'backwards':'none'})
-    } else if(reordered && old.el===row.el&&usable(old.rect)&&!equal(old.rect,row.rect)&&!active.has(row.el)) {
-      const dx=clamp(old.rect.x-row.rect.x,12),dy=clamp(old.rect.y-row.rect.y,12)
+        {id:'pc-row-enter',duration:milliseconds(cssOf(row.el),'--pc-motion-results',130),delay,easing:easeOut,fill:delay?'backwards':'none'})
+    } else if(reordered && old.el===row.el&&usable(old.rect)&&!equal(old.rect,row.rect)&&(!active.has(row.el)||active.get(row.el)?.animation?.id?.startsWith('pc-row-'))) {
+      if(!decorativeAllowed(row.el)||row.el.contains?.(row.el.ownerDocument.activeElement))continue
+      const dx=clamp(old.rect.x-row.rect.x+(row.paint[0]||0),96),dy=clamp(old.rect.y-row.rect.y+(row.paint[1]||0),96)
       if(Math.hypot(dx,dy)<1)continue
       budget--
-      // Keep row text and its hit target in committed layout; the selected
-      // surface moves independently and retained rows use paint-only feedback.
-      run(row.el,[{opacity:.86},{opacity:1}],{id:'pc-row-move',duration:milliseconds(css,'--pc-motion-results',130),easing:easeOut})
+      run(row.el,travelFrames(row.el,dx,dy,.9,maxMode(row.el)),{id:'pc-row-move',duration:milliseconds(cssOf(row.el),'--pc-motion-panel',200)})
     }
   }
+  return canMeasure
 }
 export function disposeMotionContainer(container) {
   if(!container)return
@@ -693,16 +854,22 @@ export function installInteractiveFeedback(root){
     if(frame)view.cancelAnimationFrame(frame);frame=0;last=null
     if(glass){glass.remove();glass=null;host=null}
   }
+  const cursorEnabled=()=>{
+    const d=doc.documentElement.dataset
+    return d.pcCursorReactionEnabled!=='false'&&(d.theme!=='liquid-glass'||(d.pcGlassAnimations!=='false'&&d.pcGlassGlints!=='false'&&Number(doc.documentElement.style?.getPropertyValue?.('--pc-glass-highlights')||.35)>0))
+  }
   const eligibleGlass=()=>{
     const d=doc.documentElement.dataset
-    return decorativeAllowed(root)&&!view.matchMedia?.('(prefers-reduced-transparency: reduce)')?.matches&&
+    return cursorEnabled()&&doc.documentElement.dataset.pcLiquidGlassEnabled!=='false'&&decorativeAllowed(root)&&!view.matchMedia?.('(prefers-reduced-transparency: reduce)')?.matches&&
       (['acrylic','mica'].includes(d.material)||(d.theme==='liquid-glass'&&d.glass==='full'))
   }
   function paint(){
     frame=0
     const e=last;last=null
-    if(!e||!decorativeAllowed(root)){stop();return}
-    const candidate=e.target?.closest?.('[data-pc-glass-reactive]'),nextHost=candidate&&root.contains(candidate)&&eligibleGlass()&&cssOf(candidate)?.position!=='static'?candidate:null
+    if(!e||!cursorEnabled()||!decorativeAllowed(root)){stop();return}
+    const liquid=doc.documentElement.dataset.theme==='liquid-glass'
+    // Use the nearest interactive optic, not a pointer light across the whole window.
+    const candidate=e.target?.closest?.(liquid?'.pc-chromatic-play,.cmd-action-dock>.cmd-action,.cc-tab[aria-selected=true],.auth-seg-btn.active,.pc-arc-action,.pc-arc-close,[data-pc-glass-reactive]:not(.cmd-surface,.cc-sidebar)': '[data-pc-glass-reactive]'),nextHost=candidate&&root.contains(candidate)&&eligibleGlass()&&cssOf(candidate)?.position!=='static'?candidate:null
     if(host!==nextHost){
       if(glass)glass.remove()
       host=nextHost;glass=null
@@ -718,12 +885,12 @@ export function installInteractiveFeedback(root){
       }
     }
   }
-  function move(e){if(e.pointerType==='touch'||!decorativeAllowed(root)){stop();return}last={target:e.target,clientX:e.clientX,clientY:e.clientY};if(!frame)frame=view.requestAnimationFrame(paint)}
-  const check=()=>{if(!decorativeAllowed(root)||(!eligibleGlass()&&glass))stop()}
+  function move(e){if(e.pointerType==='touch'||!cursorEnabled()||!decorativeAllowed(root)){stop();return}last={target:e.target,clientX:e.clientX,clientY:e.clientY};if(!frame)frame=view.requestAnimationFrame(paint)}
+  const check=()=>{if(!cursorEnabled()||!decorativeAllowed(root)||(!eligibleGlass()&&glass))stop()}
   const listeners=[[root,'pointermove',move],[root,'pointerleave',stop],[root,'pointercancel',stop],[doc,'visibilitychange',check],[view,'blur',stop]]
   for(const [target,key,f] of listeners)target.addEventListener(key,f,{passive:true})
   const observer=view.MutationObserver?new view.MutationObserver(check):null
-  observer?.observe(doc.documentElement,{attributes:true,attributeFilter:['data-motion','data-paused','data-effects-paused','data-motion-level','data-material','data-theme','data-glass']})
+  observer?.observe(doc.documentElement,{attributes:true,attributeFilter:['data-motion','data-paused','data-effects-paused','data-motion-level','data-material','data-theme','data-glass','data-pc-cursor-reaction-enabled','data-pc-liquid-glass-enabled','data-pc-glass-animations','data-pc-glass-glints']})
   const media=[reduceQuery,contrastQuery,'(prefers-reduced-transparency: reduce)'].map(q=>view.matchMedia?.(q)).filter(Boolean)
   for(const m of media)m.addEventListener?.('change',check)
   return ()=>{if(disposed)return;disposed=true;stop();observer?.disconnect();for(const m of media)m.removeEventListener?.('change',check);for(const [target,key,f] of listeners)target.removeEventListener(key,f)}

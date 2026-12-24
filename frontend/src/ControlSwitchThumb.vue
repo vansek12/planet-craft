@@ -8,4 +8,4 @@ onMounted(animate)
 watch(()=>props.active,animate,{flush:'post'})
 onBeforeUnmount(()=>cancelInteraction(knob.value))
 </script>
-<template><span ref="knob" class="cc-switch-thumb" data-pc-shared-kind="surface" :class="{active}" aria-hidden="true"/></template>
+<template><span ref="knob" class="cc-switch-thumb" data-pc-shared-kind="surface" :class="{active}" aria-hidden="true"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span></span></template>

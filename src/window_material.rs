@@ -12,7 +12,7 @@ pub(crate) enum ResolvedTheme {
     Seasonal,
 }
 impl ResolvedTheme {
-    fn resolve(name: Option<&str>, dark: bool) -> Self {
+    pub(crate) fn resolve(name: Option<&str>, dark: bool) -> Self {
         match name {
             Some("dark") => Self::Dark,
             Some("light") => Self::Light,
@@ -48,6 +48,15 @@ pub(crate) struct ChromeProfile {
     pub surface: ChromeSurface,
 }
 impl ChromeProfile {
+    // Surface names describe route families, not different native chrome
+    // when the resolved theme's backing/outline is identical.
+    #[cfg(windows)]
+    pub(crate) fn same_visuals(self, other: Self) -> bool {
+        self.theme == other.theme
+            && self.backing() == other.backing()
+            && self.edge(true) == other.edge(true)
+            && self.edge(false) == other.edge(false)
+    }
     fn backing(self) -> Rgb {
         use ChromeSurface::*;
         use ResolvedTheme::*;
@@ -59,7 +68,7 @@ impl ChromeProfile {
             (Light, _) => (250, 251, 252),
             (Oled, Workspace) => (5, 5, 5),
             (Oled, _) => (0, 0, 0),
-            (LiquidGlass, _) => (32, 34, 37),
+            (LiquidGlass, _) => (24, 25, 27),
             (Seasonal, _) => (12, 25, 48),
         }
     }
@@ -121,10 +130,10 @@ mod palette_tests {
             (Oled, (0, 0, 0), (0, 0, 0), (0, 0, 0), (5, 5, 5), false),
             (
                 LiquidGlass,
-                (32, 34, 37),
-                (32, 34, 37),
-                (32, 34, 37),
-                (32, 34, 37),
+                (24, 25, 27),
+                (24, 25, 27),
+                (24, 25, 27),
+                (24, 25, 27),
                 true,
             ),
             (
@@ -173,18 +182,21 @@ pub async fn set_window_material(
     enabled: bool,
     dark: bool,
     theme: Option<String>,
+    corner_radius: Option<u32>,
+    remember_geometry: Option<bool>,
 ) -> Result<String, String> {
     if !matches!(window.label(), "main" | "control") {
         return Err("Window material is unavailable for this window".into());
     }
     let profile = ResolvedTheme::resolve(theme.as_deref(), dark);
+    crate::window_lifecycle::set_remember_geometry(&window, remember_geometry);
     #[cfg(windows)]
     {
-        windows_material::set(window, enabled, profile).await
+        windows_material::set(window, enabled, profile, corner_radius).await
     }
     #[cfg(not(windows))]
     {
-        let _ = (enabled, profile);
+        let _ = (enabled, profile, corner_radius);
         Ok("opaque".into())
     }
 }
@@ -197,7 +209,7 @@ pub(crate) fn prepare_chrome(w: &WebviewWindow) {
     windows_material::prepare_chrome(w);
 }
 #[cfg(windows)]
-pub(crate) use windows_material::{apply_frame_outline,focus_chrome, refresh_main_chrome};
+pub(crate) use windows_material::{apply_frame_outline,focus_chrome, refresh_main_chrome, prepare_startup_frame};
 #[cfg(windows)]
 mod windows_material {
     use super::{ChromeProfile, ChromeSurface, ResolvedTheme, Rgb};
@@ -206,8 +218,11 @@ mod windows_material {
         ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
     };
     use windows::{
-        core::Interface,
-        Win32::{Foundation::HWND, Graphics::Dwm::*},
+        core::{w, Interface},
+        Win32::{
+            Foundation::{HANDLE, HWND}, Graphics::Dwm::*,
+            UI::{Controls::MARGINS, WindowsAndMessaging::{GetForegroundWindow, GetPropW, RemovePropW, SetPropW}},
+        },
         UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings},
     };
 
@@ -257,9 +272,52 @@ mod windows_material {
         crate::window_shape::EdgeColors{focused:profile.edge(true),inactive:profile.edge(false)}
     }
     pub(super) fn prepare_chrome(w: &WebviewWindow) {
-        if let Ok(hwnd) = w.hwnd() {
-            set_attr(HWND(hwnd.0), DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+        if let (Ok(raw), Some(profile)) = (w.hwnd(), crate::window_lifecycle::main_chrome_state(w, None)) {
+            let hwnd = HWND(raw.0);
+            let forced = forced_colors();
+            // The very first HWND must have a dark/light native rim even if
+            // the controller never starts. A pending WebView starts opaque.
+            apply_chrome(hwnd, profile, false, forced);
+            clear_backdrop(hwnd);
         }
+        let _ = prepare_startup_frame(w, None, None, false);
+    }
+
+    pub(crate) fn prepare_startup_frame(w: &WebviewWindow, theme: Option<ResolvedTheme>, corner_radius: Option<u32>, ready: bool) -> Result<(), String> {
+        if !crate::window_lifecycle::startup_pending(w) { return Ok(()); }
+        let owner = w.clone();
+        w.with_webview(move |webview| {
+            // A stale inline/cached theme must not repaint an already presented
+            // document or force its material back to opaque.
+            if !crate::window_lifecycle::startup_pending(&owner) { return; }
+            // A cached inline stage queued before functional readiness must
+            // not overwrite the live theme/radius reserved by the new deadline.
+            if !ready && theme.is_some() && !crate::window_lifecycle::startup_cached_stage_allowed(&owner) { return; }
+            if let (Ok(raw), Some(profile)) = (owner.hwnd(), crate::window_lifecycle::main_chrome_state(&owner, theme)) {
+                let hwnd = HWND(raw.0);
+                let forced = forced_colors();
+                apply_chrome(hwnd, profile, false, forced);
+                clear_backdrop(hwnd);
+                let painted = webview.controller().cast::<ICoreWebView2Controller2>().ok()
+                    .is_some_and(|controller| display_color(&controller, opaque_backing(profile, forced), false));
+                // Establish the actual clipping path WHILE hidden. Maximized
+                // restores keep native square/full-workarea treatment.
+                let compatible = painted && forced == Some(false);
+                let radius = crate::window_lifecycle::main_corner_radius(&owner, corner_radius);
+                if compatible && crate::window_lifecycle::startup_maximized(&owner) {
+                    crate::window_shape::defer_until_restore(&owner, radius, edges(profile));
+                } else {
+                    crate::window_shape::set(&owner, compatible, radius, edges(profile));
+                }
+                apply_chrome(hwnd, profile, false, forced);
+                if !painted { eprintln!("Initial WebView background not available; using guarded startup fallback."); }
+            }
+            if ready {
+                if let Err(e) = crate::window_lifecycle::present_startup(&owner) {
+                    eprintln!("Startup presentation failed: {e}");
+                }
+            }
+        }).map_err(|e| e.to_string())
     }
     // Always update or explicitly reset DWM theme/border, regardless of whether
     // Acrylic is enabled. Previously a disabled-material theme switch skipped
@@ -317,33 +375,59 @@ mod windows_material {
             let forced = forced_colors();
             apply_chrome(hwnd, profile, owner.is_focused().unwrap_or(false), forced);
             let must_be_opaque = forced != Some(false) || !profile.theme.supports_material();
-            if let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller2>() {
-                let mut actual = COREWEBVIEW2_COLOR::default();
-                if must_be_opaque
-                    || unsafe { controller.DefaultBackgroundColor(&mut actual) }.is_ok()
-                        && actual.A == 255
-                {
-                    display_color(&controller, opaque_backing(profile, forced), false);
-                }
-            }
+            // Query the STA controller once. An already matching backing needs
+            // no setter (which invalidates WebView composition), and an actual
+            // material backdrop remains transparent on a compatible route.
+            let opaque = webview.controller().cast::<ICoreWebView2Controller2>().ok()
+                .is_some_and(|controller| {
+                    let actual = background_color(&controller);
+                    if must_be_opaque || actual.is_some_and(|c| c.A == 255) {
+                        display_color_from(&controller, opaque_backing(profile, forced), false, actual)
+                    } else {
+                        false
+                    }
+                });
             if must_be_opaque {
-                set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+                clear_backdrop(hwnd);
             }
             // Only confirmed opaque content can use the experimental native
             // region. A real DWM backdrop keeps the proven system frame.
-            let opaque = webview.controller().cast::<ICoreWebView2Controller2>().ok()
-                .is_some_and(|controller|{
-                    let mut color=COREWEBVIEW2_COLOR::default();
-                    unsafe {controller.DefaultBackgroundColor(&mut color)}.is_ok() && color.A==255
-                });
-            let radius=if matches!(profile.surface,ChromeSurface::Home|ChromeSurface::Compact) {
-                crate::window_shape::COMPACT_RADIUS_DP
-            } else {crate::window_shape::LARGE_RADIUS_DP};
+            let radius = crate::window_lifecycle::main_corner_radius(&owner, None);
             crate::window_shape::set(&owner, opaque && forced==Some(false)
-                && crate::window_lifecycle::experimental_surface_eligible(&owner),radius,edges(profile));
+                && owner.label()=="main",radius,edges(profile));
             apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
         });
     }
+    // The DWM material selector can read back TRANSIENTWINDOW while this
+    // frameless WebView2 client is still uniformly gray. Project the Windows
+    // frame across its client; neither Mica nor an HTML blur samples live HWNDs.
+    fn project_client_frame(hwnd: HWND, enable: bool) -> bool {
+        let marker = w!("PlanetCraft.LiquidGlass.ExtendedClient");
+        unsafe {
+            // The marker borrows the HWND value: no allocation/owned handle.
+            // Keep this information on this HWND, not on the active route,
+            // so switching theme restores only margins that *we* extended.
+            let owned = !GetPropW(hwnd, marker).is_invalid();
+            if !enable && !owned { return true; }
+            if enable && !owned && SetPropW(hwnd, marker, Some(HANDLE(hwnd.0))).is_err() {
+                return false;
+            }
+            let n = if enable { -1 } else { 0 };
+            let margins = MARGINS { cxLeftWidth: n, cxRightWidth: n, cyTopHeight: n, cyBottomHeight: n };
+            if DwmExtendFrameIntoClientArea(hwnd, &margins).is_err() {
+                // Leave the marker in place so the fallback can undo a prior projection.
+                return false;
+            }
+            if !enable { let _ = RemovePropW(hwnd, marker); }
+            true
+        }
+    }
+
+    fn clear_backdrop(hwnd: HWND) {
+        set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+        project_client_frame(hwnd, false);
+    }
+
     fn backdrop(hwnd: HWND, value: DWM_SYSTEMBACKDROP_TYPE) -> bool {
         if !set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, value.0) {
             return false;
@@ -368,10 +452,22 @@ mod windows_material {
                 .and_then(|v| v.AdvancedEffectsEnabled())
                 .unwrap_or(false)
     }
-    fn display_color(
+    fn background_color(controller: &ICoreWebView2Controller2) -> Option<COREWEBVIEW2_COLOR> {
+        let mut actual = COREWEBVIEW2_COLOR::default();
+        unsafe { controller.DefaultBackgroundColor(&mut actual) }.is_ok().then_some(actual)
+    }
+
+    fn same_background(actual: COREWEBVIEW2_COLOR, desired: COREWEBVIEW2_COLOR) -> bool {
+        actual.A == desired.A
+            && (desired.A == 0
+                || (actual.R, actual.G, actual.B) == (desired.R, desired.G, desired.B))
+    }
+
+    fn display_color_from(
         controller: &ICoreWebView2Controller2,
         backing: Rgb,
         transparent: bool,
+        actual: Option<COREWEBVIEW2_COLOR>,
     ) -> bool {
         let (r, g, b) = if transparent { (0, 0, 0) } else { backing };
         let c = COREWEBVIEW2_COLOR {
@@ -380,28 +476,38 @@ mod windows_material {
             B: b,
             A: if transparent { 0 } else { 255 },
         };
-        let mut actual = COREWEBVIEW2_COLOR::default();
-        unsafe {
-            controller.SetDefaultBackgroundColor(c).is_ok()
-                && controller.DefaultBackgroundColor(&mut actual).is_ok()
-                && actual.A == c.A
-                && (c.A == 0 || (actual.R, actual.G, actual.B) == (c.R, c.G, c.B))
+        if actual.is_some_and(|value| same_background(value, c)) {
+            return true;
         }
+        // Verify a changed backing just as before. Read failures still try
+        // the setter rather than assuming an unknown composition state.
+        unsafe { controller.SetDefaultBackgroundColor(c) }.is_ok()
+            && background_color(controller).is_some_and(|value| same_background(value, c))
+    }
+
+    fn display_color(
+        controller: &ICoreWebView2Controller2,
+        backing: Rgb,
+        transparent: bool,
+    ) -> bool {
+        display_color_from(controller, backing, transparent, background_color(controller))
     }
 
     fn choose_material(
         allowed: bool,
+        theme: ResolvedTheme,
         mut try_mode: impl FnMut(DWM_SYSTEMBACKDROP_TYPE) -> bool,
     ) -> Option<&'static str> {
-        if allowed {
-            for (mode, name) in [
-                (DWMSBT_TRANSIENTWINDOW, "acrylic"),
-                (DWMSBT_MAINWINDOW, "mica"),
-            ] {
-                if try_mode(mode) {
-                    return Some(name);
-                }
-            }
+        if !allowed {
+            return None;
+        }
+        if try_mode(DWMSBT_TRANSIENTWINDOW) {
+            return Some("acrylic");
+        }
+        // Mica samples the wallpaper once, not the windows behind the launcher.
+        // Never announce it as a successful live desktop material in Liquid Glass.
+        if theme != ResolvedTheme::LiquidGlass && try_mode(DWMSBT_MAINWINDOW) {
+            return Some("mica");
         }
         None
     }
@@ -430,9 +536,26 @@ mod windows_material {
             assert!(!custom_outline_confirmed(true, true, good, Err(0x80004005_u32 as i32)));
         }
         #[test]
+        fn identical_route_chrome_and_background_are_safe_noops() {
+            use ChromeSurface::*;
+            use ResolvedTheme::*;
+            let visual = |theme, surface| ChromeProfile { theme, surface };
+            assert!(visual(Dark, Home).same_visuals(visual(Dark, Compact)));
+            assert!(visual(Dark, Settings).same_visuals(visual(Dark, Workspace)));
+            assert!(!visual(Dark, Home).same_visuals(visual(Dark, Workspace)));
+            assert!(visual(Light, Home).same_visuals(visual(Light, Settings)));
+            assert!(!visual(Oled, Home).same_visuals(visual(Oled, Workspace)));
+            assert!(!visual(Dark, Home).same_visuals(visual(Oled, Home)));
+            let color = |a,r,g,b| COREWEBVIEW2_COLOR { A:a, R:r, G:g, B:b };
+            assert!(same_background(color(255,1,2,3), color(255,1,2,3)));
+            assert!(!same_background(color(255,1,2,3), color(255,1,2,4)));
+            assert!(!same_background(color(0,1,2,3), color(255,1,2,3)));
+            assert!(same_background(color(0,1,2,3), color(0,0,0,0)));
+        }
+        #[test]
         fn system_or_app_optout_never_calls_native_effects() {
             assert_eq!(
-                choose_material(false, |_| panic!("unexpected material attempt")),
+                choose_material(false, ResolvedTheme::LiquidGlass, |_| panic!("unexpected material attempt")),
                 None
             );
         }
@@ -441,7 +564,7 @@ mod windows_material {
         fn actual_native_results_select_material_or_opaque() {
             let mut tried = Vec::new();
             assert_eq!(
-                choose_material(true, |v| {
+                choose_material(true, ResolvedTheme::Dark, |v| {
                     tried.push(v);
                     v == DWMSBT_MAINWINDOW
                 }),
@@ -449,10 +572,16 @@ mod windows_material {
             );
             assert_eq!(tried, [DWMSBT_TRANSIENTWINDOW, DWMSBT_MAINWINDOW]);
             assert_eq!(
-                choose_material(true, |v| v == DWMSBT_TRANSIENTWINDOW),
+                choose_material(true, ResolvedTheme::Dark, |v| v == DWMSBT_TRANSIENTWINDOW),
                 Some("acrylic")
             );
-            assert_eq!(choose_material(true, |_| false), None);
+            assert_eq!(choose_material(true, ResolvedTheme::Dark, |_| false), None);
+            let mut attempted = Vec::new();
+            assert_eq!(choose_material(true, ResolvedTheme::LiquidGlass, |mode| {
+                attempted.push(mode); mode == DWMSBT_MAINWINDOW
+            }), None);
+            assert_eq!(attempted, [DWMSBT_TRANSIENTWINDOW]);
+            assert_eq!(choose_material(true, ResolvedTheme::LiquidGlass, |_| true), Some("acrylic"));
         }
     }
 
@@ -460,6 +589,7 @@ mod windows_material {
         window: WebviewWindow,
         enabled: bool,
         theme: ResolvedTheme,
+        corner_radius: Option<u32>,
     ) -> Result<String, String> {
         let owner = window.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -484,14 +614,20 @@ mod windows_material {
                     let controller = match webview.controller().cast::<ICoreWebView2Controller2>() {
                         Ok(controller) => controller,
                         Err(_) => {
-                            set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+                            clear_backdrop(hwnd);
                             crate::window_shape::deactivate(&owner);
                             apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                             return Err("WebView background unavailable; use opaque CSS".into());
                         }
                     };
+                    let radius = crate::window_lifecycle::main_corner_radius(&owner, corner_radius);
                     let allowed = enabled
+                        && !crate::window_lifecycle::startup_pending(&owner)
                         && theme.supports_material()
+                        // Inactive Desktop Acrylic can read back successfully while
+                        // DWM renders only its flat fallback tint. Never promise
+                        // live desktop sampling for that inactive Liquid Glass HWND.
+                        && (theme != ResolvedTheme::LiquidGlass || unsafe { GetForegroundWindow() } == hwnd)
                         && effects_allowed(forced)
                         && theme_applied;
                     // Preserve true Acrylic/Mica when available; the custom
@@ -503,23 +639,25 @@ mod windows_material {
                     }
                     // Public DWM Acrylic/Mica only. OLED and Seasonal are always
                     // opaque to keep black/seasonal surfaces truthful.
-                    if let Some(name) = choose_material(allowed, |mode| {
-                        backdrop(hwnd, mode) && display_color(&controller, color, true)
+                    if let Some(name) = choose_material(allowed, theme, |mode| {
+                        // WebView2 can rebuild its compositor surface when switching
+                        // from the opaque splash. Expose the frame *after* its alpha
+                        // readback, not before that change invalidates the client.
+                        backdrop(hwnd, mode)
+                            && display_color(&controller, color, true)
+                            && project_client_frame(hwnd, theme == ResolvedTheme::LiquidGlass)
                     }) {
                         return Ok(name);
                     }
                     let painted = display_color(&controller, color, false);
-                    set_attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+                    clear_backdrop(hwnd);
                     if !painted {
                         crate::window_shape::deactivate(&owner);
                         apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                         return Err("WebView background unavailable; use opaque CSS".into());
                     }
-                    let radius=if matches!(profile.surface,ChromeSurface::Home|ChromeSurface::Compact){
-                        crate::window_shape::COMPACT_RADIUS_DP
-                    }else{crate::window_shape::LARGE_RADIUS_DP};
                     crate::window_shape::set(&owner, forced==Some(false)
-                        && crate::window_lifecycle::experimental_surface_eligible(&owner),radius,edges(profile));
+                        && owner.label()=="main",radius,edges(profile));
                     apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                     Ok("opaque")
                 })();

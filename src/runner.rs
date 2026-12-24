@@ -32,6 +32,8 @@ pub struct LaunchOptions {
     pub win_height: Option<u32>,
     #[serde(default)]
     pub server_address: String,
+    #[serde(default)] pub performance:Option<crate::performance::PerformanceOptions>,
+    #[serde(default)] pub process_priority:crate::hardware::ProcessPriority,
 }
 
 fn is_legacy_mc_for_quickplay(id: &str) -> bool {
@@ -46,12 +48,12 @@ pub async fn launch_game(
     version: &PreparedVersion,
     username: &str,
     java_path: &Path,
-    memory_mb: u32,
+    plan: &crate::performance::JvmPlan,
     opts: &LaunchOptions,
     auth: &AuthPayload,
     on_log: LogFn,
     kill_rx: oneshot::Receiver<()>,
-    on_started: impl FnOnce(),
+    on_started: impl FnOnce(u32),
 ) -> Result<bool> {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let classpath = version
@@ -92,29 +94,13 @@ pub async fn launch_game(
     vars.insert("${library_directory}", version.libraries_dir.to_string_lossy().into_owned());
     vars.insert("${classpath_separator}", sep.to_string());
 
-    let memory_mb = memory_mb.clamp(512, 65536);
-    // Avoid committing several GiB at startup for large modpack heap limits.
-    let extra_args = opts.jvm_args.split_whitespace().collect::<Vec<_>>();
-    let mut jvm_args = Vec::new();
-    if !extra_args.iter().any(|arg| arg.starts_with("-Xms")) {
-        jvm_args.push(format!("-Xms{}M", (memory_mb / 4).clamp(512, 1024)));
-    }
-    if !extra_args.iter().any(|arg| arg.starts_with("-Xmx")) {
-        jvm_args.push(format!("-Xmx{memory_mb}M"));
-    }
-    if !extra_args.iter().any(|arg| arg.starts_with("-XX:+Use") && arg.ends_with("GC")) {
-        jvm_args.push("-XX:+UseG1GC".to_string());
-    }
-    jvm_args.push("-Dfile.encoding=UTF-8".to_string());
+    // Actual args use the same validated plan shown in Performance Center.
+    let mut jvm_args=plan.generated.clone();
     if is_elyby && !auth.authlib_path.is_empty() {
         jvm_args.push(format!("-javaagent:{}=ely.by", auth.authlib_path));
     }
-    for t in &version.jvm_templates {
-        jvm_args.push(replace_vars(t, &vars));
-    }
-    for extra in extra_args {
-        jvm_args.push(extra.to_string());
-    }
+    for t in &version.jvm_templates {jvm_args.push(replace_vars(t,&vars));}
+    jvm_args.extend(plan.manual.iter().cloned());
 
     let mut game_args: Vec<String> = version
         .game_templates
@@ -148,8 +134,8 @@ pub async fn launch_game(
         std::sync::Arc::new(move |line|target(redact_known_token(line,&token)))
     }else{on_log};
     on_log(format!(
-        "Запуск {} под ником {username} (ОЗУ: {memory_mb} МБ)...",
-        version.id
+        "Запуск {} под ником {username} (Xms: {} МБ, Xmx: {} МБ, GC: {})...",
+        version.id,plan.memory.xms_mb,plan.memory.xmx_mb,plan.selected_gc
     ));
 
     let mut cmd = Command::new(java_path);
@@ -170,7 +156,7 @@ pub async fn launch_game(
         }
     }
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(0x0800_0000|crate::hardware::priority_creation_flags(&opts.process_priority)); // CREATE_NO_WINDOW + child-only priority
 
     run_process(cmd, java_path, on_log, kill_rx, on_started).await
 }
@@ -217,7 +203,7 @@ async fn run_process(
     java_path: &Path,
     on_log: LogFn,
     mut kill_rx: oneshot::Receiver<()>,
-    on_started: impl FnOnce(),
+    on_started: impl FnOnce(u32),
 ) -> Result<bool> {
     if kill_rx.try_recv().is_ok() { return Ok(true); }
     let mut child = cmd.spawn().with_context(|| {
@@ -227,7 +213,8 @@ async fn run_process(
         )
     })?;
 
-    on_started();
+    let pid=child.id().context("JAVA_PROCESS_PID_UNAVAILABLE")?;
+    on_started(pid);
     let stdout = child.stdout.take().context("Нет stdout")?;
     let stderr = child.stderr.take().context("Нет stderr")?;
 
@@ -329,7 +316,7 @@ class PlanetFixture {
                 classpath: vec![], natives_dir: dir.path().to_owned(), assets_dir: dir.path().to_owned(),
                 libraries_dir: dir.path().to_owned(), game_dir: dir.path().to_owned(), jvm_templates: vec![],
                 game_templates: vec!["${auth_player_name}".into(), "${auth_access_token}".into(), mode.into()],
-                java_component: "fixture".into(), game_assets_dir: dir.path().to_owned(),
+                java_requirement:crate::versions::JavaRequirement{game_version:"fixture".into(),loader:"vanilla".into(),major:crate::java::probe_runtime(&java,"manual").await.unwrap().major,component:"fixture".into(),source:"fixture".into()}, game_assets_dir: dir.path().to_owned(),
             };
             let rows = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let (visible, mut started_line) = tokio::sync::mpsc::unbounded_channel();
@@ -341,7 +328,8 @@ class PlanetFixture {
             let (stop, rx) = oneshot::channel();
             let options = LaunchOptions::default();
             let mut spawned=false;
-            let run = launch_game(&game, "FixtureUser", &java, 512, &options, &auth, log, rx, || spawned=true);
+            let runtime=crate::java::probe_runtime(&java,"manual").await.unwrap();let perf=crate::performance::options(&options,&runtime.path).unwrap();let plan=crate::performance::launch_plan(&game.java_requirement,&runtime,&perf,&options,512,&game.jvm_templates,(Some(8192),Some(4096))).await.unwrap();
+            let run = launch_game(&game, "FixtureUser", &java, &plan, &options, &auth, log, rx, |_| spawned=true);
             let (outcome, _) = tokio::time::timeout(Duration::from_secs(30), async {
                 tokio::join!(run, async {
                     if mode == "wait" {
@@ -381,7 +369,7 @@ class PlanetFixture {
         let mut starts = 0;
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            run_process(cmd, &path, Arc::new(|_| {}), rx, || {
+            run_process(cmd, &path, Arc::new(|_| {}), rx, |_| {
                 starts += 1;
                 tx.send(()).unwrap();
             }),
@@ -402,13 +390,13 @@ class PlanetFixture {
             let (tx, rx) = oneshot::channel();
             let mut started = false;
             if cancelled { tx.send(()).unwrap(); }
-            let result = run_process(cmd, &path, Arc::new(|_| {}), rx, || started = true).await;
+            let result = run_process(cmd, &path, Arc::new(|_| {}), rx, |_| started = true).await;
             assert_eq!(started, !cancelled);
             assert_eq!(result.is_err(), failed);
             if !failed { assert_eq!(result.unwrap(), cancelled); }
         }
         let missing = path.with_extension("does-not-exist");
         let (_tx, rx) = oneshot::channel();
-        assert!(run_process(Command::new(&missing), &missing, Arc::new(|_| {}), rx, || panic!("phantom start")).await.is_err());
+        assert!(run_process(Command::new(&missing), &missing, Arc::new(|_| {}), rx, |_| panic!("phantom start")).await.is_err());
     }
 }

@@ -69,8 +69,10 @@ test('bounded initial stagger, inert rows and very large lists have a safe stati
  const f=fixture(),rows=Array.from({length:25},(_,i)=>f.row(String(i),{inert:i===0,top:i}))
  const r=f.root(...rows);f.control.sync(r);const o=f.observers[0]
  o.emit(rows.map(x=>[x,1]));assert.equal(f.revealed.length,8);assert.ok(f.revealed.every(x=>x.row.key!=='0'));assert.equal(o.watched.size,0)
- const huge=f.root(...Array.from({length:1201},(_,i)=>f.row('big'+i)));f.control.sync(huge)
- assert.equal(f.observers.length,1);assert.equal(f.revealed.length,8)
+ const huge=f.root(...Array.from({length:1201},(_,i)=>f.row('big'+i))),before=f.reconciled.length;f.control.sync(huge)
+ assert.equal(f.observers.length,1);assert.equal(f.revealed.length,8);assert.equal(f.reconciled.length,before)
+ const disposed=f.disposed.length;f.control.sync(huge);assert.equal(f.disposed.length,disposed);assert.equal(f.reconciled.length,before)
+ huge.children.splice(2);f.control.sync(huge);assert.equal(f.reconciled.length,before+1);assert.equal(f.observers.length,2)
  f.control.dispose()
 })
 function nativeRow({mode='full',paused=false,effects=false,hidden=false,reduced=false,forced=false,selected=false,focused=false}={}){
@@ -82,11 +84,11 @@ function nativeRow({mode='full',paused=false,effects=false,hidden=false,reduced=
  doc.activeElement=focused?row:null
  return {row,calls}
 }
-test('the actual shared native animation is opacity only, finite and cancellable',()=>{
+test('the actual shared native animation is a finite, pixel-aligned spring with no glyph scaling',()=>{
  const f=nativeRow();const animation=revealListRowVisibility(f.row,{index:100})
  assert.ok(animation);assert.equal(animation.options.id,'pc-row-visibility')
- assert.ok(animation.options.delay<=56);assert.ok(animation.options.duration<=250)
- assert.ok(animation.frames.every(frame=>Object.keys(frame).every(k=>k==='opacity')&&frame.opacity>0))
+ assert.ok(animation.options.delay<=90);assert.ok(animation.options.duration<=450)
+ assert.ok(animation.frames.every(frame=>!frame.scale && !frame.transform && frame.opacity>0 && /^-?\d+px -?\d+px$/.test(frame.translate)))
  assert.equal(animation.frames.at(-1).opacity,1)
  cancelInteraction(f.row);assert.equal(animation.cancelled,1)
 })

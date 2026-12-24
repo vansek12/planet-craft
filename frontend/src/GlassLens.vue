@@ -1,81 +1,35 @@
 <script setup>
-import { ref, shallowRef, useId, onMounted, onUnmounted } from 'vue';
-import { makeGlassMapURL, sharedGlassMaps, supportsGlassOptics } from './glassOptics.js';
-
-const props = defineProps({
-  shared: Boolean,
-  radius: { type: Number, default: 24 },
-  bezel: { type: Number, default: 20 },
-  strength: { type: Number, default: 40 },
-});
-const lens = ref(null);
-const map = shallowRef(null);
-const sharedMaps = shallowRef([]);
-const filterId = 'pc-glass-' + useId();
-let observer, resizeTimer, disposed=false;
-
-// Existing optical technique: actual Chromium SVG displacement of an in-app
-// backdrop. Native DWM is independent; a DOM filter cannot sample the desktop.
-onMounted(() => {
-  if (!supportsGlassOptics()) return;
-  if (props.shared) {
-    sharedMaps.value=sharedGlassMaps(document);
-    return;
-  }
-  if (!lens.value || typeof ResizeObserver!=='function') return;
-  observer = new ResizeObserver(([entry]) => {
-    const width=Math.round(entry.contentRect.width),height=Math.round(entry.contentRect.height);
-    if (!width || !height || (map.value?.width===width && map.value?.height===height)) return;
-    clearTimeout(resizeTimer);
-    const resize=()=>{
-      if(disposed)return;
-      const url=makeGlassMapURL(document,width,height,props);
-      if (url) map.value={url,width,height};
-    };
-    if(map.value)resizeTimer=setTimeout(resize,75);
-    else resize();
-  });
-  observer.observe(lens.value);
-});
-onUnmounted(() => {
-  disposed=true;
-  observer?.disconnect();
-  clearTimeout(resizeTimer);
-});
+import {ref,onMounted,computed} from 'vue'
+import {GlassFilter as WxperiaGlassFilter} from '@wxperia/liquid-glass-vue'
+import './liquidGlassControls.css'
+import {glassOpticDefaults} from './personalization.js'
+import {glassFilterRoles,opticalScale,supportsGlassOptics} from './glassOptics.js'
+const p=defineProps({shared:Boolean,refraction:{type:Number,default:glassOpticDefaults.glassRefraction}})
+const capable=ref(false)
+const ready=computed(()=>capable.value&&opticalScale(1,p.refraction)>0)
+onMounted(()=>{
+ capable.value=supportsGlassOptics()
+ // The external Windows overlay hook can fail on animated nested optical
+ // compositor surfaces. Native arc remains a simple translucent material.
+ if(window.__TAURI__)document.documentElement.dataset.pcNativeWebview='true'
+})
 </script>
-
 <template>
-  <svg v-if="shared" class="glass-defs" width="0" height="0" aria-hidden="true" focusable="false"
-       :data-pc-glass-ready="sharedMaps.length===3?'true':'false'">
-    <filter v-for="preset in sharedMaps" :key="preset.id" :id="preset.id"
-            x="0%" y="0%" width="100%" height="100%" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
-      <feImage :href="preset.url" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="rim" />
-      <feDisplacementMap in="SourceGraphic" in2="rim" :scale="preset.strength"
-                         xChannelSelector="R" yChannelSelector="G" />
-    </filter>
-  </svg>
-  <div v-else ref="lens" class="glass-lens" aria-hidden="true"
-       :data-pc-lens-ready="map?'true':'false'" :style="map ? { '--glass-filter': `url(#${filterId})` } : null">
-    <svg v-if="map" class="glass-defs" width="0" height="0" focusable="false">
-      <filter :id="filterId" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
-        <feImage :href="map.url" x="0" y="0" :width="map.width" :height="map.height"
-                 preserveAspectRatio="none" result="rim" />
-        <feDisplacementMap in="SourceGraphic" in2="rim" :scale="strength"
-                           xChannelSelector="R" yChannelSelector="G" />
-      </filter>
-    </svg>
-  </div>
+  <!-- Four stable official filter definitions per WebView. Keep them mounted
+       across theme, hidden/game, settings and menu changes. No canvas map,
+       shader worker, or per-component duplicate definition. -->
+  <template v-if="shared&&capable">
+    <WxperiaGlassFilter v-for="role in glassFilterRoles" :key="role.id"
+      :id="role.id" class="glass-defs wxperia-glass-defs"
+      :data-pc-glass-ready="ready?'true':'false'"
+      :data-pc-wxperia-ready="ready?'true':'false'"
+      :mode="role.mode" :displacement-scale="opticalScale(role.strength,refraction)"
+      :aberration-intensity="opticalScale(role.aberration,refraction)" :width="0" :height="0" shader-map-url="" />
+  </template>
+  <span v-else-if="!shared" class="glass-lens pc-wxperia-plane pc-wxperia-preview-plane" aria-hidden="true">
+    <span class="glass__warp pc-wxperia-warp"/>
+  </span>
 </template>
-
 <style scoped>
-.glass-lens {
-  position:absolute;inset:0;pointer-events:none;border-radius:inherit;z-index:1;
-  background:var(--glass-fill,transparent);
-  backdrop-filter:none;
-}
-.glass-lens[data-pc-lens-ready="true"] {
-  backdrop-filter:blur(var(--glass-blur,.65px)) var(--glass-filter);
-  box-shadow:inset 0 1px 1px #ffffff42,inset 0 -1px 1px #ffffff25,0 8px 24px #0000003a;
-}
-.glass-defs {position:absolute;}
+:deep(.wxperia-glass-defs){position:absolute;width:0;height:0;pointer-events:none;overflow:hidden}
 </style>

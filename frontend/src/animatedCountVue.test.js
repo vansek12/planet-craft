@@ -13,7 +13,8 @@ async function loadCount(){
   let {content}=compileScript(descriptor,{id:'count-fixture',inlineTemplate:true});
   const vue=import.meta.resolve('vue'), helper=new URL('./animatedCount.js',url).href;
   content=content.replace(/from\s+['"]vue['"]/g,'from '+JSON.stringify(vue))
-    .replace(/from\s+['"]\.\/animatedCount\.js['"]/g,'from '+JSON.stringify(helper));
+    .replace(/from\s+['"]\.\/animatedCount\.js['"]/g,'from '+JSON.stringify(helper))
+    .replace(/from\s+['"]\.\/countReels\.js['"]/g,'from '+JSON.stringify(new URL('./countReels.js',url).href));
   return (await import('data:text/javascript;base64,'+Buffer.from(content).toString('base64'))).default;
 }
 function fixture(){

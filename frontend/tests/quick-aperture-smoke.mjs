@@ -11,7 +11,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const browsers=[process.env.CHROME_PATH,process.env.PROGRAMFILES&&path.join(process.env.PROGRAMFILES,'Google','Chrome','Application','chrome.exe'),process.env['ProgramFiles(x86)']&&path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Application','msedge.exe'),'/usr/bin/chromium','/usr/bin/google-chrome'].filter(Boolean);
 let chrome;for(const exe of browsers){try{await fs.access(exe);chrome=exe;break}catch{}}
 if(!chrome)throw Error('Set CHROME_PATH for the isolated integration test.');
-const built=await build({root,logLevel:'error',define:{'process.env.NODE_ENV':JSON.stringify('production')},build:{write:false,lib:{entry:path.join(root,'tests/quick-aperture-entry.js'),formats:['es'],fileName:'app-flow'}}});
+const built=await build({root,logLevel:'error',define:{'process.env.NODE_ENV':JSON.stringify('production')},build:{write:false,lib:{entry:path.join(root,'tests',process.argv.includes('--glass-base')?'liquid-glass-base-entry.js':process.argv.includes('--visual')?'quick-aperture-visual-entry.js':process.argv.includes('--home-chrome')?'home-chrome-app-entry.js':(process.argv.includes('--profile-dialog')||process.argv.includes('--notifications'))?'profile-dialog-entry.js':process.argv.includes('--start-screen')?'start-screen-entry.js':'quick-aperture-entry.js'),formats:['es'],fileName:'app-flow'}}});
 const contents=[].concat(built).flatMap(x=>x.output);
 const entry=contents.find(x=>x.type==='chunk'&&x.isEntry)?.fileName;
 if(!entry)throw Error('No integration entry');
@@ -33,7 +33,7 @@ const server=createServer(async(req,res)=>{
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),'planet-aperture-fixture-'));
-const child=spawn(chrome,['--headless=new','--disable-gpu','--disable-background-networking','--no-default-browser-check','--no-first-run','--disable-extensions','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+dir,'--window-size=1280,920','http://127.0.0.1:'+server.address().port],{stdio:'ignore',windowsHide:true});
+const child=spawn(chrome,['--headless=new','--disable-gpu','--disable-background-networking','--no-default-browser-check','--no-first-run','--disable-extensions','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+dir,process.argv.includes('--visual')?'--window-size=840,600':'--window-size=1280,920','http://127.0.0.1:'+server.address().port+(process.argv.includes('--notifications')?'/?notifications':process.argv.includes('--glass')?'/?glass=1':'')],{stdio:'ignore',windowsHide:true});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let socket,port;
 try{
@@ -47,9 +47,10 @@ try{
  let seq=0;const pending=new Map();
  socket.onmessage=e=>{const x=JSON.parse(e.data);if(x.id&&pending.has(x.id)){pending.get(x.id)(x);pending.delete(x.id)}};
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method))},6000);pending.set(id,x=>{clearTimeout(timer);x.error?reject(Error(JSON.stringify(x.error))):resolve(x.result)});socket.send(JSON.stringify({id,method,params}))});
- let result,summary;
+ if(process.argv.includes('--glass-base')){await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'none'},{name:'prefers-contrast',value:'no-preference'},{name:'prefers-reduced-transparency',value:'no-preference'}]});await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?glass-base=ready'})}
+ let result,summary;const captured=new Set();
  // Use real compositor time: virtual time does not dispatch native rAF.
- for(let i=0;i<900;i++){const out=await cdp('Runtime.evaluate',{expression:"(()=>{const e=document.getElementById('summary');return {result:e?.dataset.result,summary:e?.textContent}})()",returnByValue:true});result=out.result.value?.result;summary=out.result.value?.summary;if(result)break;await delay(100)}
+ for(let i=0;i<900;i++){const out=await cdp('Runtime.evaluate',{expression:"(()=>{const e=document.getElementById('summary');return {result:e?.dataset.result,summary:e?.textContent,visual:window.__pcVisual}})()",returnByValue:true});result=out.result.value?.result;summary=out.result.value?.summary;const v=out.result.value?.visual;if(process.argv.includes('--visual')&&v&&v!=='continue'&&!captured.has(v)){captured.add(v);const shot=await cdp('Page.captureScreenshot',{format:'png'});const name=path.join(os.tmpdir(),'pc-aperture-visual-'+v+'.png');await fs.writeFile(name,Buffer.from(shot.data,'base64'));console.log(name);await cdp('Runtime.evaluate',{expression:'window.__pcVisual="continue"'})}if(result)break;await delay(100)}
  if(result!=='pass')throw Error(summary||'Quick morph fixture did not finish');
  console.log(summary);
  await cdp('Browser.close').catch(()=>{});

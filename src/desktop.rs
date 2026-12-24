@@ -42,6 +42,8 @@ pub fn initial(english: bool, info: Option<&super::AppUpdateInfo>) {
     status.0 = english;
     if let Some(update) = info {
         status.1.clone_from(&update.version);
+    } else {
+        status.1.clear();
     }
 }
 
@@ -103,9 +105,10 @@ pub fn start(app: &tauri::App) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
-            if let Ok(Some(info)) = super::available_update(&handle).await {
-                let _ = handle.emit("launcher-update", &info);
+            if let Ok(observation) = super::available_update(&handle).await {
+                let _ = handle.emit("launcher-update", &observation);
                 let mut status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(info) = observation.update else { status.1.clear(); continue; };
                 if status.1 != info.version {
                     match toast(&handle.config().identifier, &info.version, status.0) {
                         Ok(()) => status.1 = info.version,

@@ -17,7 +17,11 @@ type Wparam = usize;
 type Lparam = isize;
 type Lresult = isize;
 pub(crate) const COMPACT_RADIUS_DP: u32 = 30;
-pub(crate) const LARGE_RADIUS_DP: u32 = 26;
+/// Native clip radius in logical pixels; shape and hit-testing share this range.
+pub(crate) const MIN_RADIUS_DP: u32 = 8;
+pub(crate) const MAX_RADIUS_DP: u32 = 40;
+#[cfg(test)]
+const LARGE_RADIUS_DP: u32 = 26;
 const SHADOW_PAD_DP: f64 = 28.0;
 const SUBCLASS_ID: usize = 0x504352;
 const WM_SIZE: u32 = 0x0005;
@@ -223,7 +227,7 @@ impl Shape {
         if w < 64 || h < 64 || dpi < 48 || dpi > 768 {
             return None;
         }
-        let r = (f64::from(radius_dp.clamp(LARGE_RADIUS_DP, COMPACT_RADIUS_DP)) * f64::from(dpi)
+        let r = (f64::from(radius_dp.clamp(MIN_RADIUS_DP, MAX_RADIUS_DP)) * f64::from(dpi)
             / 96.)
             .round() as i32;
         Some(Self {
@@ -236,7 +240,11 @@ impl Shape {
     // n=3 superellipse segments ease into the straight edge. The native region
     // is pixel-addressed (no promise of subpixel AA). Sample at pixel centers.
     fn cut(self, y: i32) -> i32 {
-        let v = ((f64::from(self.r) - (f64::from(y.min(self.h - 1 - y)) + 0.5))
+        let nearest = y.min(self.h - 1 - y);
+        if nearest >= self.r {
+            return 0;
+        }
+        let v = ((f64::from(self.r) - (f64::from(nearest) + 0.5))
             / f64::from(self.r))
         .clamp(0., 1.);
         (f64::from(self.r) * (1. - (1. - v.powi(3)).max(0.).cbrt()) - 0.5)
@@ -311,6 +319,37 @@ impl Shape {
             return dx.max(dy) - r;
         }
         (dx.max(0.).powi(3) + dy.max(0.).powi(3)).cbrt() - r
+    }
+    // Continuous superellipse coverage of a native pixel. HRGN itself stays
+    // binary and exactly center-sampled; exterior partial pixels are painted
+    // ONLY on the existing input-transparent, per-pixel-alpha contour layer.
+    // No color extends outside the mathematical curve, and straight edges
+    // (whose mathematical boundary aligns with integral pixels) remain exact.
+    fn curve_coverage(self, x:i32, y:i32) -> f64 {
+        if x<0 || y<0 || x>=self.w || y>=self.h {return 0.;}
+        let r=f64::from(self.r);
+        let half_w=f64::from(self.w)*0.5;
+        let half_h=f64::from(self.h)*0.5;
+        let inside=|px:f64,py:f64| {
+            let dx=((px-half_w).abs()-(half_w-r)).max(0.);
+            let dy=((py-half_h).abs()-(half_h-r)).max(0.);
+            dx*dx*dx+dy*dy*dy<=r*r*r
+        };
+        // Most outside pixels are nowhere near the curve. If even the pixel
+        // corner nearest the center misses it, all 64 samples miss as well.
+        let nx=(half_w-f64::from(x)).clamp(0.,1.)+f64::from(x);
+        let ny=(half_h-f64::from(y)).clamp(0.,1.)+f64::from(y);
+        if !inside(nx,ny) {return 0.;}
+        const SAMPLES: i32=8;
+        let mut covered=0;
+        for sy in 0..SAMPLES {
+            for sx in 0..SAMPLES {
+                let px=f64::from(x)+(f64::from(sx)+0.5)/f64::from(SAMPLES);
+                let py=f64::from(y)+(f64::from(sy)+0.5)/f64::from(SAMPLES);
+                if inside(px,py) {covered+=1;}
+            }
+        }
+        f64::from(covered)/f64::from(SAMPLES*SAMPLES)
     }
     fn pad(self) -> i32 {
         (SHADOW_PAD_DP * f64::from(self.dpi) / 96.).ceil().max(1.) as i32
@@ -493,7 +532,109 @@ fn premultiplied_edge(color: i32) -> u32 {
     let channel = |shift: u32| (((color as u32 >> shift) & 255) * alpha + 127) / 255;
     (alpha << 24) | (channel(0) << 16) | (channel(8) << 8) | channel(16)
 }
+// Premultiplied COLORREF over the existing premultiplied black shadow.
+// The only new RGB belongs to actual partially covered pixels at the same
+// continuous outline; never an expanded stroke, duplicate DWM arc or desktop
+// capture. The main opaque HWND and its hit region remain unchanged.
+fn contour_over_shadow(edge:i32,coverage:f64,shadow_alpha:u32)->u32 {
+    if edge<0 || coverage<=0. {return shadow_alpha<<24;}
+    let alpha=(coverage*255.).round().clamp(0.,255.) as u32;
+    let under=(shadow_alpha*(255-alpha)+127)/255;
+    let channel=|shift:u32| (((edge as u32>>shift)&255)*alpha+127)/255;
+    ((alpha+under)<<24)|(channel(0)<<16)|(channel(8)<<8)|channel(16)
+}
+// Preserve the original scalar shadow/AA calculation, but evaluate it only
+// where geometry actually varies. The straight top/bottom strips have one
+// alpha per row; the long vertical strip is invariant in y; the curved sides
+// are exact horizontal mirrors. The transparent body still gets cleared on
+// every DIB, and UpdateLayeredWindow receives the same full premultiplied BGRA.
 fn fill_perimeter(pixels: &mut [u32], shape: Shape, focused: bool, edge: i32) {
+    let pad = shape.pad();
+    let (w, h) = (shape.w + 2 * pad, shape.h + 2 * pad);
+    pixels.fill(0);
+    let scale = f64::from(shape.dpi) / 96.;
+    let sigma = 8.5 * f64::from(shape.dpi) / 96.;
+    let offset = 3. * f64::from(shape.dpi) / 96.;
+    let strength = if focused { 0.30 } else { 0.19 };
+    let stroke = scale.round().max(1.) as i32;
+    let inside = Shape {
+        w: shape.w - 2 * stroke,
+        h: shape.h - 2 * stroke,
+        r: (shape.r - stroke).max(1),
+        dpi: shape.dpi,
+    };
+    let ring = premultiplied_edge(edge);
+    let shade = |x: i32, y: i32| {
+        let d = shape
+            .distance(f64::from(x) + 0.5, f64::from(y) + 0.5 - offset)
+            .max(0.);
+        let alpha = (255. * strength * (-d * d / (2. * sigma * sigma)).exp())
+            .round()
+            .clamp(0., 255.) as u32;
+        // Only partial pixels near a corner can have any visible RGB.
+        let coverage = if edge >= 0
+            && x >= 0 && x < shape.w && y >= 0 && y < shape.h
+            && (x < shape.r || x >= shape.w - shape.r)
+            && (y < shape.r || y >= shape.h - shape.r)
+        {
+            shape.curve_coverage(x, y)
+        } else {
+            0.
+        };
+        contour_over_shadow(edge, coverage, alpha)
+    };
+
+    // The part whose original (clip) and offset (shadow) coordinates are
+    // both inside the vertical tangent interval. In this range the exterior
+    // distance is entirely independent of y. Very short shapes simply skip it.
+    let middle_start = shape.r + offset.ceil() as i32;
+    let middle_end = shape.h - shape.r;
+    let sides = (middle_start < middle_end).then(|| {
+        let left: Vec<_> = (0..pad).map(|px| shade(px - pad, middle_start)).collect();
+        let right: Vec<_> = left.iter().rev().copied().collect();
+        (left, right)
+    });
+    let row_width = w as usize;
+    for py in 0..h {
+        let y = py - pad;
+        let row = &mut pixels[py as usize * row_width..(py as usize + 1) * row_width];
+        let in_body = (0..shape.h).contains(&y);
+        let side = if in_body { pad + shape.cut(y) } else { pad + shape.r };
+        if let Some((left, right)) = sides.as_ref().filter(|_| (middle_start..middle_end).contains(&y)) {
+            row[..pad as usize].copy_from_slice(left);
+            row[row_width - pad as usize..].copy_from_slice(right);
+        } else {
+            for px in 0..side {
+                let v = shade(px - pad, y);
+                row[px as usize] = v;
+                row[(w - 1 - px) as usize] = v;
+            }
+            if !in_body && side * 2 < w {
+                // In the horizontal tangent interval distance/coverage is
+                // constant for this y. This replaces hundreds of exp/cbrt calls.
+                row[side as usize..(w - side) as usize].fill(shade(side - pad, y));
+            }
+        }
+        // Exactly the same one inset logical-pixel hairline as before.
+        if edge >= 0 && in_body {
+            let (left, right) = (side, w - side);
+            let (inner_left, inner_right) = if y >= stroke && y < shape.h - stroke {
+                let cut = inside.cut(y - stroke);
+                (
+                    (pad + stroke + cut).clamp(left, right),
+                    (pad + stroke + inside.w - cut).clamp(left, right),
+                )
+            } else {
+                (right, right)
+            };
+            row[left as usize..inner_left as usize].fill(ring);
+            row[inner_right as usize..right as usize].fill(ring);
+        }
+    }
+}
+
+#[cfg(test)]
+fn fill_perimeter_reference(pixels: &mut [u32], shape: Shape, focused: bool, edge: i32) {
     let pad = shape.pad();
     let (w, h) = (shape.w + 2 * pad, shape.h + 2 * pad);
     pixels.fill(0);
@@ -516,8 +657,9 @@ fn fill_perimeter(pixels: &mut [u32], shape: Shape, focused: bool, edge: i32) {
         } else {
             (w, w)
         };
-        // All pixels OUTSIDE the HRGN have only premultiplied black shadow.
-        // This explicitly cannot paint a separate, smaller colored arc.
+        // Outside the binary GDI clip, only the true subpixel silhouette
+        // may carry a hint of theme contour RGB; every other pixel is still
+        // premultiplied black shadow. Hit-testing is unmodified.
         for px in (0..left).chain(right..w) {
             let x = px - pad;
             let d = shape
@@ -526,7 +668,13 @@ fn fill_perimeter(pixels: &mut [u32], shape: Shape, focused: bool, edge: i32) {
             let alpha = (255. * strength * (-d * d / (2. * sigma * sigma)).exp())
                 .round()
                 .clamp(0., 255.) as u32;
-            pixels[(py * w + px) as usize] = alpha << 24;
+            // Test the nearest mathematical corner before supersampling.
+            // Straight edges and shadow padding bypass the work entirely.
+            let coverage=if edge>=0 && x>=0 && x<shape.w && y>=0 && y<shape.h
+                && (x<shape.r || x>=shape.w-shape.r)
+                && (y<shape.r || y>=shape.h-shape.r)
+            {shape.curve_coverage(x,y)}else{0.};
+            pixels[(py * w + px) as usize] = contour_over_shadow(edge,coverage,alpha);
         }
         // One inset logical-pixel contour hugging the actual integer HRGN
         // spans, using the same continuous curve for the inner edge. The
@@ -667,9 +815,12 @@ impl Active {
             return self.clear_shape();
         };
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
-        if !normal(self.hwnd, outer, dpi) || unsafe { IsWindowVisible(self.hwnd) } == 0 {
+        if !normal(self.hwnd, outer, dpi) {
             return self.clear_shape();
         }
+        // Keep the real HRGN prepared before the first visible frame. A hidden
+        // owner can retain clipping but must never expose its auxiliary shadow.
+        let visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
         // The documented Tauri shadow-off mode should make its entire actual
         // client the visible HWND and enable existing inward resize grips.
         if outer != client {
@@ -744,7 +895,7 @@ impl Active {
         let focused = unsafe { GetForegroundWindow() } == self.hwnd;
         // Never allow an auxiliary shadow to obscure another foreground
         // window. Ownership groups z-order, but hide whenever inactive too.
-        if !focused {
+        if !visible || !focused {
             self.hide_shadow();
             return true;
         }
@@ -818,7 +969,18 @@ impl Active {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct DeferredShape {
+    hwnd: Handle,
+    radius_dp: u32,
+    edges: EdgeColors,
+}
 thread_local! {
+    // When the opaque shell is requested while maximized/snapped, no native
+    // subclass exists yet. Remember only the requested material parameters,
+    // never geometry. The first normal native placement can activate it.
+    static DEFERRED: Cell<Option<DeferredShape>> = const { Cell::new(None) };
+    static DEFERRED_RECHECK: Cell<bool> = const { Cell::new(false) };
     static ACTIVE:RefCell<Option<Active>>=const{RefCell::new(None)};
     static UPDATING:Cell<bool>=const{Cell::new(false)};
     static FAILED:Cell<bool>=const{Cell::new(false)};
@@ -849,6 +1011,7 @@ fn remove(restore: bool) {
     }
 }
 fn fail() {
+    DEFERRED.with(|d| d.set(None));
     FAILED.with(|f| f.set(true));
     remove(true);
     eprintln!("Experimental window shape unavailable; restored native DWM chrome.");
@@ -906,10 +1069,12 @@ pub(crate) fn set(w: &WebviewWindow, wanted: bool, radius_dp: u32, edges: EdgeCo
     }
     let _ = guarded(|| {
         if !wanted {
+            DEFERRED.with(|d| d.set(None));
             remove(true);
             return;
         }
         if FAILED.with(Cell::get) {
+            DEFERRED.with(|d| d.set(None));
             return;
         }
         let current = ACTIVE.with(|a| {
@@ -920,6 +1085,7 @@ pub(crate) fn set(w: &WebviewWindow, wanted: bool, radius_dp: u32, edges: EdgeCo
             })
         });
         if let Some(ok) = current {
+            DEFERRED.with(|d| d.set(None));
             if !ok {
                 fail();
             }
@@ -933,8 +1099,12 @@ pub(crate) fn set(w: &WebviewWindow, wanted: bool, radius_dp: u32, edges: EdgeCo
         };
         let dpi = unsafe { GetDpiForWindow(h) };
         if !normal(h, outer, dpi) || w.is_fullscreen().unwrap_or(true) {
+            DEFERRED.with(|d| d.set(Some(DeferredShape { hwnd: h, radius_dp, edges })));
             return;
         }
+        // A reentrant native size event must not retry an installation that
+        // is already acquiring its resize grips/region.
+        DEFERRED.with(|d| d.set(None));
         // Preserve the exact visible client position and size before switching to
         // Tauri's public inward-resize-grip mode. Keep it across compatible
         // families so physical morphs have identical frame margins.
@@ -983,6 +1153,58 @@ pub(crate) fn set(w: &WebviewWindow, wanted: bool, radius_dp: u32, edges: EdgeCo
         eprintln!("Experimental shape: native {}dp region enabled.", radius_dp);
     });
 }
+/// A saved maximized startup must use the ordinary Windows frame up front,
+/// but still remember a compatible opaque region for the eventual restore.
+pub(crate) fn defer_until_restore(w: &WebviewWindow, radius_dp:u32, edges:EdgeColors) {
+    deactivate(w);
+    if w.label()=="main" && std::env::var("PLANET_CRAFT_EXPERIMENTAL_CORNERS").as_deref()!=Ok("0")
+        && !FAILED.with(Cell::get)
+    {
+        if let Some(h) = hwnd(w) {
+            DEFERRED.with(|d| d.set(Some(DeferredShape { hwnd:h, radius_dp, edges })));
+        }
+    }
+}
+/// Called only on the GUI owner after actual native move/resize/focus events.
+/// Most events cost one Cell read. The usual active shape remains completely
+/// owned by its existing subclass. True acrylic/forced-color opt-outs clear
+/// the deferred request, so a restoration cannot install stale clipping.
+pub(crate) fn retry_deferred(w:&WebviewWindow) {
+    if UPDATING.with(Cell::get) { return; }
+    let Some(request)=DEFERRED.with(Cell::get) else { return; };
+    let Some(h)=hwnd(w) else { return; };
+    if request.hwnd!=h || crate::window_lifecycle::startup_pending(w)
+        || unsafe { IsWindowVisible(h) }==0
+    { return; }
+    let Some(outer)=window_rect(h) else { return; };
+    if !normal(h,outer,unsafe { GetDpiForWindow(h) }) || w.is_fullscreen().unwrap_or(true) { return; }
+    // A window dragged out of Snap can become geometrically normal before
+    // the OS has completed its interactive move loop. Do not switch native
+    // resize grips while the pointer is still captured. One bounded
+    // coalesced recheck also covers the case of no final Moved notification.
+    use windows::Win32::{Foundation::HWND,UI::WindowsAndMessaging::{
+        GetGUIThreadInfo,GetWindowThreadProcessId,GUITHREADINFO,GUI_INMOVESIZE,
+    }};
+    let thread=unsafe { GetWindowThreadProcessId(HWND(h as *mut std::ffi::c_void),None) };
+    let mut info=GUITHREADINFO {cbSize:std::mem::size_of::<GUITHREADINFO>() as u32,..Default::default()};
+    if thread==0 || unsafe { GetGUIThreadInfo(thread,&mut info) }.is_err() { return; }
+    if info.flags.contains(GUI_INMOVESIZE) {
+        if !DEFERRED_RECHECK.with(|v| v.replace(true)) {
+            let owner=w.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let next=owner.clone();
+                let _=owner.run_on_main_thread(move || {
+                    DEFERRED_RECHECK.with(|v| v.set(false));
+                    retry_deferred(&next);
+                });
+            });
+        }
+        return;
+    }
+    set(w,true,request.radius_dp,request.edges);
+}
+
 pub(crate) fn deactivate(w: &WebviewWindow) {
     set(w, false, COMPACT_RADIUS_DP, EdgeColors::DEFAULT);
 }
@@ -1023,6 +1245,7 @@ pub(crate) fn offset(w: &WebviewWindow, scale: f64) -> (i32, i32) {
     })
 }
 pub(crate) fn focus_changed(w: &WebviewWindow, focused: bool) {
+    if focused { retry_deferred(w); }
     if !active(w) {
         return;
     }
@@ -1046,6 +1269,50 @@ pub(crate) fn focus_changed(w: &WebviewWindow, focused: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn optimized_perimeter_is_byte_identical_at_odd_sizes_and_scaled_dpi() {
+        for (w, h, dpi, radius) in [
+            (840, 530, 96, 30), (881, 563, 96, 32),
+            (1051, 663, 120, 26), (1260, 795, 144, 40),
+            (1681, 1061, 192, 8), (963, 607, 110, 31), (64, 65, 192, 40),
+        ] {
+            let shape = Shape::new(w, h, dpi, radius).unwrap();
+            let count = ((w + 2 * shape.pad()) * (h + 2 * shape.pad())) as usize;
+            let mut reference = vec![0u32; count];
+            let mut optimized = vec![u32::MAX; count];
+            for (focused, edge) in [(true, 0x003a3434), (false, 0x00ede3dc), (true, -1)] {
+                fill_perimeter_reference(&mut reference, shape, focused, edge);
+                fill_perimeter(&mut optimized, shape, focused, edge);
+                assert!(reference == optimized,
+                    "perimeter differs at {w}x{h}, dpi {dpi}, radius {radius}, focused {focused}, edge {edge}; first difference {:?}",
+                    reference.iter().zip(&optimized).position(|(a,b)|a!=b));
+            }
+        }
+    }
+
+    // Diagnostic only; wall timings depend on CPU/load and never gate correctness.
+    #[test]
+    #[ignore]
+    fn perimeter_resize_cost_probe() {
+        use std::{hint::black_box, time::Instant};
+        let run = |render: fn(&mut [u32], Shape, bool, i32)| {
+            let started = Instant::now();
+            let mut samples = 0usize;
+            for i in 0..36 {
+                let shape = Shape::new(840 + (i % 12 + 1) * 4, 530 + (i % 12 + 1) * 3, 96, 30).unwrap();
+                let mut pixels = vec![0u32; ((shape.w+2*shape.pad())*(shape.h+2*shape.pad())) as usize];
+                render(&mut pixels, shape, true, 0x003a3434);
+                samples += black_box(pixels.len());
+                black_box(&pixels);
+            }
+            (started.elapsed(), samples)
+        };
+        let old = run(fill_perimeter_reference);
+        let new = run(fill_perimeter);
+        assert_eq!(old.1, new.1);
+        println!("36 resizes / {} pixels: scalar {:?}, strip+mirror {:?}", old.1, old.0, new.0);
+    }
+
+    #[test]
     fn single_themed_contour_never_draws_the_ghost_arc_outside_actual_region() {
         for dpi in [96, 120, 144, 192] {
             for radius in [COMPACT_RADIUS_DP, LARGE_RADIUS_DP] {
@@ -1059,6 +1326,7 @@ mod tests {
                     let mut pixels = vec![0u32; (w * h) as usize];
                     fill_perimeter(&mut pixels, shape, true, edge);
                     let ring = premultiplied_edge(edge);
+                    let mut aa_pixels=0;
                     for py in 0..h {
                         for px in 0..w {
                             let x = px - pad;
@@ -1067,7 +1335,20 @@ mod tests {
                             let pixel = pixels[(py * w + px) as usize];
                             assert_eq!(actual, shape.contains(x, y), "GDI geometry");
                             if !actual {
-                                assert_eq!(pixel & 0x00ffffff, 0, "colored ghost outside HWND");
+                                let coverage=shape.curve_coverage(x,y);
+                                if coverage>0. {
+                                    // A center-excluded pixel can be partly
+                                    // covered by the convex analytical curve,
+                                    // never wholly included by that curve.
+                                    assert!(coverage<1.);
+                                    assert_ne!(pixel & 0x00ffffff,0,"partial silhouette AA");
+                                    let a=pixel>>24;
+                                    assert!(a>0&&a<255);
+                                    for shift in [0,8,16] {assert!(((pixel>>shift)&255)<=a);}
+                                    aa_pixels+=1;
+                                }else{
+                                    assert_eq!(pixel & 0x00ffffff,0,"colored ghost beyond true silhouette");
+                                }
                             } else if pixel != 0 {
                                 assert_eq!(pixel, ring, "only inset contour inside body");
                             }
@@ -1076,10 +1357,9 @@ mod tests {
                     let corner = shape.cut(0);
                     assert!(corner > 0);
                     assert_eq!(pixels[(pad * w + pad + corner) as usize], ring);
-                    assert_eq!(
-                        pixels[(pad * w + pad + corner - 1) as usize] & 0x00ffffff,
-                        0
-                    );
+                    assert!(aa_pixels>0,"visible antialiased steps on one contour");
+                    let neighbor=(pixels[(pad*w+pad+corner-1)as usize]&0x00ffffff)!=0;
+                    assert_eq!(neighbor,shape.curve_coverage(corner-1,0)>0.);
                     assert_eq!(
                         pixels[((pad + shape.h / 2) * w + pad + shape.w / 2) as usize],
                         0
@@ -1089,6 +1369,19 @@ mod tests {
                     DeleteObject(reg);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn chosen_radius_uses_native_dpi_and_preserves_a_soft_clip() {
+        for dpi in [96,120,144,192] {
+            let a=Shape::new(840*dpi as i32/96,530*dpi as i32/96,dpi,20).unwrap();
+            let b=Shape::new(a.w,a.h,dpi,32).unwrap();
+            assert_eq!(a.r,(20.*f64::from(dpi)/96.).round() as i32);
+            assert_eq!(b.r,(32.*f64::from(dpi)/96.).round() as i32);
+            assert!(b.cut(0)>a.cut(0));
+            assert!(!a.contains(0,0)&&!b.contains(0,0));
+            assert!(a.contains(a.w/2,a.h/2)&&b.contains(b.w/2,b.h/2));
         }
     }
 

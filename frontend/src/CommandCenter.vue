@@ -1,4 +1,5 @@
 <script setup>
+import FloatingGlassPlane from './FloatingGlassPlane.vue'
 import { ref, nextTick } from 'vue'
 import { Search, Play, Square, MoreHorizontal, Library, Compass, Plus, ChevronRight, Sliders, UserRound, Layers3, Activity, FolderOpen, Star } from 'lucide-vue-next'
 const props=defineProps({ ru:Boolean, builds:{type:Array,default:()=>[]}, commands:{type:Array,default:()=>[]}, recent:{type:Array,default:()=>[]}, launcher:String })
@@ -22,7 +23,7 @@ function action(type,b){menu.value=null;emit(type,b.id)}
           <span class="pc-build-label"><strong><Star v-if="b.favorite" :size="11" aria-hidden="true"/> {{b.name}}</strong><small>{{b.meta}}</small></span><span class="pc-launch-icon"><Square v-if="b.running" :size="13"/><Play v-else :size="15"/></span>
         </button>
         <button :ref="el=>{ if(el)anchors.set(b.id,el);else anchors.delete(b.id) }" class="pc-more" :aria-label="(ru?'Действия: ':'Actions: ')+b.name" :aria-expanded="menu===b.id" @click="toggle(b.id)"><MoreHorizontal :size="17"/></button>
-        <div v-if="menu===b.id" :id="'pc-action-'+b.id" class="pc-action-menu" @keydown.esc.stop.prevent="close"><button @click="action('inspect',b)"><Sliders :size="14"/>{{ru?'Управление сборкой':'Manage instance'}}</button><button @click="action('favorite',b)"><Star :size="14"/>{{b.favorite?(ru?'Убрать из избранного':'Remove favorite'):(ru?'В избранное':'Add to favorites')}}</button><button @click="action('folder',b)"><FolderOpen :size="14"/>{{ru?'Открыть папку':'Open folder'}}</button></div>
+        <div v-if="menu===b.id" :id="'pc-action-'+b.id" class="pc-action-menu" @keydown.esc.stop.prevent="close"><FloatingGlassPlane/><button @click="action('inspect',b)"><Sliders :size="14"/>{{ru?'Управление сборкой':'Manage instance'}}</button><button @click="action('favorite',b)"><Star :size="14"/>{{b.favorite?(ru?'Убрать из избранного':'Remove favorite'):(ru?'В избранное':'Add to favorites')}}</button><button @click="action('folder',b)"><FolderOpen :size="14"/>{{ru?'Открыть папку':'Open folder'}}</button></div>
       </li>
     </ul>
     <div class="pc-list-heading"><h2>{{ru?'Команды':'Commands'}}</h2></div>

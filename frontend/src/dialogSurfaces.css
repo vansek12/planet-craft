@@ -109,3 +109,19 @@
   .pc-shell :is(.modal-back > .modal:not(.cmd-surface),.onboard-card){color:CanvasText;background:Canvas;border:1px solid CanvasText;box-shadow:none}
   .pc-shell .modal-back > .modal:not(.cmd-surface) :is(.pill.active,.ver-dropdown-item.active,.existing-inst-row.active){outline:1px solid Highlight;outline-offset:-1px}
 }
+
+/* The modal coordinator leaves sequential steps mounted, but never draws or
+   exposes two competing scrims. A closing covered step remains covered until
+   it unmounts; a returned step regains its previous focus and own scrim. */
+.pc-shell .modal-back[data-pc-modal-covered] {
+ visibility:hidden!important;
+ pointer-events:none!important;
+ background:transparent!important;
+}
+.pc-shell .modal-back > .modal:not(.cmd-surface) {
+ border-radius:var(--pc-radius-popover,11px);
+ border-color:var(--pc-stroke-edge,var(--ds-rule));
+ box-shadow:var(--pc-shadow-popover,0 12px 40px rgb(0 0 0/.24));
+}
+
+.pc-shell .modal-back[data-pc-modal-leaving-overlap]{background:transparent!important;pointer-events:none!important}

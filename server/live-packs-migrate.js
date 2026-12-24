@@ -77,6 +77,7 @@ async function migrateLegacyTree(backend,plan){
    index.packs[source.id]={
     id:source.id,owner:source.owner,invite:source.invite,name:source.name,version:source.version,loader:source.loader,revision:source.revision,
     members:source.members.map(m=>({login:m.login,role:m.role})),migratedFrom:manifestHash,
+    ...(typeof source.creation==='string'&&/^[\w-]{1,64}$/.test(source.creation)?{creation:source.creation}:{}),
     history:slots.map(f=>({revision:f.revision,author:f.record.author,timestamp:f.record.timestamp,rolledBackFrom:f.record.rolledBackFrom,object:f.key})),
    };
   });

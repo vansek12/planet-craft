@@ -86,12 +86,22 @@ module.exports = function livePacks({ directory, authenticate, deliver, storageS
           !['vanilla', 'fabric', 'forge', 'quilt', 'neoforge', 'forgeoptifine', 'optifine'].includes(m.loader)) {
         throw new Error('Invalid pack settings');
       }
+      const creation=typeof m.clientKey==='string'&&/^[\w-]{1,64}$/.test(m.clientKey)?m.clientKey:null;
+      fs.mkdirSync(directory,{recursive:true,mode:0o700});
+      // Standalone storage supports the same idempotency contract as Blob.
+      // Scope the key to the authenticated owner, never to a supplied role
+      // or pack ID. Serialize this synchronous create/read/write operation.
+      if(creation)for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
+        if(!entry.isDirectory()||!ID.test(entry.name))continue;
+        const existing=read(entry.name);
+        if(existing?.owner===user&&existing.creation===creation)return view(existing,user);
+      }
       const pack = {
         id: crypto.randomBytes(16).toString('hex'), invite: crypto.randomBytes(24).toString('hex'),
         owner: user, members: [], revision: 0,
+        ...(creation?{creation}:{}),
         name: m.name.trim().slice(0, 48) || 'Minecraft', version: m.version, loader: m.loader,
       };
-      fs.mkdirSync(directory,{recursive:true,mode:0o700});
       fs.mkdirSync(packPath(pack.id), { mode: 0o700 });
       write(pack);
       return view(pack, user);

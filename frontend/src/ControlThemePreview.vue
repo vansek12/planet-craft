@@ -24,10 +24,10 @@ function accents(tone){const {color,foreground}=accentPalette(props.accent,tone=
 .cc-theme-thumb{width:clamp(3.65rem,11.4cqw,5.25rem);aspect-ratio:1.55;display:block;position:relative;overflow:hidden;border-radius:.43rem;isolation:isolate;box-shadow:0 0 0 1px var(--cc-line)}
 /* These miniature swatches intentionally depict alternate palettes using the
    actual semantic values of Planet Craft's current Command materials. */
-.cc-preview-layer{position:absolute;inset:0;display:block;--preview-bg:#fafbfc;--preview-panel:#eff3f9;--preview-row:#e6ecf5;--preview-ink:#14171d;--preview-muted:#59677b;--preview-edge:#dce3ed;background:var(--preview-bg)}
+.cc-preview-layer{position:absolute;inset:0;display:block;--preview-bg:#fafbfc;--preview-panel:#eeeff2;--preview-row:#e5e7eb;--preview-ink:#14171d;--preview-muted:#585e69;--preview-edge:#d5d8de;background:var(--preview-bg)}
 .cc-preview-layer.tone-dark{--preview-bg:#101012;--preview-panel:#18181b;--preview-row:#252529;--preview-ink:#f5f5f5;--preview-muted:#a0a0a6;--preview-edge:#34343a}
 .cc-preview-layer.tone-oled{--preview-bg:#000;--preview-panel:#141414;--preview-row:#242424;--preview-ink:#f4f4f4;--preview-muted:#b1b1b5;--preview-edge:#363638}
-.cc-preview-layer.tone-liquid-glass{--preview-bg:#202225;--preview-panel:#2d3034;--preview-row:#42454a;--preview-ink:#f3f3f5;--preview-muted:#b9bec5;--preview-edge:#686e76}
+.cc-preview-layer.tone-liquid-glass{--preview-bg:#18191b;--preview-panel:#222326;--preview-row:#343538;--preview-ink:#f6f6f7;--preview-muted:#d2d3d5;--preview-edge:#717276}
 .cc-preview-layer.tone-seasonal{--preview-bg:var(--season-base,#20384d);--preview-panel:color-mix(in srgb,var(--season-base,#20384d) 88%,var(--season-glow,#83a6bb));--preview-row:color-mix(in srgb,var(--preview-panel) 80%,var(--season-glow,#83a6bb));--preview-ink:#f3f3f5;--preview-muted:#c5d5e0;--preview-edge:var(--season-glow,#83a6bb)}
 .preview-system .tone-dark{clip-path:inset(0 0 0 50%)}
 /* Percent geometry keeps recognisable hierarchy at every supported UI scale.
@@ -42,15 +42,15 @@ function accents(tone){const {color,foreground}=accentPalette(props.accent,tone=
 .cc-preview-build>b{left:4%;top:16%;width:18%;aspect-ratio:1;background:var(--preview-accent);border-radius:.13rem}
 .cc-preview-build>.cc-preview-name{left:27%;top:27%;width:35%;height:12%;background:var(--preview-ink)}
 .cc-preview-build>.cc-preview-meta{left:27%;top:59%;width:28%;height:10%;background:var(--preview-muted)}
-.cc-preview-build>strong{right:4%;top:22%;bottom:22%;width:23%;background:var(--preview-accent)}
-.cc-preview-build>strong::after{content:'';position:absolute;left:43%;top:30%;width:0;height:0;border-block:.10rem solid transparent;border-inline-start:.14rem solid var(--preview-on-accent)}
+.cc-preview-build>strong{right:4%;top:22%;bottom:22%;width:23%;background:#101012;border-radius:1rem;box-shadow:0 1px 2px var(--preview-accent)}
+.cc-preview-build>strong::after{content:'';position:absolute;left:43%;top:30%;width:0;height:0;border-block:.10rem solid transparent;border-inline-start:.14rem solid #fff}
 .cc-preview-command{height:9%}
 .cc-preview-command.command-first{top:68%}.cc-preview-command.command-next{top:79%}
 .cc-preview-command>b{left:4%;height:73%;width:8%;background:var(--preview-muted);opacity:.7}
 .cc-preview-command>em{left:18%;top:28%;width:51%;height:42%;background:var(--preview-ink);opacity:.7}
 .cc-preview-command.command-next>em{width:36%}
 .cc-preview-footer{top:92%;height:4%;background:var(--preview-edge);opacity:.75}
-.tone-liquid-glass .cc-preview-window{box-shadow:0 0 0 .8px var(--preview-edge),inset 0 1px 0 #ffffff35,0 1px 3px #0003}
+.tone-liquid-glass .cc-preview-window{box-shadow:0 0 0 .8px var(--preview-edge),inset 0 2px 6px -4px #ffffff28,0 1px 3px #0003}
 .cc-theme-choice:has(input:checked) .cc-theme-thumb{outline:2px solid var(--pc-selection-mark,var(--cc-focus));outline-offset:2px}
 @media(prefers-reduced-motion:no-preference){
  html[data-motion=full]:not([data-paused=true]) .cc-theme-thumb{outline:2px solid transparent;outline-offset:2px;transition:outline-color var(--pc-motion-hover,120ms) var(--pc-motion-ease,ease-out)}

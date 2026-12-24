@@ -1,5 +1,5 @@
-// A native resize is a consequence of changing window family, not a render side effect.
-// At startup the native owner already restored its saved Command Center geometry.
+// Families select native chrome only. Route changes never own geometry;
+// the single main window retains its user size, position, snap and maximize state.
 export const windowFamily = name => ['home','friends','tasks'].includes(name) ? 'command' : name === 'library' ? 'library' : name === 'settings' ? 'settings' : 'workspace'
 export function familyRequests(apply, report = () => {}) {
  let current='command',requested='command',pending=null

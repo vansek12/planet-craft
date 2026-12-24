@@ -2,7 +2,7 @@
    'opaque' is the default until the native compositor confirms a supported effect. */
 .shell.pc-shell.in-stage{grid-template-columns:minmax(0,1fr);grid-template-rows:34px minmax(0,1fr);--top-bar-height:34px;background:var(--pc-stage)}
 .pc-shell.shell.in-stage .titlebar{grid-area:1/1/2/-1;position:relative;background:transparent;border:none;padding-left:9px;min-height:0;z-index:32}
-.pc-shell.in-stage .tb-left{gap:4px;align-self:stretch}.pc-shell.in-stage .tb-right{gap:2px}.pc-shell.in-stage .win-btn{height:34px;width:42px}
+.pc-shell.in-stage .tb-left{gap:4px;align-self:stretch}.pc-shell.in-stage .tb-right{gap:2px}
 .pc-shell .pc-nav-trigger{height:26px;display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:5px;color:var(--pc-muted)}.pc-nav-trigger img{width:18px;height:18px;object-fit:contain}.pc-nav-trigger:hover,.pc-nav-trigger[aria-expanded=true]{background:var(--pc-inset)}
 .pc-centered-title{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;line-height:1;font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--color-contrast)}
 .pc-shell.shell.in-stage .contents,.pc-shell.shell.in-stage .contents.hide-sb{grid-area:2/1/3/-1;background:transparent}
@@ -68,3 +68,43 @@
 .pc-shell.shell.in-library .lib-panes{height:auto;max-height:none;min-height:0;flex:1}
 @media(max-width:520px){.pc-shell.shell.in-command .titlebar .win-btn{width:24px}.pc-shell.shell.in-command .cmd-head{padding-left:54px;padding-right:86px}.pc-shell.shell .cmd-results{padding-inline:8px}}
 @media(forced-colors:active){.pc-shell .cmd-action-panel{background:Canvas;border-color:CanvasText}.cmd-actions-item[aria-selected=true]{background:Highlight;color:HighlightText}}
+
+/* Only the host paints Glass Base. Stacking the same alpha at shell, page
+   and scrollport levels makes an otherwise working Acrylic window opaque.
+   Keep the in-app user wallpaper path and other themes' normal canvases. */
+@media (forced-colors:none) and (prefers-contrast:no-preference) and (prefers-reduced-transparency:no-preference) {
+  html[data-theme=liquid-glass][data-material=acrylic]:not([data-transparency=off])
+  .pc-shell.in-stage:not(:has(>.pc-saved-wallpaper)) :is(.cat-stage>.cat-surface,.lib-surface[data-pc-immersive-frame],.page.instance-page){
+    background:transparent;
+  }
+}
+@media (forced-colors:none) {
+  /* No backdrop filters or pseudo-elements per result. Only the already
+     distinct surfaces gain their material; list and gallery rows stay flat. */
+  html[data-theme=liquid-glass] .pc-shell :is(.cc-search,.cat-filters .input,.pc-context-panel .input){
+    background-color:var(--pc-glass-surface);border-color:var(--pc-glass-surface-edge);
+    box-shadow:var(--pc-glass-surface-shadow);
+  }
+  html[data-theme=liquid-glass] .pc-shell .home-resume {--cmd-plane:var(--pc-glass-surface);}
+  html[data-theme=liquid-glass] .ws-gallery[data-pc-catalog-view=cards] .ws-row{
+    background-color:var(--pc-glass-surface);box-shadow:var(--pc-glass-surface-shadow);
+  }
+}
+
+@media (forced-colors:none) {
+  /* Raycast's search is the first plane of the window, not a nested outlined
+     textbox. Focus still has a visible cue and caret; a continuous divider
+     separates results without adding a capsule or a duplicate light outline. */
+  html[data-theme=liquid-glass] .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay) > .cmd-head {
+    border:0;
+    box-shadow:inset 0 -1px 0 var(--pc-glass-surface-edge);
+    background:none;
+  }
+  html[data-theme=liquid-glass] .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after {
+    inset:0;border-radius:0;box-shadow:none;
+    background:color-mix(in srgb,var(--pc-ink) 3%,transparent);
+  }
+  html[data-theme=liquid-glass] .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay) > .cmd-head:has(input:focus-visible) {
+    box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--pc-focus-visible) 58%,transparent);
+  }
+}

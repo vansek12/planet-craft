@@ -6,22 +6,24 @@
  * restricted to the small area beneath the capsule. No JS or extra DOM.
  */
 :root {
-  --pc-chromatic-edge-opacity:.56;
-  --pc-chromatic-haze-opacity:.48;
-  --pc-chromatic-glow-outline:color-mix(in srgb,var(--pc-control-outline,#93939b) 88%,#101012);
+  --pc-chromatic-edge-opacity:.68;
+  --pc-chromatic-haze-opacity:.54;
+  --pc-chromatic-glow-outline:color-mix(in srgb,var(--pc-control-outline,#93939b) 60%,#151518);
 }
 :root[data-theme="light"] {
-  --pc-chromatic-edge-opacity:.52;
-  --pc-chromatic-haze-opacity:.32;
-  --pc-chromatic-glow-outline:#2b2b30;
+  --pc-chromatic-edge-opacity:.64;
+  --pc-chromatic-haze-opacity:.40;
+  --pc-chromatic-glow-outline:#34343b;
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand) {
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand) {
   --cg-edge-strength:var(--pc-chromatic-edge-opacity);
   --cg-haze-strength:var(--pc-chromatic-haze-opacity);
+  --cg-edge-power:clamp(0,calc(var(--cg-edge-strength) * var(--pc-effect-intensity,1)),.94);
+  --cg-haze-power:clamp(0,calc(var(--cg-haze-strength) * var(--pc-effect-intensity,1)),.78);
   --cg-haze-scale:1;
   --cg-edge-scale:1;
   --cg-outline:var(--pc-chromatic-glow-outline);
-  --cg-spectrum:linear-gradient(90deg,transparent 1%,#efb87a 15%,#f2d89b 24%,#77d5da 40%,#91adf2 54%,#b5a2eb 68%,#ee9bc7 82%,#eac58a 94%,transparent 100%);
+  --cg-spectrum:linear-gradient(90deg,transparent 2%,#e4ad73 16%,#efc998 29%,#8cdae1 45%,#8faef1 60%,#b9a2e9 74%,#dfa0c5 89%,transparent 100%);
   position:relative;
   isolation:isolate;
   overflow:visible;
@@ -29,7 +31,7 @@ html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary
   color:var(--pc-chromatic-ink,#fff);
   border:1px solid var(--cg-outline);
   border-radius:999px;
-  box-shadow:inset 0 1px 0 rgb(255 255 255 / .045);
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .055),0 2px 6px rgb(0 0 0 / .16);
   filter:none;
 }
 /* The narrow bottom rim is intentionally not an outline around the button. */
@@ -40,55 +42,59 @@ html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary
   user-select:none;
   z-index:-1;
   border-radius:100%;
-  background:var(--cg-spectrum) 50% 50% / 128% 100% no-repeat;
+  background:var(--cg-spectrum) 50% 50% / 140% 100% no-repeat;
   transform-origin:center;
 }
 .pc-chromatic-play::before {
-  inset-inline:12%;
-  inset-block-end:-1px;
-  block-size:1.75px;
-  opacity:var(--cg-edge-strength);
+  inset-inline:13%;
+  inset-block-end:-1.6px;
+  block-size:2px;
+  filter:blur(.6px);
+  mask-image:radial-gradient(ellipse at center,#000 22%,#000 55%,transparent 92%);
+  opacity:var(--cg-edge-power);
   transform:scaleX(var(--cg-edge-scale));
 }
 .pc-chromatic-play::after {
-  inset-inline:10%;
-  inset-block-end:-5px;
-  block-size:7px;
-  filter:blur(4px);
-  opacity:var(--cg-haze-strength);
+  inset-inline:9%;
+  inset-block-end:-5.5px;
+  block-size:8.5px;
+  filter:blur(5.5px);
+  opacity:var(--cg-haze-power);
   transform:scale(var(--cg-edge-scale),var(--cg-haze-scale));
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
-  --cg-edge-strength:.72;
-  --cg-haze-strength:.67;
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
+  --cg-edge-strength:.78;
+  --cg-haze-strength:.66;
+  --cg-edge-scale:1.025;
+  --cg-haze-scale:1.06;
   background:var(--pc-chromatic-surface,#101012);
   color:var(--pc-chromatic-ink,#fff);
   border-color:var(--cg-outline);
-  box-shadow:inset 0 1px 0 rgb(255 255 255 / .10);
+  box-shadow:inset 0 1px 0 rgb(255 255 255 / .10),0 2px 7px rgb(0 0 0 / .18);
   filter:none;
 }
-:root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
-  --cg-haze-strength:.46;
+:root[data-theme="light"] body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):hover:not(:disabled) {
+  --cg-haze-strength:.54;
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
-  --cg-edge-strength:.8;
-  --cg-haze-strength:.75;
-  --cg-edge-scale:.78;
-  --cg-haze-scale:.68;
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
+  --cg-edge-strength:.82;
+  --cg-haze-strength:.63;
+  --cg-edge-scale:.86;
+  --cg-haze-scale:.72;
   background:var(--pc-chromatic-surface,#101012);
   color:var(--pc-chromatic-ink,#fff);
   border-color:var(--cg-outline);
   box-shadow:inset 0 1px 2px rgb(0 0 0 / .55);
   filter:none;
 }
-:root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
-  --cg-haze-strength:.56;
+:root[data-theme="light"] body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):active:not(:disabled) {
+  --cg-haze-strength:.50;
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
   outline:2px solid var(--pc-focus-visible,#a0a0a6);
   outline-offset:2px;
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
   background:var(--pc-fill-control,#252529);
   color:var(--pc-ink-muted,#a0a0a6);
   border-color:var(--pc-stroke-edge,#45454a);
@@ -100,7 +106,7 @@ html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary
   display:none;
   animation:none;
 }
-html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is([aria-invalid="true"],[data-launch-phase="failed"]) {
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is([aria-invalid="true"],[data-launch-phase="failed"]) {
   --cg-outline:var(--pc-danger-ink,#d08083);
 }
 /* Existing keyboard hint belongs to the actual capsule; do not make the glyph
@@ -115,12 +121,12 @@ html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
  * When paused/off/reduced, the same composition remains visible and static. */
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
   html[data-motion="full"]:not([data-paused="true"],[data-effects-paused="true"]) .pc-chromatic-play:not(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::before {
-    animation:pc-chromatic-drift 15s ease-in-out infinite alternate;
-    transition:opacity 220ms ease-out,transform 220ms cubic-bezier(.2,.8,.2,1);
+    animation:pc-chromatic-drift calc(19s / var(--pc-effect-speed,1)) ease-in-out infinite alternate;
+    transition:transform 220ms cubic-bezier(.2,.8,.2,1);
   }
   html[data-motion="full"]:not([data-paused="true"],[data-effects-paused="true"]) .pc-chromatic-play:not(:disabled,[aria-disabled="true"],[aria-busy="true"],[aria-invalid="true"],[data-launch-phase="failed"],[data-launch-phase="cancelled"],[data-launch-phase="checking"],[data-launch-phase="preparing"],[data-launch-phase="starting"],[data-launch-phase="stopping"],[data-launch-phase="running"])::after {
-    animation:pc-chromatic-drift 19s ease-in-out -7s infinite alternate-reverse;
-    transition:opacity 260ms ease-out,transform 240ms cubic-bezier(.2,.8,.2,1);
+    animation:pc-chromatic-drift calc(23s / var(--pc-effect-speed,1)) ease-in-out -7s infinite alternate-reverse;
+    transition:transform 240ms cubic-bezier(.2,.8,.2,1);
   }
 }
 @keyframes pc-chromatic-drift {
@@ -130,9 +136,9 @@ html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
   100% {background-position:80% 50%;}
 }
 @media (forced-colors:active) {
-  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:enabled,:disabled),
-  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled),
-  :root[data-theme="light"] body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled) {
+  html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:enabled,:disabled),
+  html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled),
+  :root[data-theme="light"] body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:hover,:active):not(:disabled) {
     forced-color-adjust:auto;
     color:ButtonText;
     background:ButtonFace;
@@ -140,11 +146,11 @@ html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
     box-shadow:none;
     filter:none;
   }
-  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
+  html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):is(:disabled,[aria-disabled="true"],[aria-busy="true"]) {
     color:GrayText;
     border-color:GrayText;
   }
-  html body .pc-shell.shell .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
+  html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand):focus-visible {
     outline-color:Highlight;
   }
   .pc-chromatic-play::before,.pc-chromatic-play::after {
@@ -156,4 +162,12 @@ html body .pc-shell .pc-chromatic-play:not(:disabled) .pc-keycap {
     color:ButtonText;
     border-color:ButtonText;
   }
+}
+
+/* Independent decoration preference; the black, accessible Play capsule remains.
+ * Hidden pseudo-elements also stop their animation/compositing work. */
+html[data-pc-play-glow="off"] .pc-chromatic-play::before,
+html[data-pc-play-glow="off"] .pc-chromatic-play::after {display:none!important;animation:none!important;transition:none!important;}
+@media (prefers-contrast:more) {
+  .pc-chromatic-play::before,.pc-chromatic-play::after {display:none!important;animation:none!important;transition:none!important;}
 }

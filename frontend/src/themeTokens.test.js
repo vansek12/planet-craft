@@ -25,7 +25,7 @@ function matchesAttr(s,a){
 function state(theme,material='opaque',transparency='off',matte='.12',accent){
  const attrs={theme,material,transparency},values=new Map([['--glass-matte',matte]])
  canonical.walkRules(r=>{
-   if(r.parent.type==='atrule'&&r.parent.params!=='(forced-colors:none)')return
+   if(r.parent.type==='atrule'&&!['(forced-colors:none)','(forced-colors:none) and (prefers-contrast:no-preference) and (prefers-reduced-transparency:no-preference)'].includes(r.parent.params))return
    if(!r.selectors.some(s=>matches(s,attrs)))return
    r.walkDecls(d=>{if(d.prop.startsWith('--'))values.set(d.prop,d.value)})
  })
@@ -99,11 +99,11 @@ test('Graphite/Guardbase actual identity palette and light semantic status inks 
  assert.equal(dark('--pc-command-ink'),'#f5f5f5')
  assert.equal(dark('--pc-command-quiet'),'#a0a0a6')
  assert.equal(light('--pc-command-window'),'#fafbfc')
- assert.equal(light('--pc-command-plane'),'#eff3f9')
+ assert.equal(light('--pc-command-plane'),'#eeeff2')
  assert.equal(light('--pc-solid-settings'),'#fafbfc')
  assert.equal(light('--pc-solid-work-base'),'#fafbfc')
- assert.equal(light('--pc-solid-sidebar'),'#eff3f9')
- assert.equal(light('--pc-stroke-subtle'),'#dce3ed')
+ assert.equal(light('--pc-solid-sidebar'),'#eeeff2')
+ assert.equal(light('--pc-stroke-subtle'),'#d5d8de')
  assert.equal(light('--pc-command-ink'),'#14171d')
  for(const get of [dark,light]){
   assert.equal(get('--color-brand'),'#3975dc')

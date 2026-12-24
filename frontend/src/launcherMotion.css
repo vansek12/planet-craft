@@ -9,12 +9,16 @@
    approved overlay caption instead of adding a second title bar or nested frame. */
 .pc-shell.shell.in-control{grid-template-rows:0 minmax(0,1fr)}
 .pc-shell.shell.in-control .cc-frame{grid-area:1/1/-1/-1}
-.pc-shell.shell.in-control .titlebar{position:absolute;inset:0 0 auto;grid-area:1/1/-1/-1;height:30px;min-height:0;background:transparent;border:0;padding:0 2px 0 7px;pointer-events:none;z-index:32}
-.pc-shell.shell.in-control .titlebar .tb-left{height:22px;align-self:flex-start;align-items:center;gap:3px;pointer-events:none}
-.pc-shell.shell.in-control .titlebar .tb-right{height:30px;align-self:flex-start;pointer-events:none}
+.pc-shell.shell.in-control .titlebar{position:absolute;inset:0 0 auto;grid-area:1/1/-1/-1;height:var(--cc-header-height,3.1rem);min-height:0;background:transparent;border:0;padding:0 .3rem 0 .45rem;pointer-events:none;z-index:32;align-items:center}
+.pc-shell.shell.in-control .titlebar .tb-left{height:100%;align-self:center;align-items:center;gap:0;pointer-events:none}
+.pc-shell.shell.in-control .titlebar .tb-right{height:100%;align-self:center;align-items:center;pointer-events:none}
 .pc-shell.shell.in-control .titlebar :is(button,.win-controls){pointer-events:auto}
-.pc-shell.shell.in-control .titlebar .tb-left button{height:22px;min-height:0;padding:1px 5px}
-.pc-shell.shell.in-control .titlebar .win-controls,.pc-shell.shell.in-control .titlebar .win-controls button{height:30px}
+.pc-shell.shell.in-control .titlebar .tb-left .pc-nav-trigger{height:2rem;width:2.15rem;min-height:0;padding:0;gap:1px;justify-content:center;flex:none}
+.pc-shell.shell.in-control .titlebar .tb-left .pc-nav-trigger img{width:1.04rem;height:1.04rem}
+.pc-shell.shell.in-control .titlebar .tb-left .pc-nav-trigger svg{width:.56rem}
+.pc-shell.shell.in-control .titlebar .tb-left .tb-logo{display:none}
+.pc-shell.shell.in-control .titlebar .win-controls{height:2rem;align-items:center}
+.pc-shell.shell.in-control .navbar.pc-app-menu{top:calc(var(--cc-header-height,3.1rem) - .2rem)}
 .pc-shell.shell.in-control .navbar.pc-app-menu{align-items:stretch;padding:6px;max-width:calc(100vw - 20px)}
 .pc-shell.shell.in-control .navbar.pc-app-menu .nav-btn{justify-content:flex-start;padding:5px 8px;min-height:31px}
 .pc-shell.shell.in-control .navbar.pc-app-menu .nav-btn span{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
@@ -58,19 +62,16 @@ html[data-paused=true] .pc-shell .ts-name .bar-fill{transition:none!important}
 /* Existing outgoing Vue DOM is paint-only and out of flow for a short leave.
    The new route mounts at once and remains the only interactive view. */
 .pc-shell .pc-quick-source {
-  position:absolute!important;inset:auto!important;top:0!important;left:0!important;
+  position:absolute!important;inset:auto!important;top:var(--pc-source-y,0px)!important;left:var(--pc-source-x,0px)!important;
   width:var(--pc-source-w)!important;height:var(--pc-source-h)!important;
   max-width:none!important;max-height:none!important;margin:0!important;z-index:28;
   pointer-events:none!important;overflow:hidden!important;
 }
-/* The old native client stays centred while the real HWND grows. The
-   opening frame stays anchored to the row in this actual retained Home. */
-.pc-shell .pc-quick-source.pc-quick-home-source {
-  top:50%!important;left:50%!important;transform:translate(-50%,-50%);
-}
+/* Retained Home uses measured offsets in its original client coordinate
+   system, adjusted only if the physical client resizes during transition. */
 /* A translated page is paint, not new scrollable layout. Restrict only the
    temporary outer stage, leaving real inner list scrollports untouched.
-   Pointer/wheel/keyboard cancel removes this marker before normal input. */
+   The retained pages and clip paths do not change the natural layout. */
 .pc-shell[data-pc-quick-active],
 .pc-shell[data-pc-quick-active] > .contents,
 .pc-shell[data-pc-quick-active] .viewport.pc-view-switch,

@@ -4,7 +4,7 @@
 import {ref,watch,useId} from 'vue'
 import {normalizeHex} from './controlColor.js'
 import {plainControlKey} from './controlFieldUtils.js'
-const props=defineProps({modelValue:{type:String,required:true},lang:{type:String,default:'ru'},resetRevision:{type:Number,default:0}})
+const props=defineProps({modelValue:{type:String,required:true},lang:{type:String,default:'ru'},resetRevision:{type:Number,default:0},label:{type:String,default:'HEX'}})
 const emit=defineEmits(['update:modelValue'])
 const id=useId(),draft=ref(props.modelValue),invalid=ref(false)
 function restore(){draft.value=props.modelValue;invalid.value=false}
@@ -31,7 +31,7 @@ function key(e){
 </script>
 <template>
  <div class="cc-accent-hex-wrap">
-  <input class="input accent-hex" type="text" maxlength="7" aria-label="HEX" spellcheck="false" autocomplete="off" :aria-invalid="invalid" :aria-describedby="invalid?id:undefined"
+  <input class="input accent-hex" type="text" maxlength="7" :aria-label="label" spellcheck="false" autocomplete="off" :aria-invalid="invalid" :aria-describedby="invalid?id:undefined"
      :value="draft" @input="input($event.target.value)" @blur="commit" @keydown="key"/>
   <small v-if="invalid" :id="id" class="cc-accent-hex-error" role="alert">{{lang==='ru'?'6 знаков HEX':'6 HEX digits'}}</small>
  </div>
