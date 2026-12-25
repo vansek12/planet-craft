@@ -39,7 +39,7 @@ function userSummary(db,online,login){
 }
 function packSummary(index,p){return {id:p.id,name:safeText(p.name,48),version:p.version,loader:p.loader,owner:safeText(p.owner,24),memberCount:p.members.length,revision:p.revision,lastSyncedAt:safeNumber(p.history[0]?.timestamp),frozen:A.moderation(index,'pack',p.id),snapshotIndexed:p.revision>0,expectedRevision:A.revision(index,'pack',p.id)};}
 function versionCounts(index){const counts=new Map();for(const p of Object.values(index.packs))counts.set(p.version,(counts.get(p.version)||0)+1);return [...counts].map(([version,count])=>({version,count})).sort((a,b)=>b.count-a.count||a.version.localeCompare(b.version));}
-function createAdminHandlers({getDb,getOnline,socialAvailable,getPackIndex,inspectPack,commitSocial,commitPack,redisStatus,healthState,diagnostics,clock=Date.now}){
+function createAdminHandlers({websiteSummary,getDb,getOnline,socialAvailable,getPackIndex,inspectPack,commitSocial,commitPack,redisStatus,healthState,diagnostics,clock=Date.now}){
   const social=()=>{if(!socialAvailable())throw A.unavailable();return getDb()};
   const pack=async()=>{const index=await getPackIndex();if(!index)throw A.unavailable();return index;};
   const maybePack=async()=>{try{return await pack()}catch{return null}};
@@ -73,6 +73,11 @@ function createAdminHandlers({getDb,getOnline,socialAvailable,getPackIndex,inspe
     'server/status':async body=>{A.shape(body,[]);const health=healthState();return {status:'online',ready:health.ready,persistent:health.persistent,...diagnostics.readings(),onlineNow:getOnline().size,redis:await redisStatus(),blob:health.blob};},
     'server/logs':body=>diagnostics.logs(body),
     'analytics':async body=>{
+      // Same signed read scope, fixed payload, no account/pack reads on this branch.
+      if(body?.source==='website'){
+        A.shape(body,['source']);
+        return websiteSummary ? websiteSummary() : {kind:'website-pageviews-v1',status:'unavailable'};
+      }
       A.shape(body,[]);const db=socialAvailable()?getDb():null,index=await maybePack(),online=getOnline(),now=clock();
       const users=db?Object.entries(db.users):[],active=(period)=>db?users.filter(([login,u])=>online.has(login)||(safeNumber(u.lastSeen)!==null&&u.lastSeen>=now-period)).length:null;
       const accountTypes=db?{offline:users.filter(([,u])=>u.accountType!=='elyby').length,elyby:users.filter(([,u])=>u.accountType==='elyby').length}:null;

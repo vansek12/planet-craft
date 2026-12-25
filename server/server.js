@@ -9,6 +9,7 @@ const admin=require('./admin-state');
 const adminHttp=require('./admin');
 const adminRuntime=require('./admin-runtime');
 const telemetry=require('./admin-telemetry');
+const websiteViewsModule=require('./website-views');
 const diagnostics=adminRuntime.makeDiagnostics();
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8787;
@@ -381,7 +382,8 @@ async function redisStatus(){
   redisCheck={status,roundTripMs,checkedAt:Date.now()};return redisCheck;
  })().finally(()=>{redisProbe=null});return redisProbe;
 }
-const adminServices=adminRuntime.createAdminHandlers({getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});
+const websiteViews=websiteViewsModule.createWebsiteViews({redis:websiteViewsModule.redisTransport(UPSTASH_URL,UPSTASH_TOKEN)});
+const adminServices=adminRuntime.createAdminHandlers({websiteSummary:websiteViews.summary,getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});
 const adminRouter=adminHttp.createAdminRouter({keyConfig:process.env.PC_ADMIN_PUBLIC_KEYS,handlers:adminServices.handlers,onError:(code,status)=>diagnostics.record(status>=500?'error':'warn','admin',code,{status})});
 // Public clients only need feature flags. Coalesce/cache the private Blob metadata
 // lookup, so an unauthenticated GET flood cannot spend one provider read per call.
@@ -414,6 +416,7 @@ async function telemetryHttp(req,res){
  }catch(e){adminHttp.sendJson(res,e instanceof admin.AdminError?e.status:503,{error:e instanceof admin.AdminError?'TELEMETRY_INVALID':'TELEMETRY_UNAVAILABLE'})}
 }
 const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
+  if(req.url===websiteViewsModule.PATH){void websiteViews.http(req,res);return;}
   diagnostics.observeHttp(req,res);
   if(req.url.startsWith('/admin/')){void adminRouter.http(req,res);return;}
   if(req.url==='/api/features'){
