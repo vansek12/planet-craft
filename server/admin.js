@@ -6,7 +6,10 @@ const PREFIX='/admin/v1/';
 const scopesAllowed=new Set(['read','moderate','flags']);
 const READ=new Set(['identity','users/list','users/detail','packs/list','packs/detail','flags/list','server/status','server/logs','analytics','audit/list']);
 const ACTIONS=new Set(['actions/prepare','actions/commit']);
-const PATHS=new Set([...READ,...ACTIONS].map(x=>PREFIX+x));
+const SUPPORT_PUBLIC=new Set(['support/stats','support/settings']);
+const SUPPORT_PRIVATE=new Set(['support/list','support/detail','support/attachment','support/prepare','support/commit']);
+const SUPPORT_WRITES=new Set(['support/prepare','support/commit']);
+const PATHS=new Set([...READ,...ACTIONS,...SUPPORT_PUBLIC,...SUPPORT_PRIVATE].map(x=>PREFIX+x));
 const NONCE=/^[A-Za-z0-9_-]{43}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const SIG=/^[A-Za-z0-9+/]{86}==$/;
@@ -129,8 +132,11 @@ function createAdminRouter({keyConfig,handlers,clock=Date.now,monotonicClock=()=
       if(route==='identity'){A.shape(body,[]);sendJson(res,200,identity);return;}
       if(route==='actions/prepare'){sendJson(res,200,await prepare(identity,body));return;}
       if(route==='actions/commit'){sendJson(res,200,await commit(identity,body));return;}
-      requireScope(identity,'read');const method=handlers[route];if(typeof method!=='function')throw new A.AdminError(503,'ADMIN_UNAVAILABLE');
-      sendJson(res,200,await method(body));
+      requireScope(identity,'read');
+      if(SUPPORT_PRIVATE.has(route))requireScope(identity,'moderate');
+      if(SUPPORT_WRITES.has(route))authLimit(identity.keyId,true);
+      const method=handlers[route];if(typeof method!=='function')throw new A.AdminError(503,'ADMIN_UNAVAILABLE');
+      sendJson(res,200,await method(body,identity));
     }catch(error){
       const known=error instanceof A.AdminError;const status=known?error.status:503,code=known?error.code:'ADMIN_STORAGE_UNAVAILABLE';
       onError(code,status);sendJson(res,status,{error:code});

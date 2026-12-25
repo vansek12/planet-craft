@@ -39,7 +39,7 @@ function userSummary(db,online,login){
 }
 function packSummary(index,p){return {id:p.id,name:safeText(p.name,48),version:p.version,loader:p.loader,owner:safeText(p.owner,24),memberCount:p.members.length,revision:p.revision,lastSyncedAt:safeNumber(p.history[0]?.timestamp),frozen:A.moderation(index,'pack',p.id),snapshotIndexed:p.revision>0,expectedRevision:A.revision(index,'pack',p.id)};}
 function versionCounts(index){const counts=new Map();for(const p of Object.values(index.packs))counts.set(p.version,(counts.get(p.version)||0)+1);return [...counts].map(([version,count])=>({version,count})).sort((a,b)=>b.count-a.count||a.version.localeCompare(b.version));}
-function createAdminHandlers({websiteSummary,getDb,getOnline,socialAvailable,getPackIndex,inspectPack,commitSocial,commitPack,redisStatus,healthState,diagnostics,clock=Date.now}){
+function createAdminHandlers({websiteSummary,supportAudit,getDb,getOnline,socialAvailable,getPackIndex,inspectPack,commitSocial,commitPack,redisStatus,healthState,diagnostics,clock=Date.now}){
   const social=()=>{if(!socialAvailable())throw A.unavailable();return getDb()};
   const pack=async()=>{const index=await getPackIndex();if(!index)throw A.unavailable();return index;};
   const maybePack=async()=>{try{return await pack()}catch{return null}};
@@ -85,10 +85,12 @@ function createAdminHandlers({websiteSummary,getDb,getOnline,socialAvailable,get
       return {registered:db?users.length:null,onlineNow:online.size,active24h:active(86400000),active7d:active(7*86400000),accountTypes,sharedPackVersions:index?versionCounts(index):null,...t,gameSpawns:null};
     },
     'audit/list':async body=>{
-      A.shape(body,['cursor','limit','kind']);if(body.kind!==undefined&&!['user.block','user.unblock','pack.freeze','pack.unfreeze','flag.set'].includes(body.kind))throw A.invalid();
-      const db=socialAvailable()?getDb():null,index=await maybePack();const entries=[...(db?A.state(db,'social').audit:[]),...(index?A.state(index,'pack').audit:[])].filter(x=>!body.kind||x.kind===body.kind).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
+      A.shape(body,['cursor','limit','kind']);if(body.kind!==undefined&&!['user.block','user.unblock','pack.freeze','pack.unfreeze','flag.set','support.reply','support.update','support.settings','support.setup'].includes(body.kind))throw A.invalid();
+      const db=socialAvailable()?getDb():null,index=await maybePack();let support=null;
+      if(supportAudit){try{support=await supportAudit();}catch{}}
+      const entries=[...(db?A.state(db,'social').audit:[]),...(index?A.state(index,'pack').audit:[]),...(support||[])].filter(x=>!body.kind||x.kind===body.kind).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
       const safe=entries.map(e=>({id:e.id,at:e.at,actorKeyId:e.actorKeyId,kind:e.kind,target:e.target,reason:A.displayReason(e.reason),before:e.before,after:e.after,outcome:e.outcome,store:e.store}));
-      return {...A.paginate(safe,body),available:{social:Boolean(db),packs:Boolean(index)}};
+      return {...A.paginate(safe,body),available:{social:Boolean(db),packs:Boolean(index),...(supportAudit?{support:Array.isArray(support)}:{})}};
     },
     previewAction:async action=>A.previewAction(action.store==='social'?social():await pack(),action),
     commitAction:async(action,keyId,id,now)=>action.store==='social'?commitSocial(action,keyId,id,now):commitPack(action,keyId,id,now),

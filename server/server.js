@@ -10,6 +10,8 @@ const adminHttp=require('./admin');
 const adminRuntime=require('./admin-runtime');
 const telemetry=require('./admin-telemetry');
 const websiteViewsModule=require('./website-views');
+const supportCore=require('./support-core');
+const supportTelegram=require('./support-telegram');
 const diagnostics=adminRuntime.makeDiagnostics();
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8787;
@@ -382,9 +384,13 @@ async function redisStatus(){
   redisCheck={status,roundTripMs,checkedAt:Date.now()};return redisCheck;
  })().finally(()=>{redisProbe=null});return redisProbe;
 }
-const websiteViews=websiteViewsModule.createWebsiteViews({redis:websiteViewsModule.redisTransport(UPSTASH_URL,UPSTASH_TOKEN)});
-const adminServices=adminRuntime.createAdminHandlers({websiteSummary:websiteViews.summary,getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});
-const adminRouter=adminHttp.createAdminRouter({keyConfig:process.env.PC_ADMIN_PUBLIC_KEYS,handlers:adminServices.handlers,onError:(code,status)=>diagnostics.record(status>=500?'error':'warn','admin',code,{status})});
+const privateRedis=websiteViewsModule.redisTransport(UPSTASH_URL,UPSTASH_TOKEN);
+const websiteViews=websiteViewsModule.createWebsiteViews({redis:privateRedis});
+const supportStore=supportCore.createSupportStore({driver:supportCore.redisDriver(privateRedis)});
+const supportBot=supportTelegram.createSupportTelegram({store:supportStore,token:process.env.PC_SUPPORT_BOT_TOKEN,webhookSecret:process.env.PC_SUPPORT_WEBHOOK_SECRET,ownerChatId:process.env.PC_SUPPORT_OWNER_CHAT_ID});
+const supportHandlers=supportCore.createSupportAdmin({store:supportStore,bot:supportBot});
+const adminServices=adminRuntime.createAdminHandlers({websiteSummary:websiteViews.summary,supportAudit:supportStore.adminAudit,getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});
+const adminRouter=adminHttp.createAdminRouter({keyConfig:process.env.PC_ADMIN_PUBLIC_KEYS,handlers:{...adminServices.handlers,...supportHandlers},onError:(code,status)=>diagnostics.record(status>=500?'error':'warn','admin',code,{status})});
 // Public clients only need feature flags. Coalesce/cache the private Blob metadata
 // lookup, so an unauthenticated GET flood cannot spend one provider read per call.
 let featureCache=null,featureRequest=null,featureEpoch=0;
@@ -416,6 +422,10 @@ async function telemetryHttp(req,res){
  }catch(e){adminHttp.sendJson(res,e instanceof admin.AdminError?e.status:503,{error:e instanceof admin.AdminError?'TELEMETRY_INVALID':'TELEMETRY_UNAVAILABLE'})}
 }
 const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
+  // Exact paths only; no identifiers or incoming Telegram fields in diagnostics.
+  if(req.url===supportTelegram.PATH){void supportBot.http(req,res);return;}
+  if(req.url==='/api/support/link'){supportCore.publicLink(req,res,supportBot);return;}
+  if(req.url.startsWith('/api/support/')){adminHttp.sendJson(res,404,{error:'SUPPORT_NOT_FOUND'});return;}
   if(req.url===websiteViewsModule.PATH){void websiteViews.http(req,res);return;}
   diagnostics.observeHttp(req,res);
   if(req.url.startsWith('/admin/')){void adminRouter.http(req,res);return;}
@@ -730,6 +740,8 @@ loadRemoteDb().then(() => server.listen(PORT, process.env.HOST || undefined, () 
   // Check configured durable storage after the account DB and socket listener
   // are ready. A slow or unavailable Blob provider must never prevent Friends
   // from starting. No health-poll retry loop and no writes to legacy fallback.
+  // Read-only startup inspection; webhook registration is a confirmed admin operation.
+  if(supportBot.status().configured)void supportBot.start().catch(()=>{});
   if(blobToken)void liveBackend().catch(()=>console.error('Shared-pack startup verification failed'));
 })).catch(() => {
   console.error('Remote database unavailable or invalid. Server startup stopped to protect saved data.');
