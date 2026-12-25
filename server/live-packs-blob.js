@@ -3,6 +3,7 @@
 // Authoritative metadata lives in one small ETag-CAS index. Snapshot bytes
 // are immutable objects; nothing is visible before a successful index commit.
 const crypto=require('node:crypto');
+const admin=require('./admin-state');
 const fs=require('node:fs/promises');
 const nativeFs=require('node:fs');
 const os=require('node:os');
@@ -59,6 +60,7 @@ function validateIndex(index){
   if(!o||o.state!=='live'||o.packId!==p.id)throw unavailable();
  }
  if(Object.values(index.objects).reduce((sum,o)=>sum+o.bytes,0)>TOTAL)throw unavailable();
+ admin.validateAdmin(index,'pack');
  return index;
 }
 function encoded(index){
@@ -66,10 +68,12 @@ function encoded(index){
 }
 function getPack(index,id){if(!ID.test(id||''))throw Error('LIVE_INVALID_ID');const p=index.packs[id];if(!p)throw Error('LIVE_PACK_MISSING');return p}
 function knownHistory(p,revision){return p.history.find(h=>h.revision===revision)}
-function view(p,user,available=p.revision>0){
+function writablePack(index,p){return admin.flag(index,'pack','packWrites')&&!admin.moderation(index,'pack',p.id)}
+function requirePackFlag(index,key,p){if(!admin.flag(index,'pack',key)||(p&&admin.moderation(index,'pack',p.id)))throw Error('LIVE_FEATURE_DISABLED')}
+function view(p,user,available=p.revision>0,writable=true){
  if(!role(p,user))throw Error('LIVE_FORBIDDEN');
  return {id:p.id,name:p.name,version:p.version,loader:p.loader,revision:p.revision,role:role(p,user),owner:p.owner,
-  snapshotAvailable:available,storageWritable:true,...(p.owner===user?{invite:p.invite,members:p.members}: {})};
+  snapshotAvailable:available,storageWritable:writable,...(p.owner===user?{invite:p.invite,members:p.members}: {})};
 }
 function publicHistory(p,index){return p.history.map(({object,...h})=>({...h,bytes:index.objects[object].bytes}))}
 function growHistory(index,pack,entry){
@@ -177,8 +181,8 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    return true;
   }catch(e){if(absent(e))return false;throw providerError(e)}
  }
- function push(p,available=p.revision>0){
-  for(const u of [p.owner,...p.members.map(m=>m.login)])try{deliver(u,{t:'live_changed',pack:view(p,u,available)})}catch{}
+ function push(p,available=p.revision>0,writable=true){
+  for(const u of [p.owner,...p.members.map(m=>m.login)])try{deliver(u,{t:'live_changed',pack:view(p,u,available,writable)})}catch{}
  }
  async function reap(){
   if(cleaning)return;cleaning=true;
@@ -207,6 +211,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
     currentGuard(current);
     const existing=creation&&Object.values(index.packs).find(p=>p.owner===user&&p.creation===creation);
     if(existing)return {unchanged:true,value:{pack:existing,index}};
+    requirePackFlag(index,'packCreation');
     if(Object.keys(index.packs).length>=MAX_PACKS)throw quota();
     const p={id,invite,owner:user,members:[],revision:0,history:[],creation,name:m.name.trim().slice(0,48)||'Minecraft',version:m.version,loader:m.loader};
     index.packs[id]=p;return {value:{pack:p,index}};
@@ -214,7 +219,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    // Retrying creation is a read of the same authenticated owner's pack.
    // A valid revision number alone is not proof its archive still exists.
    const available=await hasSnapshot(index,pack);currentGuard(current);
-   return view(pack,user,available);
+   return view(pack,user,available,writablePack(index,pack));
   }
   const {index}=await readIndex(),p=getPack(index,m.id);
   if(m.t==='live_join'){
@@ -223,18 +228,20 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    const updated=await change(doc=>{
     currentGuard(current);const next=getPack(doc,p.id);
     if(next.revision!==p.revision||next.invite!==p.invite)throw conflict();
-    if(role(next,user))return {unchanged:true,value:next};
+    if(role(next,user))return {unchanged:true,value:{pack:next,index:doc}};
+    requirePackFlag(doc,'packJoin',next);
     if(next.members.length>=100)throw Error('Shared pack is full');
-    next.members.push({login:user,role:'viewer'});return {value:next};
-   });push(updated);return view(updated,user);
+    next.members.push({login:user,role:'viewer'});return {value:{pack:next,index:doc}};
+   });push(updated.pack,updated.pack.revision>0,writablePack(updated.index,updated.pack));return view(updated.pack,user,updated.pack.revision>0,writablePack(updated.index,updated.pack));
   }
   if(!role(p,user))throw Error('LIVE_FORBIDDEN');
   if(m.t==='live_status'||m.t==='live_history'){
    const available=await hasSnapshot(index,p);
-   return {...view(p,user,available),...(m.t==='live_history'?{history:publicHistory(p,index)}:{})};
+   return {...view(p,user,available,writablePack(index,p)),...(m.t==='live_history'?{history:publicHistory(p,index)}:{})};
   }
   if(p.owner!==user)throw Error('LIVE_FORBIDDEN');
   if(m.t==='live_role'){
+   requirePackFlag(index,'packWrites',p);
    if(!['viewer','editor'].includes(m.role))throw Error('Invalid pack role');
    if(!p.members.some(x=>x.login===m.login))throw Error('Invalid pack role');
    const available=await hasSnapshot(index,p);
@@ -243,18 +250,21 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
     // Availability was inspected for this exact revision, not a concurrent
     // publisher's newer head. Ask the owner to refresh instead of lying.
     if(next.revision!==p.revision)throw conflict();
+    requirePackFlag(doc,'packWrites',next);
     const member=next.members.find(x=>x.login===m.login);if(!member)throw Error('Invalid pack role');
     if(member.role===m.role)return {unchanged:true,value:next};
     member.role=m.role;return {value:next};
    });push(updated,available);return view(updated,user,available);
   }
   if(m.t==='live_rollback'){
+   requirePackFlag(index,'packWrites',p);
    const old=knownHistory(p,m.revision);
    if(m.expectedRevision!==p.revision)throw conflict();
    if(!old||m.revision===p.revision||!await hasSnapshot(index,p,m.revision))throw missing();
    const updated=await change(doc=>{
     currentGuard(current);const next=getPack(doc,p.id);
     if(next.owner!==user)throw Error('LIVE_FORBIDDEN');
+    requirePackFlag(doc,'packWrites',next);
     if(next.revision!==p.revision||Object.values(doc.objects).some(o=>o.packId===p.id&&o.state==='reserved'&&o.expires>=clock()))throw conflict();
     if(knownHistory(next,m.revision)?.object!==old.object)throw missing();
     growHistory(doc,next,{revision:next.revision+1,author:user,timestamp:clock(),object:old.object,rolledBackFrom:m.revision});
@@ -297,6 +307,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    }
    if(req.method!=='PUT'){fail(405);return}
    if(!mayWrite(p,user)){fail(403);return}
+   requirePackFlag(index,'packWrites',p);
    const bytes=Number(req.headers['content-length']);
    if(!safeInt(bytes,22)||bytes>PER_FILE){fail(413);return}
    if(uploads>=1){fail(409);return}
@@ -306,6 +317,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    await change(doc=>{
     const active=getPack(doc,id);
     if(authenticate(req.headers.authorization)!==user||!mayWrite(active,user))throw Error('LIVE_FORBIDDEN');
+    requirePackFlag(doc,'packWrites',active);
     if(active.revision!==revision||Object.values(doc.objects).some(o=>o.packId===id&&o.state==='reserved'&&o.expires>=clock()))throw conflict();
     if(Object.values(doc.objects).reduce((n,o)=>n+o.bytes,0)+bytes>TOTAL)throw quota();
     doc.objects[key]={packId:id,bytes,state:'reserved',expires:clock()+LEASE};return {value:key};
@@ -316,6 +328,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    const updated=await change(doc=>{
     const active=getPack(doc,id),o=doc.objects[key];
     if(authenticate(req.headers.authorization)!==user||!mayWrite(active,user))throw Error('LIVE_FORBIDDEN');
+    requirePackFlag(doc,'packWrites',active);
     if(active.revision!==revision||!o||o.state!=='reserved'||o.expires<=clock())throw conflict();
     Object.assign(o,{state:'live',sha256});delete o.expires;
     growHistory(doc,active,{revision:revision+1,author:user,timestamp:clock(),object:key});return {value:active};
@@ -326,7 +339,7 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
   }catch(e){
    const code=e?.message;
    if(res.headersSent){res.destroy();return}
-   fail(code==='LIVE_SERVER_LIMIT'||quotaError(e)?413:code==='LIVE_CONFLICT'?409:code==='LIVE_FORBIDDEN'?403:code==='LIVE_AUTH_REQUIRED'?401:code==='LIVE_ARCHIVE_INVALID'?422:503);
+   fail(code==='LIVE_SERVER_LIMIT'||quotaError(e)?413:code==='LIVE_CONFLICT'?409:code==='LIVE_FEATURE_DISABLED'?423:code==='LIVE_FORBIDDEN'?403:code==='LIVE_AUTH_REQUIRED'?401:code==='LIVE_ARCHIVE_INVALID'?422:503);
   }finally{
    if(reserved){
     activeLocal.delete(reserved);
@@ -339,6 +352,25 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
    await local?.cleanup();
   }
  }
- return {command,http,prepare,readIndex,change,putFile,reap,status:()=>({writable:ready,mode:ready?'private-blob':'blob-unavailable',verified:ready}),bucket};
+ // Administrative views expose only metadata via server projections. Frozen
+ // state, global pack flags and receipt are one ETag-CAS index transaction.
+ async function adminInspect(id){
+  const {index}=await readIndex();const p=index.packs[id];
+  if(!p)throw new admin.AdminError(404,'ADMIN_NOT_FOUND');
+  let headSnapshotStatus='none';
+  if(p.revision)try{headSnapshotStatus=await hasSnapshot(index,p)?'verified':'missing'}catch{headSnapshotStatus='unavailable'}
+  return {index,headSnapshotStatus};
+ }
+ async function adminCommit(action,actorKeyId,id,now){
+  // Only announce a verified existing head. The revision is bound by the
+  // prepared action and CAS; never equate a nonzero revision with usable bytes.
+  let available=false;
+  if(action.kind.startsWith('pack.')){const {index}=await readIndex();const p=index.packs[action.target];if(p)try{available=await hasSnapshot(index,p)}catch{}}
+  const result=await change(index=>({value:{receipt:admin.applyAction(index,action,actorKeyId,id,now),index}}));
+  const target=result.index.packs[action.target];
+  if(target)push(target,available,writablePack(result.index,target));
+  return result.receipt;
+ }
+ return {command,http,prepare,readIndex,adminInspect,adminCommit,change,putFile,reap,status:()=>({writable:ready,mode:ready?'private-blob':'blob-unavailable',verified:ready}),bucket};
 }
 module.exports={createBlobLive,zipShape,validateIndex,INDEX,PREFIX,PER_FILE,TOTAL};

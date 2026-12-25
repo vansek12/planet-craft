@@ -5,6 +5,11 @@ const { WebSocketServer } = require('ws');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const admin=require('./admin-state');
+const adminHttp=require('./admin');
+const adminRuntime=require('./admin-runtime');
+const telemetry=require('./admin-telemetry');
+const diagnostics=adminRuntime.makeDiagnostics();
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 8787;
 const FILE = process.env.DATA_FILE ? path.resolve(process.env.DATA_FILE) : path.join(__dirname, 'data.json');
@@ -17,6 +22,9 @@ const LOGIN_RE = /^[a-zA-Z0-9_.\-]{3,24}$/;
 
 const emptyDb=()=>({schema:2,users:{},friends:{},pending:{},inbox:{},syncs:{}});
 let db=emptyDb();
+let socialStorageHealthy=true;
+const isBlocked=(snapshot,user)=>admin.moderation(snapshot,'social',user);
+const socialFlag=(snapshot,k)=>admin.flag(snapshot,'social',k);
 function loadSnapshot(value) {
   if (value?.schema !== 2 || !value.users || typeof value.users !== 'object') throw new Error('Unsupported friends database');
   // A sparse remote snapshot must not inherit stale local contacts or inbox.
@@ -30,6 +38,7 @@ function loadSnapshot(value) {
     }
     next[field] = Object.assign(Object.create(null), next[field]);
   }
+  admin.validateAdmin(next,'social');
   db = next;
 }
 try {
@@ -154,23 +163,23 @@ function commitDb(mutate){
     const next=copyDb(),changed=mutate(next);
     if(changed===false)return {ok:true};
     const payload=JSON.stringify(next);
-    if(remoteConfigured&&!await saveRemoteDb(payload))return {ok:false};
+    if(remoteConfigured&&!await saveRemoteDb(payload)){socialStorageHealthy=false;diagnostics.record('error','storage','SOCIAL_CAS_FAILED');return {ok:false}}
     const local=await saveLocal(payload);
-    if(!remoteConfigured&&!local)return {ok:false};
-    db=next;return {ok:true};
-  }).catch(e=>({ok:false,error:e instanceof SocialReject?e.message:undefined})).finally(()=>queuedWrites--);
+    if(!remoteConfigured&&!local){socialStorageHealthy=false;diagnostics.record('error','storage','SOCIAL_LOCAL_WRITE_FAILED');return {ok:false}}
+    socialStorageHealthy=true;db=next;return {ok:true};
+  }).catch(e=>({ok:false,error:e instanceof SocialReject?e.message:undefined,adminError:e instanceof admin.AdminError?e:undefined})).finally(()=>queuedWrites--);
   writes=task.then(()=>{},()=>{});
   return task;
 }
-async function flush(login,candidate){
-  return (await commitDb(next=>{next.users[login]=candidate})).ok;
+async function flush(login,candidate,registering=false){
+  return (await commitDb(next=>{if(isBlocked(next,login)||registering&&!socialFlag(next,'socialRegistrations'))throw new SocialReject('FEATURE_DISABLED: Действие временно недоступно');next.users[login]=candidate})).ok;
 }
 // Presence remains in the online map. Batch only profile/last-seen patches,
 // never friend acceptance, share/inbox changes or a credential commit.
 const pendingProfiles=new Map();
 let socialWriteWarning=false;
 function queueProfile(user,patch){
-  const hash=db.users[user]?.h;if(!hash)return;
+  const hash=db.users[user]?.h;if(!hash||isBlocked(db,user))return;
   const old=pendingProfiles.get(user);
   pendingProfiles.set(user,{hash,patch:{...(old?.hash===hash?old.patch:{}),...patch}});
   if(!saveTimer)saveTimer=setTimeout(flushProfiles,400);
@@ -181,7 +190,7 @@ async function flushProfiles(){
   const result=await commitDb(next=>{
     let changed=false;
     for(const [user,item] of updates){
-      const target=next.users[user];if(target?.h!==item.hash)continue;
+      const target=next.users[user];if(target?.h!==item.hash||isBlocked(next,user))continue;
       const patch={...item.patch};
       if(Number.isFinite(patch.lastSeen))patch.lastSeen=Math.max(target.lastSeen||0,patch.lastSeen);
       Object.assign(target,patch);changed=true;
@@ -274,13 +283,13 @@ const packStorage=require('./live-pack-storage').createStoragePolicy({
   render:process.env.RENDER==='true',
 });
 const blobToken=String(process.env.UPSTASH_BLOB_TOKEN||'').trim();
-const publicLiveErrors=new Set(['LIVE_INVALID_ID','LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_CONFLICT','LIVE_SNAPSHOT_MISSING','LIVE_SERVER_ERROR','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT','LIVE_AUTH_REQUIRED',
+const publicLiveErrors=new Set(['LIVE_INVALID_ID','LIVE_PACK_MISSING','LIVE_FORBIDDEN','LIVE_CONFLICT','LIVE_SNAPSHOT_MISSING','LIVE_SERVER_ERROR','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT','LIVE_AUTH_REQUIRED','LIVE_FEATURE_DISABLED',
   'Invalid pack settings','Invalid share code','Shared pack is full','Only the owner can change roles','Invalid pack role','Unknown share command']);
 const authenticate=header=>{
   if(typeof header!=='string')return null;
   const match=/^Bearer ([\w.-]{3,24}):([a-f0-9]{48})$/.exec(header);
   if(!match)return null;
-  const user=key(match[1]);return db.users[user]?.h===sha(match[2])?user:null;
+  const user=key(match[1]);return !isBlocked(db,user)&&db.users[user]?.h===sha(match[2])?user:null;
 };
 const deliver=(user,message)=>{
   const client=online.get(user);if(client?.ws.readyState===1)try{client.ws.send(JSON.stringify(message))}catch{}
@@ -328,7 +337,93 @@ async function liveBackend(){
 if(!blobToken&&!packStorage.status().writable)
   console.error('Shared-pack storage unavailable: shared-pack changes are blocked until a dedicated persistent mount is verified; available existing data remains readable.');
 
+// Admin reads never initialize an empty Blob store or fall back to ephemeral
+// pack metadata; existing legacy clients retain their original fallback rules.
+async function adminPackIndex(){
+ if(!blobActive||!blobLive)throw admin.unavailable();
+ try{return (await blobLive.readIndex()).index}catch{throw admin.unavailable()}
+}
+async function adminInspectPack(id){
+ if(!blobActive||!blobLive)throw admin.unavailable();
+ try{return await blobLive.adminInspect(id)}catch(e){if(e instanceof admin.AdminError)throw e;throw admin.unavailable()}
+}
+async function commitSocialAdmin(action,actor,id,now){
+ if(!socialStorageHealthy)throw admin.unavailable();let receipt;
+ const result=await commitDb(next=>{
+  receipt=admin.applyAction(next,action,actor,id,now);
+  if(action.kind==='user.block'){
+   // Revoke normal password-backed sessions. Preserve a legacy token-only
+   // account's credential so unblocking does not strand that account forever;
+   // its HTTP and WS access is still denied throughout the block.
+   const user=next.users[action.target];if(user?.pwHash)delete user.h;
+  }
+ });
+ if(!result.ok){if(result.adminError)throw result.adminError;throw new admin.AdminError(503,'ADMIN_WRITE_UNCONFIRMED')}
+ if(action.kind==='user.block'){
+  const client=online.get(action.target);online.delete(action.target);pendingProfiles.delete(action.target);
+  if(client?.ws.readyState===1)try{client.ws.send(JSON.stringify({t:'error',msg:'Аккаунт временно заблокирован на сервере'}));client.ws.close(1008,'Account blocked')}catch{}
+  pushFriendsOf(action.target);broadcastStats();
+ }
+ featureEpoch++;featureCache=null;diagnostics.record('info','admin','ADMIN_SOCIAL_CHANGE_COMMITTED');return receipt;
+}
+async function commitPackAdmin(action,actor,id,now){
+ if(!blobActive||!blobLive)throw admin.unavailable();
+ try{const receipt=await blobLive.adminCommit(action,actor,id,now);featureEpoch++;featureCache=null;diagnostics.record('info','admin','ADMIN_PACK_CHANGE_COMMITTED');return receipt}catch(e){if(e instanceof admin.AdminError)throw e;if(e?.message==='LIVE_CONFLICT')throw admin.conflict();throw new admin.AdminError(503,'ADMIN_WRITE_UNCONFIRMED')}
+}
+let redisCheck=null,redisProbe=null;
+async function redisStatus(){
+ const now=Date.now();if(redisCheck&&now-redisCheck.checkedAt<30000)return redisCheck;if(redisProbe)return redisProbe;
+ redisProbe=(async()=>{
+  let status='unavailable',roundTripMs=null;if(UPSTASH_URL&&UPSTASH_TOKEN)try{
+   const start=performance.now(),answer=await requestRemote(UPSTASH_URL,{method:'POST',headers:{Authorization:'Bearer '+UPSTASH_TOKEN,'Content-Type':'application/json'},body:JSON.stringify(['PING'])}),json=await answer.json();
+   if(json?.result==='PONG'){status='online';roundTripMs=Math.round((performance.now()-start)*10)/10}
+  }catch{}
+  redisCheck={status,roundTripMs,checkedAt:Date.now()};return redisCheck;
+ })().finally(()=>{redisProbe=null});return redisProbe;
+}
+const adminServices=adminRuntime.createAdminHandlers({getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});
+const adminRouter=adminHttp.createAdminRouter({keyConfig:process.env.PC_ADMIN_PUBLIC_KEYS,handlers:adminServices.handlers,onError:(code,status)=>diagnostics.record(status>=500?'error':'warn','admin',code,{status})});
+// Public clients only need feature flags. Coalesce/cache the private Blob metadata
+// lookup, so an unauthenticated GET flood cannot spend one provider read per call.
+let featureCache=null,featureRequest=null,featureEpoch=0;
+async function publicFeatures(){
+ if(!featureCache||Date.now()-featureCache.at>=15000){
+  if(!featureRequest){const epoch=featureEpoch;featureRequest=adminServices.featureSnapshot().then(value=>{if(featureEpoch===epoch)featureCache={at:Date.now(),value};return value}).finally(()=>{featureRequest=null});}
+  await featureRequest;
+ }
+ const value=structuredClone(featureCache?.value||{available:false,flags:Object.fromEntries(admin.ALL_FLAGS.map(k=>[k,null])),revisions:{social:null,packs:null}});
+ // A known persistent failure invalidates cached booleans immediately.
+ if(!socialStorageHealthy){for(const k of admin.SOCIAL_FLAGS)value.flags[k]=null;value.revisions.social=null;}
+ if(!blobHealth().verified){for(const k of admin.PACK_FLAGS)value.flags[k]=null;value.revisions.packs=null;}
+ value.available=value.revisions.social!==null&&value.revisions.packs!==null;return value;
+}
+// Fixed-size, process-wide limits do not collect IP addresses or identifiers.
+const admitFeatureRead=adminRuntime.createFeatureReadBudget();
+let telemetryRequests=[];
+async function telemetryHttp(req,res){
+ try{
+  const now=Date.now();telemetryRequests=telemetryRequests.filter(t=>now-t<60000);if(telemetryRequests.length>=20){adminHttp.sendJson(res,429,{error:'TELEMETRY_RATE_LIMIT'});return}telemetryRequests.push(now);
+  if(!socialStorageHealthy){adminHttp.sendJson(res,503,{error:'TELEMETRY_UNAVAILABLE'});return}
+  const {body}=await adminHttp.readJson(req,512);
+  // Validate independently before entering the write queue; no body or IP is stored.
+  try{telemetry.recordTelemetry({},body,now)}catch{adminHttp.sendJson(res,400,{error:'TELEMETRY_INVALID'});return}
+  let accepted=false;const result=await commitDb(next=>{accepted=telemetry.recordTelemetry(next,body,now);return accepted});
+  if(!result.ok){adminHttp.sendJson(res,503,{error:'TELEMETRY_UNAVAILABLE'});return}
+  if(!accepted){adminHttp.sendJson(res,429,{error:'TELEMETRY_QUOTA'});return}
+  adminHttp.sendJson(res,200,{ok:true});
+ }catch(e){adminHttp.sendJson(res,e instanceof admin.AdminError?e.status:503,{error:e instanceof admin.AdminError?'TELEMETRY_INVALID':'TELEMETRY_UNAVAILABLE'})}
+}
 const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
+  diagnostics.observeHttp(req,res);
+  if(req.url.startsWith('/admin/')){void adminRouter.http(req,res);return;}
+  if(req.url==='/api/features'){
+   if(req.method!=='GET'){adminHttp.sendJson(res,405,{error:'FEATURES_METHOD_NOT_ALLOWED'});return}
+   if(!admitFeatureRead()){adminHttp.sendJson(res,429,{error:'FEATURES_RATE_LIMIT'});return}
+   publicFeatures().then(value=>adminHttp.sendJson(res,200,value)).catch(()=>adminHttp.sendJson(res,503,{available:false,flags:Object.fromEntries(admin.ALL_FLAGS.map(k=>[k,null])),revisions:{social:null,packs:null}}));return;
+  }
+  if(req.url==='/api/telemetry/launcher-start'){
+   if(req.method!=='POST'){adminHttp.sendJson(res,405,{error:'TELEMETRY_METHOD_NOT_ALLOWED'});return}void telemetryHttp(req,res);return;
+  }
   const snapshot = /^\/live-packs\/([a-f0-9]{32})\/snapshot$/.exec(req.url);
   if (snapshot) {
     // Reject unauthenticated traffic without spending a private storage read.
@@ -348,23 +443,28 @@ const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
   res.end('Planet Craft Friends Server OK');
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+// Only HTTP implements the administrative and public REST namespaces. Leave
+// existing launcher WebSocket paths untouched; a WS login never grants admin.
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024,verifyClient:({req},done)=>{
+  const reserved=/^\/(?:admin|api)(?:\/|\?|$)/.test(req.url);
+  done(!reserved,reserved?404:undefined,reserved?'Not Found':undefined);
+} });
 
 wss.on('connection', (ws) => {
   let me = null;
   let stamps = [];
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-  ws.on('error',()=>{try{ws.terminate()}catch{}});
-  const err = msg => {if(ws.readyState===1)try{ws.send(JSON.stringify({t:'error',msg}))}catch{}};
+  ws.on('error',()=>{diagnostics.wsError();try{ws.terminate()}catch{}});
+  const err = msg => {diagnostics.wsError();if(ws.readyState===1)try{ws.send(JSON.stringify({t:'error',msg}))}catch{}};
 
   let authenticating = false;
-  async function commitLogin(k, user) {
+  async function commitLogin(k, user, registering=false) {
     authenticating = true;
     pendingLogins.add(k);
     try {
-      const ok = await flush(k, user);
-      if (ws.readyState !== 1) return false;
+      const ok = await flush(k, user, registering);
+      if (ws.readyState !== 1 || isBlocked(db,k)) return false;
       if (!ok) err('Не удалось сохранить сессию. Попробуйте позже.');
       return ok;
     } finally {
@@ -375,6 +475,7 @@ wss.on('connection', (ws) => {
 
   ws.on('message', async (raw) => {
     try {
+    diagnostics.wsMessage();
     if (authenticating) return;
     const now = Date.now();
     stamps = stamps.filter((x) => now - x < 10000);
@@ -386,6 +487,7 @@ wss.on('connection', (ws) => {
     if (me && ['login', 'register', 'auth_token'].includes(m.t)) return err('Already signed in');
 
     const finishAuth = (k, displayName, m) => {
+      if(isBlocked(db,k)){ws.close(1008,'Account blocked');return}
       const prev = online.get(k);
       if (prev && prev.ws !== ws) prev.ws.close();
       me = k;
@@ -406,6 +508,7 @@ wss.on('connection', (ws) => {
       if (!LOGIN_RE.test(login)) return err('Логин: 3–24 символа (латиница, цифры, _ . -)');
       if (pw.length < 4 || pw.length > 64) return err('Пароль должен быть от 4 до 64 символов');
       const k = key(login);
+      if(isBlocked(db,k)||!socialFlag(db,'socialRegistrations'))return err('FEATURE_DISABLED: Регистрация временно недоступна');
       if (db.users[k] && (db.users[k].pwHash || db.users[k].h)) {
         return err('Этот логин уже занят');
       }
@@ -425,7 +528,7 @@ wss.on('connection', (ws) => {
         bio,
         lastSeen: now,
       };
-      if (!await commitLogin(k, user)) return;
+      if (!await commitLogin(k, user, true)) return;
       ws.send(JSON.stringify({ t: 'auth_ok', login, token }));
       finishAuth(k, login, m);
       return;
@@ -435,6 +538,7 @@ wss.on('connection', (ws) => {
       const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
       const pw = typeof m.password === 'string' ? m.password : '';
       const k = key(login);
+      if(isBlocked(db,k))return err('Аккаунт временно заблокирован на сервере');
       const u = { ...db.users[k] };
       if (!LOGIN_RE.test(login)||pw.length<4||pw.length>64||!u.pwHash || !verifyPass(pw, u.pwHash)) {
         return err('Неверный логин или пароль');
@@ -456,6 +560,7 @@ wss.on('connection', (ws) => {
       const token = typeof m.token === 'string' ? m.token : '';
       const k = key(login);
       let u = db.users[k];
+      if(isBlocked(db,k)){err('Аккаунт временно заблокирован на сервере');ws.close(1008,'Account blocked');return}
       if (!LOGIN_RE.test(login) || !/^[a-f0-9]{48}$/.test(token)) {
         ws.send(JSON.stringify({ t: 'auth_expired', msg: 'Сессия аккаунта истекла, войдите снова' }));
         return;
@@ -478,10 +583,10 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    if (!me || online.get(me)?.ws !== ws) return err('Сначала войдите');
+    if (!me || online.get(me)?.ws !== ws || isBlocked(db,me)) return err('Сначала войдите');
     if (typeof m.t === 'string' && m.t.startsWith('live_')) {
       if (typeof m.request !== 'string' || m.request.length > 64) return;
-      const current=()=>ws.readyState===1&&online.get(me)?.ws===ws;
+      const current=()=>ws.readyState===1&&online.get(me)?.ws===ws&&!isBlocked(db,me);
       try {
         const live=await liveBackend();
         if(!current())return;
@@ -500,7 +605,7 @@ wss.on('connection', (ws) => {
     // back to undo any optimistic client-only removal.
     async function social(mutate,recipients=[me]){
       const result=await commitDb(next=>{
-        if(!sessionHash||next.users[me]?.h!==sessionHash)throw new SocialReject('Сессия аккаунта истекла, войдите снова');
+        if(!sessionHash||next.users[me]?.h!==sessionHash||isBlocked(next,me))throw new SocialReject('Сессия аккаунта истекла, войдите снова');
         return mutate(next);
       });
       if(!result.ok){err(result.error||'Сервер не сохранил изменения. Повторите позже.');push(me);return false}
@@ -533,6 +638,8 @@ wss.on('connection', (ws) => {
     }else if(m.t==='add'){
       const to=key(typeof m.to==='string'?m.to.trim().replace(/^@+/,''):'');
       await social(next=>{
+        if(!socialFlag(next,'friendRequests'))throw new SocialReject('FEATURE_DISABLED: Заявки в друзья временно недоступны');
+        if(isBlocked(next,to))throw new SocialReject('Игрок недоступен');
         if(to===me)throw new SocialReject('Нельзя добавить самого себя');
         if(!next.users[to])throw new SocialReject('Игрок не найден (проверьте логин или тег Nick#1234)');
         if(areFriends(me,to,next))throw new SocialReject('Вы уже друзья');
@@ -544,6 +651,7 @@ wss.on('connection', (ws) => {
       const from=key(typeof m.from==='string'?m.from:'');
       await social(next=>{
         if(!list(next.pending,me).includes(from))return false;
+        if(m.t==='accept'&&(!socialFlag(next,'friendRequests')||isBlocked(next,from)))throw new SocialReject('FEATURE_DISABLED: Заявки в друзья временно недоступны');
         next.pending[me]=next.pending[me].filter(x=>x!==from);
         if(m.t==='accept')addUniqueFriend(me,from,next);
         return true;
@@ -565,6 +673,7 @@ wss.on('connection', (ws) => {
         loader:typeof m.loader==='string'?m.loader.slice(0,16):'',
         modsCount:Number.isSafeInteger(m.modsCount)&&m.modsCount>=0?m.modsCount:0,at:now};
       await social(next=>{
+        if(!socialFlag(next,'legacyShares')||isBlocked(next,to))throw new SocialReject('FEATURE_DISABLED: Обмен сборками временно недоступен');
         if(!areFriends(me,to,next))throw new SocialReject('Отправлять можно только друзьям');
         const box=list(next.inbox,to);box.push(entry);if(box.length>20)box.shift();return true;
       },[to]);
@@ -579,6 +688,7 @@ wss.on('connection', (ws) => {
       if(typeof m.sid!=='string'||typeof m.code!=='string'||m.code.length>40000)return;
       const entry={id:crypto.randomUUID(),from:self.name,sid:m.sid,code:m.code,at:now};
       await social(next=>{
+        if(!socialFlag(next,'legacyShares')||isBlocked(next,to))throw new SocialReject('FEATURE_DISABLED: Обмен сборками временно недоступен');
         if(!areFriends(me,to,next))return false;
         const box=list(next.syncs,to),at=box.findIndex(x=>x.sid===m.sid&&key(x.from)===me);
         if(at>=0)box[at]=entry;else box.push(entry);
