@@ -6,26 +6,44 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-tauri:
+    if: github.repository == 'vansek12/planet-craft'
+    permissions:
+      contents: write # Release API (this job only). Never persist the token in Git.
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a versioned tag from the official main history
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Not a stable version tag'
+          }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Tag is not in the main branch history' }
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
+      - name: Install the locked release CLI without lifecycle scripts
+        working-directory: .github/release-tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -64,11 +82,13 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value $eof -Encoding UTF8
 
       - name: Build and publish release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
+          tauriScript: node .github/release-tools/node_modules/@tauri-apps/cli/tauri.js
+          args: '-- --locked'
           tagName: v__VERSION__
           releaseName: "Planet Craft v__VERSION__"
           releaseBody: ${{ steps.notes.outputs.body }}

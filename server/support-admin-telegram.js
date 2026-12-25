@@ -96,7 +96,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
   const c=context(u);if(!c)return !!(u?.callback_query?.data?.startsWith?.('a2:')||u?.message?.text?.startsWith?.('/start pcadm_'));
   const reserved=c.cb?.startsWith('a2:')||false,invite=!c.cb&&c.text.startsWith('/start pcadm_');if(c.cb&&!reserved){if(c.cb.startsWith('u:')){const a=await access.grant(c.chat);if(a)await access.sessionStep(a,v=>{if(!v.mode&&!v.pending)return {write:false};v.mode=false;v.pending=null;return {};});}return false;}
   if(invite){
-   if(!ready())return true;const code=await access.claim(c.chat,c.text.slice(7).trim(),c.locale);if(!ready())return true;const w=words[c.locale];
+   if(!ready())return true;const code=await access.claim(c.chat,c.text.slice(7).trim(),c.locale,c.uid);if(code===undefined||!ready())return true;const w=words[c.locale];
    if(code)await transport.sendText(c.chat,msg('PLANET CRAFT  /  '+w.linked,'',code,'',w.pair));
    else await transport.sendText(c.chat,w.invalidPair);return true;}
   let g=await access.grant(c.chat);

@@ -26,6 +26,45 @@ function transport(){
  const bot={status:()=>({...s}),sendReply:async()=>{count++;return {delivery:'sent'}},setup:async()=>s};
  return {s,bot,calls:()=>count};
 }
+test('fair intake protects shared minute and daily room; known receipts spend no new slot',()=>{
+ const gate=require('./support-admission').createFairAdmission({peerMinute:1,peerDay:2,globalMinute:2,globalDay:4}),n=Date.UTC(2026,1,1);
+ assert.equal(gate.enter('fixture-a',401,n),'allow');gate.complete(401);
+ assert.equal(gate.enter('fixture-a',401,n),'duplicate');
+ assert.equal(gate.enter('fixture-a',402,n),'peer_notice');
+ assert.equal(gate.enter('fixture-a',403,n),'peer_silent');
+ assert.equal(gate.enter('fixture-b',404,n),'allow');
+ assert.equal(gate.enter('fixture-a',405,n+61000),'allow');
+ assert.equal(gate.enter('fixture-a',406,n+122000),'peer_notice');
+ assert.equal(gate.enter('fixture-c',407,n+122000),'allow');
+ assert.equal(gate.enter('fixture-d',408,n+183000),'global');
+ assert.equal(gate.enter('fixture-d',408,n+DAY),'allow');
+});
+test('a session at its personal limit cannot spend the last shared durable slot',async()=>{
+ const h=rig(),chat='34567';
+ await h.ingest(chat,'session');
+ const sid=prefix+'session:'+createHash('sha256').update('pc-support-peer-v1\0'+chat).digest('hex');
+ const b=prefix+'budget:'+Math.floor(h.clock()/DAY),row=h.db.get(sid),s=JSON.parse(row.value);s.count=60;
+ row.value=JSON.stringify(s);h.db.get(b).value='749';
+ const limited=await h.ingest(chat,'session');assert.equal(limited.limitScope,'peer');
+ assert.equal(h.raw(b),'749');
+ const other=await h.ingest('45678','category',{category:'bug'});assert.equal(other.category,'bug');assert.equal(h.raw(b),'750');
+ const later={chatId:'56789',kind:'category',category:'bug',updateId:490};
+ assert.equal((await h.store.ingest(later)).limitScope,'global');assert.equal(h.raw(prefix+'seen:490'),null);
+ h.advance(DAY);assert.equal((await h.store.ingest(later)).category,'bug');
+});
+test('self-erasure stays available on full ordinary budgets; restarted store keeps only a short-lived fairness counter',async()=>{
+ const h=rig(),chat='25678',id=await h.seed(chat,'reset fixture');
+ const day=Math.floor(h.clock()/DAY),digest=createHash('sha256').update('pc-support-peer-v1\0quota:'+day+':'+chat).digest('hex');
+ const peer=prefix+'tg:fair:'+digest,b=prefix+'budget:'+day,expiry=h.db.get(peer).until;
+ assert.equal(expiry,(day+1)*DAY);h.db.get(peer).value='96';h.db.get(b).value='750';
+ await h.ingest(chat,'session',{ui:'forget'});
+ const gone=await h.ingest(chat,'session',{ui:'erase:command'});assert.equal(gone.status,'forgotten');await assert.rejects(h.store.getDetail(id));
+ const fresh=createSupportStore({driver:h.driver,clock:h.clock});
+ assert.equal((await fresh.ingest({chatId:chat,kind:'category',category:'bug',updateId:490})).limitScope,'peer');
+ assert.equal(h.raw(b),'750');assert.equal(h.raw(peer),'96');assert.equal(h.db.get(peer).until,expiry);
+ h.advance(DAY);assert.equal(h.raw(peer),null);
+ assert.equal((await fresh.ingest({chatId:chat,kind:'category',category:'bug',updateId:491})).category,'bug');
+});
 const request=async(r,action)=>{const a=await r['support/prepare'](action,identity);return {confirmationId:a.confirmationId,confirmationText:a.requiredText};};
 test('real storage contract: exact update IDs, out-of-order updates and concurrent CAS',async()=>{
  const h=rig();await h.ingest('54321','category',{category:'feedback',initialLocale:'en'});

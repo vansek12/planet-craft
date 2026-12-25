@@ -269,7 +269,7 @@ function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThi
   // /close now opens a confirmation even for users on old clients.
   if(p.intent==='close')p.input.kind='session';
   const r=await store.ingest(p.input);if(!r||typeof r!=='object')throw error('SUPPORT_STORE_UNAVAILABLE');
-  if(r.duplicate&&r.limited)throw error('SUPPORT_QUOTA_WAIT',429);
+  if(r.duplicate&&r.limited&&r.limitScope!=='peer')throw error('SUPPORT_QUOTA_WAIT',429);
   if(r.duplicate)return true;
   let staff=false;if(admin&&r.screen==='home'){try{staff=!!await admin.isAdmin(p.input.chatId);}catch{}}
   const a=UX.renderUser(r,staff,r.screen==='receipt'&&r.settings?.autoFaq!==false?autoTip(p.input.text,r.locale==='en'?'en':'ru'):'');

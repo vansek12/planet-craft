@@ -48,6 +48,12 @@ test('pairing requires same authorized APANEL signer + one-time Telegram proof, 
  assert.equal(h.raw(prefix+'tg:pair'),null);await assert.rejects(h.pairing('link_confirm','owner',code),{code:'SUPPORT_LINK_INVALID'});
  const audit=JSON.stringify(await h.store.adminAudit());assert.ok(!audit.includes('555555')&&!audit.includes(token)&&!audit.includes(code));
 });
+test('an unrelated peer at its local pairing quota does not block the genuine one-time owner flow',async()=>{
+ const h=rig(),invalid='/start pcadm_'+'0'.repeat(32);
+ for(let i=0;i<3;i++)await h.tg.handle(h.msg(555555,invalid));
+ const delivered=h.events.length;await h.tg.handle(h.msg(555555,invalid));assert.equal(h.events.length,delivered);
+ await h.link(666666);assert.equal(await h.tg.isAdmin('666666'),true);assert.equal(await h.tg.isAdmin('555555'),false);
+});
 test('bounded attempts, just-expired invitation, duplicate chat across slots and scope denial',async()=>{
  const h=rig();await assert.rejects(h.pairing('link_begin','helper1'),{code:'SUPPORT_LINK_DENIED'});const b=await h.pairing('link_begin');const p=new URL(b.pairUrl).searchParams.get('start');
  await h.tg.handle(h.msg(123456,'/start '+p));const trueCode=h.events.at(-1).text.match(/^\d{8}$/m)[0],bad=trueCode==='00000000'?'11111111':'00000000';

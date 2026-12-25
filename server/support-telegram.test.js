@@ -19,7 +19,7 @@ function harness(option={}){
  const driver={read:async keys=>keys.map(raw),cas:async(e,w,d)=>{if([...e].some(([k,v])=>raw(k)!==v))return false;for(const k of d)db.delete(k);for(const [k,v] of w)db.set(k,v.value);return true;}};
  const backing=createSupportStore({driver,clock:()=>time});
  const store={adminAccess:option.adminBridge?backing.adminAccess:undefined,getSettings:()=>backing.getSettings(),ingest:async i=>{
-  inputs.push({...i});if(option.globalLimited)return {duplicate:true,limited:true,reason:'too_many'};if(option.failStore)throw Error('fixture private error');
+  inputs.push({...i});if(option.silentPeerLimit)return {duplicate:true,limited:true,limitScope:'peer',reason:'too_many'};if(option.globalLimited)return {duplicate:true,limited:true,reason:'too_many'};if(option.failStore)throw Error('fixture private error');
   db.set(key,JSON.stringify({revision:0,quickReplies:[],...settings}));return backing.ingest(i);
  }};
 
@@ -194,6 +194,9 @@ test('global storage quota does not acknowledge and discard unpersisted tickets;
  const opt={globalLimited:true},h=harness(opt),message=h.msg('/start');
  const wait=await h.post(message);assert.equal(wait.status,429);assert.equal(wait.headers['Retry-After'],'60');assert.equal(h.sent().length,0);
  opt.globalLimited=false;assert.equal((await h.post(message)).status,200);assert.equal((await h.post(message)).status,200);assert.equal(h.sent().length,1);
+});
+test('a throttled private chat does not hold the provider delivery queue or generate repeated replies',async()=>{
+ const h=harness({silentPeerLimit:true});assert.equal((await h.post(h.msg('/start'))).status,200);assert.equal(h.sent().length,0);
 });
 test('store failure returns a retryable Telegram status without side effects or private content',async()=>{
  const h=harness({failStore:true});assert.equal((await h.post(h.msg('private content'))).status,503);assert.equal(h.sent().length,0);

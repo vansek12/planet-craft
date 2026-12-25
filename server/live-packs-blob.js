@@ -18,6 +18,7 @@ const OBJECT=/^pc-live\/v1\/objects\/[a-f0-9]{32}\/[a-f0-9]{32}\.zip$/;
 const SHA=/^[a-f0-9]{64}$/;
 const LOADERS=new Set(['vanilla','fabric','forge','quilt','neoforge','forgeoptifine','optifine']);
 const PER_FILE=128*1024*1024,TOTAL=800_000_000,INDEX_LIMIT=1_000_000,MAX_PACKS=200,HISTORY=5,LEASE=60*60*1000;
+const MAX_PACKS_PER_OWNER=16;
 const unavailable=()=>Error('LIVE_STORAGE_UNAVAILABLE');
 const conflict=()=>Error('LIVE_CONFLICT');
 const quota=()=>Error('LIVE_SERVER_LIMIT');
@@ -212,7 +213,9 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
     const existing=creation&&Object.values(index.packs).find(p=>p.owner===user&&p.creation===creation);
     if(existing)return {unchanged:true,value:{pack:existing,index}};
     requirePackFlag(index,'packCreation');
-    if(Object.keys(index.packs).length>=MAX_PACKS)throw quota();
+    // New creations only: keep old packs, retries, reads and existing memberships intact.
+    const packs=Object.values(index.packs);
+    if(packs.length>=MAX_PACKS||packs.filter(p=>p.owner===user).length>=MAX_PACKS_PER_OWNER)throw quota();
     const p={id,invite,owner:user,members:[],revision:0,history:[],creation,name:m.name.trim().slice(0,48)||'Minecraft',version:m.version,loader:m.loader};
     index.packs[id]=p;return {value:{pack:p,index}};
    });
@@ -373,4 +376,4 @@ function createBlobLive({bucket,authenticate,deliver,bootstrap=false,clock=Date.
  }
  return {command,http,prepare,readIndex,adminInspect,adminCommit,change,putFile,reap,status:()=>({writable:ready,mode:ready?'private-blob':'blob-unavailable',verified:ready}),bucket};
 }
-module.exports={createBlobLive,zipShape,validateIndex,INDEX,PREFIX,PER_FILE,TOTAL};
+module.exports={createBlobLive,zipShape,validateIndex,INDEX,PREFIX,PER_FILE,TOTAL,MAX_PACKS_PER_OWNER};

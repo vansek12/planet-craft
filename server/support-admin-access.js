@@ -2,6 +2,7 @@
 // Private linkage, inbox admission and queue. These keys never hold Telegram tokens.
 // Reservations use the same bounded Redis CAS as tickets, never a second datastore.
 const crypto=require('node:crypto');
+const {createFairAdmission}=require('./support-admission');
 const SLOTS=['owner','helper1','helper2','helper3'];
 const peer=v=>typeof v==='string'&&/^[1-9]\d{0,15}$/.test(v)&&Number.isSafeInteger(Number(v));
 const h=s=>crypto.createHash('sha256').update(s).digest('hex');
@@ -59,15 +60,16 @@ function createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKE
    set(writes,AUDKEY,audit(aa,{id,actorKeyId:actor,kind:'support.'+a.kind,target:'support',at:now,outcome:'success'},now));
    return {ok:true,revision:cfg.revision+1,...extra};
   });if(out.bad)throw fail('LINK_CODE_INVALID');hintSerial++;hint=null;return out;}
- let pairWindow=-1,pairAttempts=0,pairDay=-1,pairDaily=0;
- async function claim(chatId,token,lang='ru'){if(!peer(chatId)||typeof token!=='string'||!/^pcadm_[a-f0-9]{32}$/.test(token))return null;
-  const win=Math.floor(clock()/60000),day=Math.floor(clock()/86400000);if(day!==pairDay){pairDay=day;pairDaily=0;}if(win!==pairWindow){pairWindow=win;pairAttempts=0;}if(pairDaily>=80||pairAttempts>=12)return null;pairDaily++;pairAttempts++;
+ const pairingGate=createFairAdmission({peerMinute:3,peerDay:10,globalMinute:12,globalDay:80});
+ async function claim(chatId,token,lang='ru',updateId){if(!peer(chatId)||!Number.isSafeInteger(updateId)||updateId<0)return undefined;
+  const admitted=pairingGate.enter(owner(chatId),updateId,clock());if(admitted!=='allow')return undefined;
+  if(typeof token!=='string'||!/^pcadm_[a-f0-9]{32}$/.test(token)){pairingGate.complete(updateId);return null;}
   const code=String(crypto.randomInt(100000000)).padStart(8,'0'),salt=tag();
-  return tx(async({get,writes})=>{const [rr,pp]=await get(R,P),r=state(rr),p=invitation(pp);
+  const result=await tx(async({get,writes})=>{const [rr,pp]=await get(R,P),r=state(rr),p=invitation(pp);
    if(!p||p.peer||!keyActive(p.actor)||r.roles[p.slot]||Object.values(r.roles).some(x=>x.chatId===chatId)||p.slot!=='owner'&&r.roles.owner?.actor!==p.actor)return null;
    if(!crypto.timingSafeEqual(Buffer.from(p.digest,'hex'),Buffer.from(h('invite:'+token.slice(6)),'hex')))return null;
    p.peer=chatId;p.lang=lang==='en'?'en':'ru';p.salt=salt;p.code=h(salt+':'+code);delete p.digest;
-   set(writes,P,p,Math.max(1,Math.ceil((p.until-clock())/1000)));return code;});}
+   set(writes,P,p,Math.max(1,Math.ceil((p.until-clock())/1000)));return code;});pairingGate.complete(updateId);return result;}
  async function setLang(g,lang){return tx(async({get,writes})=>{await authorizeTx(get,g);const [rr]=await get(R),r=state(rr);r.roles[g.slot].lang=lang==='en'?'en':'ru';set(writes,R,r,null);});}
  async function sessionStep(g,fn){return tx(async({get,writes})=>{await authorizeTx(get,g);const k=session(g.chatId),[raw]=await get(k),old=dec(raw,()=>null);
    const v=old&&old.epoch===g.epoch?old:{epoch:g.epoch,mode:false,pending:null,recent:[]};if(!Array.isArray(v.recent))throw E(503,'UNAVAILABLE');

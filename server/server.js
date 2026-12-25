@@ -5,6 +5,8 @@ const { WebSocketServer } = require('ws');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const {hashPassword,verifyPassword,createCredentialGate,createSocketGate,SIGN_IN_TIMEOUT_MS}=require('./social-access-guard');
+const credentialGate=createCredentialGate(),socketGate=createSocketGate();
 const admin=require('./admin-state');
 const adminHttp=require('./admin');
 const adminRuntime=require('./admin-runtime');
@@ -174,8 +176,14 @@ function commitDb(mutate){
   writes=task.then(()=>{},()=>{});
   return task;
 }
-async function flush(login,candidate,registering=false){
-  return (await commitDb(next=>{if(isBlocked(next,login)||registering&&!socialFlag(next,'socialRegistrations'))throw new SocialReject('FEATURE_DISABLED: Действие временно недоступно');next.users[login]=candidate})).ok;
+async function flush(login,candidate,registering,previousHandle) {
+  return (await commitDb(next=>{
+    if(isBlocked(next,login)||(registering&&!socialFlag(next,'socialRegistrations')))throw new SocialReject('FEATURE_DISABLED');
+    const saved=next.users[login];
+    if(registering ? Boolean(saved?.pwHash||saved?.h) : (!saved || saved.pwHash!==candidate.pwHash || saved.h!==previousHandle))throw new SocialReject('SOCIAL_AUTH_CHANGED');
+    // Do not copy a stale full profile across an asynchronous password check.
+    next.users[login]=registering?candidate:{...saved,...candidate};
+  })).ok;
 }
 // Presence remains in the online map. Batch only profile/last-seen patches,
 // never friend acceptance, share/inbox changes or a credential commit.
@@ -217,17 +225,6 @@ const cleanAvatar = (v) => {
 };
 const key = (n) => String(n || '').trim().toLowerCase();
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const hashPass = (pw) => {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(pw), salt, 32).toString('hex');
-  return `${salt}:${hash}`;
-};
-const verifyPass = (pw, stored) => {
-  if (typeof stored !== 'string' || !stored.includes(':')) return false;
-  const [salt, orig] = stored.split(':');
-  const hash = crypto.scryptSync(String(pw), salt, 32).toString('hex');
-  try { return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(orig, 'hex')); } catch { return false; }
-};
 const online = new Map(); // key -> { ws, name, playing }
 
 const list = (o, k) => (o[k] ||= []);
@@ -461,10 +458,14 @@ const server = http.createServer({ requestTimeout: 900_000 }, (req, res) => {
 // existing launcher WebSocket paths untouched; a WS login never grants admin.
 const wss = new WebSocketServer({ server, maxPayload: 64 * 1024,verifyClient:({req},done)=>{
   const reserved=/^\/(?:admin|api)(?:\/|\?|$)/.test(req.url);
-  done(!reserved,reserved?404:undefined,reserved?'Not Found':undefined);
+  if(reserved){done(false,404,'Not Found');return;}
+  if(!socketGate.canOpen()){done(false,503,'Service temporarily busy');return;}
+  done(true);
 } });
 
 wss.on('connection', (ws) => {
+  const entry=socketGate.open();
+  const signInDeadline=setTimeout(()=>{if(!me)ws.terminate()},SIGN_IN_TIMEOUT_MS); signInDeadline.unref();
   let me = null;
   let stamps = [];
   ws.isAlive = true;
@@ -473,27 +474,20 @@ wss.on('connection', (ws) => {
   const err = msg => {diagnostics.wsError();if(ws.readyState===1)try{ws.send(JSON.stringify({t:'error',msg}))}catch{}};
 
   let authenticating = false;
-  async function commitLogin(k, user, registering=false) {
-    authenticating = true;
-    pendingLogins.add(k);
-    try {
-      const ok = await flush(k, user, registering);
-      if (ws.readyState !== 1 || isBlocked(db,k)) return false;
-      if (!ok) err('Не удалось сохранить сессию. Попробуйте позже.');
-      return ok;
-    } finally {
-      pendingLogins.delete(k);
-      authenticating = false;
-    }
+  async function commitLogin(k,user,registering,previousHandle) {
+    if(ws.readyState!==1) return false;
+    const ok=await flush(k,user,registering,previousHandle);
+    if(ws.readyState!==1 || isBlocked(db,k))return false;
+    if(!ok)err('Не удалось сохранить вход. Попробуйте позже.');
+    return ok;
   }
-
   ws.on('message', async (raw) => {
     try {
     diagnostics.wsMessage();
     if (authenticating) return;
     const now = Date.now();
     stamps = stamps.filter((x) => now - x < 10000);
-    if(stamps.length>=40)return err('Слишком много запросов');
+    if(stamps.length>=40){if(ws.readyState===1)ws.close(1013,'Retry later');return;}
     stamps.push(now);
     let m;
     try { m = JSON.parse(raw); } catch { return; }
@@ -505,6 +499,7 @@ wss.on('connection', (ws) => {
       const prev = online.get(k);
       if (prev && prev.ws !== ws) prev.ws.close();
       me = k;
+      entry.signedIn(); clearTimeout(signInDeadline);
       online.set(k, { ws, name: displayName, playing: null, sharePlaying: m.sharePlaying !== false });
       push(k);
       pushFriendsOf(k);
@@ -516,6 +511,15 @@ wss.on('connection', (ws) => {
       if (m.t === 'auth_token') return ws.close(1013, 'Retry later');
       return err('Вход уже выполняется. Повторите попытку позже.');
     }
+    if(m.t==='register'||m.t==='login'){
+      const k=key(typeof m.login==='string'?m.login.trim().replace(/^@+/,''):'');
+      // Rate state is bounded and shared across reconnects; malformed names
+      // do not occupy identifier slots. No forwarded IP header is trusted.
+      if(!LOGIN_RE.test(k)||typeof m.password!=='string'||m.password.length<4||m.password.length>64)return err('Проверьте логин и пароль (4–64 символа).');
+      const release=credentialGate.begin(k,m.t);
+      if(!release)return err('Слишком много попыток. Попробуйте через минуту.');
+      authenticating=true; pendingLogins.add(k);
+      try{
     if (m.t === 'register') {
       const login = typeof m.login === 'string' ? m.login.trim().replace(/^@+/, '') : '';
       const pw = typeof m.password === 'string' ? m.password : '';
@@ -535,7 +539,7 @@ wss.on('connection', (ws) => {
         name: login,
         login,
         nick,
-        pwHash: hashPass(pw),
+        pwHash: await hashPassword(pw),
         h: sha(token),
         avatar,
         accountType,
@@ -553,20 +557,24 @@ wss.on('connection', (ws) => {
       const pw = typeof m.password === 'string' ? m.password : '';
       const k = key(login);
       if(isBlocked(db,k))return err('Аккаунт временно заблокирован на сервере');
-      const u = { ...db.users[k] };
-      if (!LOGIN_RE.test(login)||pw.length<4||pw.length>64||!u.pwHash || !verifyPass(pw, u.pwHash)) {
+      const saved=db.users[k];
+      const u = {pwHash:saved?.pwHash};
+      if (!LOGIN_RE.test(login)||pw.length<4||pw.length>64||!u.pwHash || !await verifyPassword(pw, u.pwHash)) {
         return err('Неверный логин или пароль');
       }
       const token = crypto.randomBytes(24).toString('hex');
       u.h = sha(token);
       if (typeof m.nick === 'string' && m.nick.trim()) u.nick = m.nick.trim().slice(0, 24);
-      if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : u.avatar);
+      if (typeof m.avatar === 'string') u.avatar = cleanAvatar(m.avatar) || (m.avatar === '' ? '' : saved.avatar);
       if (m.accountType === 'elyby' || m.accountType === 'offline') u.accountType = m.accountType;
       u.lastSeen = now;
-      if (!await commitLogin(k, u)) return;
-      ws.send(JSON.stringify({ t: 'auth_ok', login: u.login || u.name, token }));
-      finishAuth(k, u.login || u.name, m);
+      if (!await commitLogin(k, u, false, saved.h)) return;
+      ws.send(JSON.stringify({ t: 'auth_ok', login: saved.login || saved.name, token }));
+      finishAuth(k, saved.login || saved.name, m);
       return;
+    }
+
+      }finally{release();pendingLogins.delete(k);authenticating=false;}
     }
 
     if (m.t === 'auth_token') {
@@ -719,6 +727,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    entry.close();clearTimeout(signInDeadline);
     if (me && online.get(me)?.ws === ws) {
       online.delete(me);
       queueProfile(me,{lastSeen:Date.now()});

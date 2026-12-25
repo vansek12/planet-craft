@@ -3,6 +3,7 @@
 // Separate expiring records for messages, summaries, sessions and exact update IDs.
 const crypto = require('node:crypto');
 const A = require('./admin-state');
+const {createFairAdmission}=require('./support-admission');
 const {createAccess,SLOTS,activeKinds}=require('./support-admin-access');
 const DAY = 86400, KEEP = 30*DAY, RETENTION = 30, MAX_FILE = 1024*1024;
 const PREFIX = 'pc:support:v1:';
@@ -27,7 +28,7 @@ const str=(v,max,allowEmpty=false)=>{if(typeof v!=='string'||[...v].length>max||
 const id16=()=>crypto.randomBytes(8).toString('hex');
 const owner=s=>crypto.createHash('sha256').update('pc-support-peer-v1\0'+s).digest('hex');
 const key=(s)=>PREFIX+s;
-const isKey=k=>typeof k==='string'&&k.startsWith(PREFIX)&&/^(?:catalog|sequence|settings|audit|ticket:PC-\d{6,12}|summary:PC-\d{6,12}|session:[a-f0-9]{64}|seen:\d{1,16}|budget:\d{1,8}|tg:(?:roles|pair|queue|appearance|(?:block|session):[a-f0-9]{64}))$/.test(k.slice(PREFIX.length));
+const isKey=k=>typeof k==='string'&&k.startsWith(PREFIX)&&/^(?:catalog|sequence|settings|audit|ticket:PC-\d{6,12}|summary:PC-\d{6,12}|session:[a-f0-9]{64}|seen:\d{1,16}|budget:\d{1,8}|tg:(?:roles|pair|queue|appearance|(?:block|session|fair):[a-f0-9]{64}))$/.test(k.slice(PREFIX.length));
 const CATKEY=key('catalog'),SEQKEY=key('sequence'),CFGKEY=key('settings'),AUDKEY=key('audit');
 const tk=id=>key('ticket:'+id),sk=id=>key('summary:'+id);
 const defaults=()=>({revision:0,enabled:true,autoFaq:true,notify:true,quickReplies:[
@@ -98,12 +99,12 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
    const result=await builder({get,writes,deletes});if(!writes.size&&!deletes.size)return result;
    let applied=false;try{applied=await driver.cas(expected,writes,deletes)}catch{throw unavailable()}if(applied)return result;
   }throw conflict();};
- let procDay=-1,procCount=0,minute=[],statsCache=null,statsLoading=null;
+ let statsCache=null,statsLoading=null;
+ const intake=createFairAdmission({peerMinute:26,peerDay:96,globalMinute:50,globalDay:480});
+ const erasure=createFairAdmission({peerMinute:3,peerDay:8,globalMinute:12,globalDay:96});
  const invalidate=()=>{statsCache=null;};
  const statCacheMs=5000;
  const access=createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKEY,audit,E,owner,tk,KEEP});
- // Global bounds before touching Redis; durable daily cap additionally survives restarts.
- function admit(n){const d=Math.floor(n/(DAY*1000));if(d!==procDay){procDay=d;procCount=0;}minute=minute.filter(t=>n-t<60000);if(procCount>=480||minute.length>=50)return false;procCount++;minute.push(n);return true;}
  function saveTicket(t,c,w,now){
   // Absolute lifetime from ticket creation. Admin reads, replies and updates never extend private data.
   if(!t.expiresAt)t.expiresAt=t.createdAt+KEEP*1000;
@@ -121,12 +122,16 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
   const files=v.kind==='message'?(v.attachments||[]).map(attachment):[];
   if(v.kind==='message'&&!txt&&!files.length)throw invalid();
   const now=clock(),d=Math.floor(now/(DAY*1000)), who=owner(v.chatId),sessKey=key('session:'+who),seenKey=key('seen:'+v.updateId),budget=key('budget:'+d);
-  if(!admit(now))return {duplicate:true,limited:true,reason:'too_many',locale:locale||initial||'ru',settings:{enabled:true,notify:false,autoFaq:false,quickReplies:[]}};
+  const privacy=v.kind==='forget'&&v.ui===undefined||v.kind==='session'&&(v.ui==='forget'||/^erase:(?:[a-f0-9]{12}|command)$/.test(v.ui||''));
+  const gate=privacy?erasure:intake,peerBudget=key('tg:fair:'+owner('quota:'+d+':'+v.chatId));
+  const admission=gate.enter(who,v.updateId,now);
+  if(admission==='duplicate')return {duplicate:true};
+  if(admission!=='allow')return {duplicate:admission!=='peer_notice',limited:true,limitScope:admission==='global'?'global':'peer',reason:'too_many',locale:locale||initial||'ru',settings:{enabled:true,notify:false,autoFaq:false,quickReplies:[]}};
   const out=await tx(async({get,writes,deletes})=>{
-   const [seen,sRaw,configRaw,quotaRaw,presentationRaw]=await get(seenKey,sessKey,CFGKEY,budget,key('tg:appearance'));
+   const [seen,sRaw,configRaw,quotaRaw,presentationRaw,peerRaw=null]=await get(seenKey,sessKey,CFGKEY,budget,key('tg:appearance'),...(privacy?[]:[peerBudget]));
    const cfg=settings(configRaw);if(presentationRaw!==null)cfg.presentation=require('./support-user-ux').cleanPresentation(dec(presentationRaw,()=>null),invalid,str);const base={duplicate:false,locale:locale||initial||'ru',settings:{enabled:cfg.enabled,autoFaq:cfg.autoFaq,notify:cfg.notify,quickReplies:cfg.quickReplies,...(cfg.presentation?{presentation:cfg.presentation}:{})}};
    if(seen!==null)return {...base,duplicate:true};
-   const quota=dec(quotaRaw,()=>0);if(!integer(quota))throw unavailable();if(quota>=750)return {...base,duplicate:true,limited:true,reason:'too_many'};
+   const quota=dec(quotaRaw,()=>0),peerCount=dec(peerRaw,()=>0);if(!integer(quota)||!integer(peerCount))throw unavailable();
    const session=dec(sRaw,()=>({locale:initial||'ru',category:null,ticketId:null,tickets:[],day:d,count:0,minute:Math.floor(now/60000),burst:0}));
    if(!A.dict(session)||!LOCALE.includes(session.locale)||!Array.isArray(session.tickets)||session.tickets.length>MAX_PER_CHAT||
      session.tickets.some(m=>!A.dict(m)||!TID.test(m.id)||!integer(m.expiresAt)))throw unavailable();
@@ -134,11 +139,19 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
    if(!session.tickets.some(m=>m.id===session.ticketId))session.ticketId=null;
    if(locale)session.locale=locale;base.locale=session.locale;
    if(session.day!==d){session.day=d;session.count=0;session.navCount=0;}const minuteId=Math.floor(now/60000);if(session.minute!==minuteId){session.minute=minuteId;session.burst=0;session.navBurst=0;}
-   set(writes,seenKey,1,2*DAY);set(writes,budget,quota+1,2*DAY);
    const nav=typeof v.ui==='string'&&['home','hello','list','card','latest','privacy','language','faq','new','cancel'].includes(v.ui.split(':',1)[0])&&v.kind==='session';
    const nc=Number.isSafeInteger(session.navCount)?session.navCount:0,nb=Number.isSafeInteger(session.navBurst)?session.navBurst:0;
-   if(nav?(nc>=30||nb>=12):(session.count>=60||session.burst>=12))return {...base,reason:'too_many',limited:true};
-   if(nav){session.navCount=nc+1;session.navBurst=nb+1;}else{session.count++;session.burst++;}set(writes,sessKey,session);
+   if(!privacy&&(peerCount>=96||(nav?(nc>=30||nb>=12):(session.count>=60||session.burst>=12)))){set(writes,seenKey,1,2*DAY);return {...base,reason:'too_many',limited:true,limitScope:'peer'};}
+   // Rejected personal activity and already committed updates must not spend
+   // the shared durable budget. Leave a globally deferred update unconsumed.
+   if(!privacy&&quota>=750)return {...base,duplicate:true,limited:true,limitScope:'global',reason:'too_many'};
+   set(writes,seenKey,1,2*DAY);
+   if(!privacy){set(writes,budget,quota+1,2*DAY);
+    // Rotating pseudonym + integer only; survives self-erasure and process restarts,
+    // with an absolute midnight UTC expiry (never extends past the logical day).
+    set(writes,peerBudget,peerCount+1,Math.max(1,Math.ceil(((d+1)*DAY*1000-now)/1000)));
+    if(nav){session.navCount=nc+1;session.navBurst=nb+1;}else{session.count++;session.burst++;}}
+   set(writes,sessKey,session);
    if((v.kind==='message'||v.kind==='category')&&await access.isBlocked(get,v.chatId))return {...base,reason:'blocked'};
    if(v.ui){const own=await require('./support-user-ux').prepareUserUX({v,session,base,cfg,now,get,writes,set,tk,sk,saveTicket,getTicket,CATKEY,catalog,sessKey,invalid,unavailable});if(own)return own;}
    if(v.kind==='session'){
@@ -177,7 +190,7 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
    ticket.messages.push({id:id16(),at:now,direction:'in',text:txt,attachments:files});
    ticket.unread=true;if(ticket.status==='waiting')ticket.status='in_progress';ticket.updatedAt=now;ticket.revision++;
    saveTicket(ticket,c,writes,now);if(created&&cfg.notify)await access.enqueue(get,writes,ticket.id,ticket.expiresAt);return {...base,created,ticketId:ticket.id,status:ticket.status,category:ticket.category,ticketDate:ticket.createdAt};
-  });invalidate();return out;
+  });if(out.limitScope!=='global')gate.complete(v.updateId);invalidate();return out;
  }
 
 
