@@ -75,11 +75,14 @@ function createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKE
    const v=old&&old.epoch===g.epoch?old:{epoch:g.epoch,mode:false,pending:null,recent:[]};if(!Array.isArray(v.recent))throw E(503,'UNAVAILABLE');
    const out=fn(v);if(out?.write!==false)set(writes,k,v,900);return out?.result;});}
  async function isBlocked(get,chatId){const [raw]=await get(block(chatId));return raw!==null;}
- async function spam(g,id,expectedRevision,on,op){return tx(async({get,writes,deletes})=>{await authorizeTx(get,g,true);const [raw,rr,aa]=await get(tk(id),R,AUDKEY),t=dec(raw,()=>null);
+ function authorizePanel(r,id){if(!keyActive(id)||r.roles.owner&&r.roles.owner.actor!==id)throw fail();}
+ async function authorizePanelBlock(id){const [raw]=await read([R]);authorizePanel(state(raw),id);}
+ async function spam(g,id,expectedRevision,on,op,panel=false){return tx(async({get,writes,deletes})=>{if(!panel)await authorizeTx(get,g,true);const [raw,rr,aa]=await get(tk(id),R,AUDKEY),t=dec(raw,()=>null);if(panel)authorizePanel(state(rr),g.actor);
   if(!t||t.id!==id||t.expiresAt<=clock()||!peer(t.chatId))throw E(404,'NOT_FOUND');if(t.revision!==expectedRevision)throw rev();
   if(Object.values(state(rr).roles).some(x=>x.chatId===t.chatId))throw E(409,'ADMIN_PROTECTED');
-  const k=block(t.chatId);await get(k);if(on)set(writes,k,1,KEEP);else deletes.add(k);
-  set(writes,AUDKEY,audit(aa,{id:op,actorKeyId:g.actor,kind:on?'support.spam_block':'support.spam_unblock',target:id,at:clock(),outcome:'success'},clock()));return {ok:true};});}
+  const k=block(t.chatId),[old]=await get(k);if((old!==null)===on)throw E(409,'UNCHANGED');if(on)set(writes,k,1,KEEP);else deletes.add(k);
+  set(writes,AUDKEY,audit(aa,{id:op,actorKeyId:g.actor,kind:on?'support.spam_block':'support.spam_unblock',target:id,at:clock(),outcome:'success'},clock()));return {ok:true,id,revision:t.revision};});}
+ async function panelBlock(actor,a,op){return spam({actor},a.id,a.expectedRevision,a.kind==='block',op,true);}
  async function isChatBlocked(chatId){if(!peer(chatId))throw E(400,'INVALID_REQUEST');const [raw]=await read([block(chatId)]);return raw!==null;}
  async function blocked(g,t){await check(g,true);return isChatBlocked(t.chatId);}
  function rows(raw){const a=dec(raw,()=>[]);if(!Array.isArray(a)||a.length>768)throw E(503,'UNAVAILABLE');
@@ -96,6 +99,6 @@ function createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKE
  async function result(e,outcome){const delivery=outcome?.delivery??outcome;const retry=outcome?.retryAfter;return tx(async({get,writes})=>{const [raw]=await get(Q),q=rows(raw),i=q.findIndex(x=>x.status==='reserved'&&x.claim===e.claim);
   if(i<0)return;const x=q[i];if(delivery==='failed'&&Number.isSafeInteger(retry)&&retry>=1&&retry<=86400&&x.attempt<3&&clock()+retry*1000<x.until){x.status='queued';x.due=clock()+Math.max(retry*1000,x.attempt===1?15000:120000);delete x.claim;}
   else q.splice(i,1);set(writes,Q,q,86400);});}
- return {grant,check,authorizeTx,meta,pair,claim,setLang,sessionStep,isBlocked,spam,blocked,isChatBlocked,enqueue,next,result};
+ return {grant,check,authorizeTx,meta,pair,claim,setLang,sessionStep,isBlocked,spam,panelBlock,authorizePanelBlock,blocked,isChatBlocked,enqueue,next,result};
 }
 module.exports={createAccess,SLOTS,activeKinds};

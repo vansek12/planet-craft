@@ -9,14 +9,14 @@ const {createSupportStore,createSupportAdmin,redisDriver,publicLink,KEEP}=requir
 const tg=require('./support-telegram');
 const identity={keyId:'apanel-'+ 'a'.repeat(24),scopes:['read','moderate']};
 const prefix='pc:support:v1:',DAY=86400000;
-function rig(){
+function rig(keyActive=()=>false){
  let time=Date.UTC(2025,0,1),calls=0,beforeCas=null;const db=new Map();
  function raw(k){const x=db.get(k);if(x&&x.until!==null&&time>=x.until)db.delete(k);return db.get(k)?.value??null;}
  const driver={read:async keys=>keys.map(raw),cas:async(e,w,d)=>{
   calls++;if(beforeCas){const f=beforeCas;beforeCas=null;f();}
   if([...e].some(([k,v])=>raw(k)!==v))return false;
   d.forEach(k=>db.delete(k));w.forEach(({value,ttl},k)=>db.set(k,{value,until:ttl===null?null:time+ttl*1000}));return true;}};
- const store=createSupportStore({driver,clock:()=>time});let seq=200;
+ const store=createSupportStore({driver,clock:()=>time,keyActive});let seq=200;
  const ingest=(chat,kind,more={})=>store.ingest({updateId:++seq,chatId:chat,kind,...more});
  const seed=async(chat='12345',text='demo')=>{await ingest(chat,'category',{category:'bug'});return (await ingest(chat,'message',{text})).ticketId;};
  return {store,driver,db,raw,ingest,seed,advance:n=>{time+=n;},clock:()=>time,seen:()=>calls,onCas:f=>{beforeCas=f;}};
@@ -104,14 +104,17 @@ test('bounded threads explicitly request a new ticket, no silent eviction and no
  assert.equal((await h.store.publicDetail(id)).messages.length,32);
  const offline=createSupportStore({driver:null});await assert.rejects(offline.stats(),{code:'SUPPORT_UNAVAILABLE'});await assert.rejects(offline.list({}),{code:'SUPPORT_UNAVAILABLE'});
 });
-test('reauthorize delivery on prepare, before reservation, and following reservation; no unverified send',async()=>{
+test('confirmed but unavailable delivery is durable; safely retry same message, not append a duplicate',async()=>{
  const h=rig(),id=await h.seed(),t=transport(),admin=createSupportAdmin({store:h.store,bot:t.bot,clock:h.clock});
  const a={kind:'reply',id,expectedRevision:1,text:'hello'};Object.assign(t.s,{webhookReady:false,setupState:'foreign_webhook'});
- await assert.rejects(request(admin,a),{code:'SUPPORT_WEBHOOK_NOT_READY'});Object.assign(t.s,{webhookReady:true,setupState:'ready'});
- const c=await request(admin,a);t.s.setupState='unchecked';await assert.rejects(admin['support/commit'](c,identity),{code:'SUPPORT_WEBHOOK_NOT_READY'});assert.equal((await h.store.publicDetail(id)).messages.length,1);
- t.s.setupState='ready';const next=await request(admin,a);h.onCas(()=>{Object.assign(t.s,{webhookReady:false,setupState:'unavailable'});});
- const r=await admin['support/commit'](next,identity);assert.equal(r.delivery,'failed');assert.equal(t.calls(),0);
- assert.equal((await h.store.adminAudit())[0].outcome,'failed');assert.equal((await h.store.publicDetail(id)).unread,true);
+ const c=await request(admin,a),r=await admin['support/commit'](c,identity);assert.equal(r.delivery,'failed');assert.equal(t.calls(),0);
+ let d=await h.store.publicDetail(id,3),m=d.messages.at(-1);assert.equal(d.status,'new');assert.equal(d.unread,true);assert.equal(m.retryAllowed,true);assert.equal(m.deliveryError,'not_ready');
+ assert.equal((await h.store.adminAudit())[0].outcome,'failed');assert.equal(d.messages.length,2);
+ await assert.rejects(request(admin,{...a,expectedRevision:d.revision}),{code:'SUPPORT_REPLY_EXISTS'});
+ const rr=await request(admin,{kind:'retry',id,expectedRevision:d.revision,messageId:m.id});Object.assign(t.s,{webhookReady:true,setupState:'ready'});
+ const result=await Promise.all([admin['support/commit'](rr,identity),admin['support/commit'](rr,identity)]);assert.deepEqual(result[0],result[1]);assert.equal(t.calls(),1);
+ d=await h.store.publicDetail(id,3);assert.equal(d.status,'waiting');assert.equal(d.messages.length,2);assert.equal(d.messages.at(-1).id,m.id);assert.equal(d.messages.at(-1).retryAllowed,false);
+ await assert.rejects(request(admin,{kind:'retry',id,expectedRevision:d.revision,messageId:m.id}),{code:'SUPPORT_RETRY_NOT_ALLOWED'});
 });
 test('Redis adapter strictly bounds keys and encodes conditional atomic writes with expiration',async()=>{
  const capture=[];let result={};const driver=redisDriver(async cmd=>{capture.push(cmd);return result;});
@@ -137,7 +140,7 @@ test('complete RU/EN support path using real modules with stubbed Telegram and i
  const bot=tg.createSupportTelegram({store:h.store,token:['100009','x'.repeat(35)].join(':'),webhookSecret:secret,clock:h.clock,
    fetchImpl:async(url,opt)=>{const method=new URL(url).pathname.split('/').pop();calls.push(method);
     let value;if(method==='getMe')value={is_bot:true,username:'MockSupportBot'};else if(method==='getWebhookInfo')value={url:hook,allowed_updates:hook?['message','callback_query']:[]};
-    else if(method==='setWebhook'){hook=JSON.parse(opt.body).url;value=true;}else if(method==='sendMessage'||method==='editMessageText'){sent.push(JSON.parse(opt.body));value={message_id:sent.length};}else if(method==='answerCallbackQuery')value=true;else if(method==='sendPhoto')value={message_id:75};
+    else if(method==='setWebhook'){hook=JSON.parse(opt.body).url;value=true;}else if(method==='sendMessage'||method==='editMessageText'){sent.push(JSON.parse(opt.body));value={message_id:sent.length,chat:{id:Number(sent.at(-1).chat_id),type:'private'}};}else if(method==='answerCallbackQuery')value=true;else if(method==='sendPhoto')value={message_id:75};
     else throw Error('unexpected fixture operation');return new Response(JSON.stringify({ok:true,result:value}));}});
  await bot.start();assert.deepEqual(calls,['getMe','getWebhookInfo']);const admin=createSupportAdmin({store:h.store,bot,clock:h.clock});
  const setup=await request(admin,{kind:'setup',expectedRevision:0});await admin['support/commit'](setup,identity);assert.equal(bot.status().webhookReady,true);
@@ -166,12 +169,82 @@ test('confirmed reply checks live Telegram route even if cache was ready; malfor
  const h=rig(),id=await h.seed(),t=transport(),admin=createSupportAdmin({store:h.store,bot:t.bot,clock:h.clock});
  let inspections=0;t.bot.start=async()=>{inspections++;Object.assign(t.s,{webhookReady:false,setupState:'foreign_webhook'});};
  const c=await request(admin,{kind:'reply',id,expectedRevision:1,text:'not sent'});
- await assert.rejects(admin['support/commit'](c,identity),{code:'SUPPORT_WEBHOOK_NOT_READY'});assert.equal(inspections,1);assert.equal(t.calls(),0);
- assert.equal((await h.store.publicDetail(id)).messages.length,1);
+ const receipt=await admin['support/commit'](c,identity);assert.equal(receipt.delivery,'failed');assert.equal(inspections,1);assert.equal(t.calls(),0);
+ const d=await h.store.publicDetail(id,3);assert.equal(d.messages.length,2);assert.equal(d.messages.at(-1).deliveryError,'not_ready');assert.equal(d.messages.at(-1).retryAllowed,true);
  const cfg=await h.store.getSettings();h.db.set(prefix+'settings',{value:JSON.stringify({...cfg,unexpectedPrivateField:'not exposed'}),until:null});
  await assert.rejects(admin['support/settings']({},identity),{code:'SUPPORT_UNAVAILABLE'});
 });
 
+test('v3 shows only safe attempt metadata; 429 cooldown, ambiguous in-flight and legacy failures never retry blindly',async()=>{
+ const h=rig(),id=await h.seed(),admin=createSupportAdmin({store:h.store,bot:transport().bot,clock:h.clock});
+ const a={kind:'reply',id,expectedRevision:1,text:'synthetic reply'},op='a'.repeat(32);
+ const r=await h.store.reserve(a,op,identity.keyId);let d=await h.store.publicDetail(id,3);assert.equal(d.status,'new');assert.equal(d.messages.at(-1).delivery,'pending');assert.equal(d.messages.at(-1).retryAllowed,false);
+ await h.store.finish(a,op,{delivery:'failed',deliveryError:'rate_limited',deliveryHttpStatus:429,retryAfter:90,raw:'never expose'});
+ d=await h.store.publicDetail(id,3);let m=d.messages.at(-1);assert.equal(m.deliveryHttpStatus,429);assert.equal(m.retryAt,h.clock()+90000);assert.equal(m.retryAfter,90);assert.equal(JSON.stringify(d).includes('never expose'),false);
+ const a2={kind:'retry',id,expectedRevision:d.revision,messageId:r.messageId};await assert.rejects(request(admin,a2),{code:'SUPPORT_RETRY_LATER'});
+ h.advance(90000);await request(admin,a2);const rr=await h.store.reserve(a2,'b'.repeat(32),identity.keyId);assert.equal(rr.messageId,r.messageId);h.advance(31000);
+ d=await h.store.publicDetail(id,3);m=d.messages.at(-1);assert.equal(m.delivery,'unknown');assert.equal(m.retryAllowed,false);assert.equal(d.status,'new');
+ await assert.rejects(request(admin,{...a2,expectedRevision:d.revision}),{code:'SUPPORT_RETRY_NOT_ALLOWED'});
+ const a3={kind:'reply',id,expectedRevision:d.revision,text:'different legacy fixture'};await h.store.reserve(a3,'c'.repeat(32),identity.keyId);await h.store.finish(a3,'c'.repeat(32),'failed');
+ d=await h.store.publicDetail(id,3);assert.equal(d.messages.at(-1).deliveryError,'legacy_unproven');assert.equal(d.messages.at(-1).retryAllowed,false);
+ const legacy=await h.store.publicDetail(id,true);assert.ok(!Object.hasOwn(legacy.messages.at(-1),'retryAllowed'));assert.ok(!Object.hasOwn(legacy.messages.at(-1),'deliveryError'));
+});
+test('a late successful send cannot overwrite a newer incoming message or explicit ticket status',async()=>{
+ const h=rig(),id=await h.seed();const a={kind:'reply',id,expectedRevision:1,text:'first'};const op='d'.repeat(32);await h.store.reserve(a,op,identity.keyId);
+ await h.ingest('12345','message',{text:'new inbound'});const d=await h.store.publicDetail(id);assert.equal(d.status,'new');
+ await h.store.finish(a,op,'sent');assert.equal((await h.store.publicDetail(id)).status,'new');assert.equal((await h.store.publicDetail(id)).unread,true);
+});
+test('privacy or closure during provider route verification cancels a reserved send before any external side effect',async()=>{
+ for(const forget of [false,true]){
+  const h=rig(),id=await h.seed(),t=transport(),admin=createSupportAdmin({store:h.store,bot:t.bot,clock:h.clock});
+  const c=await request(admin,{kind:'reply',id,expectedRevision:1,text:'fixture text'});t.bot.start=async()=>h.ingest('12345',forget?'forget':'close');
+  const r=await admin['support/commit'](c,identity);assert.equal(r.delivery,'failed');assert.equal(t.calls(),0);
+  if(forget)await assert.rejects(h.store.getDetail(id),{code:'SUPPORT_NOT_FOUND'});
+  else assert.equal((await h.store.publicDetail(id,3)).status,'closed');
+ }
+});
+test('repeated contrary completion cannot rewrite a confirmed reply or its audit receipt',async()=>{
+ const h=rig(),id=await h.seed(),a={kind:'reply',id,expectedRevision:1,text:'fixture'},op='f'.repeat(32);
+ await h.store.reserve(a,op,identity.keyId);await h.store.finish(a,op,'sent');await h.store.finish(a,op,{delivery:'unknown',deliveryError:'unknown',deliveryHttpStatus:503});const d=await h.store.publicDetail(id,3);
+ assert.equal(d.messages.at(-1).delivery,'sent');assert.equal((await h.store.adminAudit())[0].outcome,'sent');
+});
+test('same-chat owner full webhook flow through actual Telegram adapter: explicit 429 and one safe separate delivery',async()=>{
+ const owner={...identity,scopes:['read','moderate','flags']},h=rig(k=>k===owner.keyId),api=[],secret='fixture_'.repeat(6),peer=12345,botId=100009;let messageId=20,uid=4000,attempt=0;
+ const bot=tg.createSupportTelegram({store:h.store,token:[String(botId),'x'.repeat(35)].join(':'),webhookSecret:secret,clock:h.clock,fetchImpl:async(url,opt)=>{
+  const method=new URL(url).pathname.split('/').pop(),body=opt.body instanceof FormData?{chat_id:opt.body.get('chat_id'),reply_markup:JSON.parse(opt.body.get('reply_markup')||'null'),text:opt.body.get('caption')}:JSON.parse(opt.body);
+  api.push({method,body});let result;
+  if(method==='getMe')result={is_bot:true,id:botId,username:'MockSupportBot'};
+  else if(method==='getWebhookInfo')result={url:tg.WEBHOOK_URL,allowed_updates:['message','callback_query']};
+  else if(method==='answerCallbackQuery')result=true;
+  else if(['sendMessage','editMessageText','editMessageCaption','sendPhoto'].includes(method)){
+   if(body.text?.includes('SYNTHETIC_ANSWER')&&method==='sendMessage'&&body.reply_markup?.inline_keyboard.flat().some(b=>b.callback_data?.startsWith('u:add:'))){
+    attempt++;if(attempt===1)return new Response(JSON.stringify({ok:false,error_code:429,parameters:{retry_after:1}}),{status:429});
+   }
+   result={message_id:++messageId,chat:{id:Number(body.chat_id),type:'private'},from:{id:botId,is_bot:true}};
+  }else throw Error('unexpected fixture operation');
+  return new Response(JSON.stringify({ok:true,result}));}});
+ await bot.start();const admin=createSupportAdmin({store:h.store,bot,clock:h.clock});
+ async function act(a){const p=await admin['support/prepare'](a,owner);return admin['support/commit']({confirmationId:p.confirmationId,confirmationText:p.requiredText},owner);}
+ const begin=await act({kind:'link_begin',slot:'owner',expectedRevision:0});const token=new URL(begin.pairUrl).searchParams.get('start');
+ async function post(data,callback=false){
+  const from={id:peer,is_bot:false,language_code:'en'},chat={id:peer,type:'private'};uid++;
+  const update=callback?{update_id:uid,callback_query:{id:'query_'+uid,from,message:{message_id:12,date:100,from:{id:botId,is_bot:true},chat},data}}:{update_id:uid,message:{message_id:uid,from,chat,text:data}};
+  const req=Readable.from([Buffer.from(JSON.stringify(update))]);Object.assign(req,{method:'POST',url:tg.PATH,headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret}});
+  let status=0;const res={writeHead(n){status=n;},end(){}};await bot.http(req,res);assert.equal(status,200);
+ }
+ await post('/start '+token);const code=api.filter(x=>x.method==='sendMessage').at(-1).body.text.match(/^\d{8}$/m)[0];await act({kind:'link_confirm',slot:'owner',code,expectedRevision:1});
+ await post('/start');await post('/bug');await post('fixture bug');
+ const id=(await h.store.list({})).items[0].id;
+ const find=cmd=>[...api].reverse().map(x=>x.body.reply_markup?.inline_keyboard?.flat().find(b=>b.callback_data?.startsWith('a2:'+cmd+':'))).find(Boolean)?.callback_data;
+ await post(find('ticket'),true);await post(find('reply'),true);await post('SYNTHETIC_ANSWER <safe>');
+ await post(find('yes'),true);let d=await h.store.publicDetail(id,3);assert.equal(d.status,'new');assert.equal(d.messages.at(-1).deliveryError,'rate_limited');assert.equal(attempt,1);const original=d.messages.at(-1).id;
+ h.advance(1000);await post(find('ticket'),true);await post(find('retry'),true);await post(find('yes'),true);
+ d=await h.store.publicDetail(id,3);assert.equal(d.status,'waiting');assert.equal(d.messages.length,2);assert.equal(d.messages.at(-1).id,original);assert.equal(d.messages.at(-1).delivery,'sent');assert.equal(attempt,2);
+ const deliveries=api.filter(x=>x.method==='sendMessage'&&x.body.text?.includes('SYNTHETIC_ANSWER')&&x.body.reply_markup?.inline_keyboard.flat().some(b=>b.callback_data?.startsWith('u:add:')));
+ assert.equal(deliveries.length,2);assert.ok(deliveries.every(x=>Number(x.body.chat_id)===peer&&x.body.protect_content===true&&x.body.parse_mode==='HTML'));
+ assert.ok(deliveries[1].body.text.includes('&lt;safe&gt;'));
+ await post('u:card:'+id,true);assert.equal((await h.store.publicDetail(id)).messages.length,2);assert.equal(attempt,2);
+});
 test('actual unconfigured service on loopback keeps existing health and gates only exact Support paths',async(t)=>{
  const {spawn}=require('node:child_process'),{once}=require('node:events'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pc-support-http-'));

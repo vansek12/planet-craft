@@ -208,11 +208,11 @@ test('readiness must still hold on a reviewed reply; an unrelated or unconfirmed
   const d=await signed(f.router,f.owner,'support/detail',{id:c.id});
   const body={kind:'reply',expectedRevision:d.body.revision,id:c.id,text:'Synthetic readiness check.'};
   f.setReadiness('foreign_webhook');
-  const foreign=await signed(f.router,f.owner,'support/prepare',body);assert.ok(foreign.status>=400);
-  f.setReadiness('ready');const pending=await signed(f.router,f.owner,'support/prepare',body);assert.equal(pending.status,200);
+  const foreign=await signed(f.router,f.owner,'support/prepare',body);assert.equal(foreign.status,200);
   f.setReadiness('not_registered');
-  const stopped=await signed(f.router,f.owner,'support/commit',{confirmationId:pending.body.confirmationId,confirmationText:pending.body.requiredText});
-  assert.ok(stopped.status>=400);assert.equal(f.sends(),0);
+  const stopped=await signed(f.router,f.owner,'support/commit',{confirmationId:foreign.body.confirmationId,confirmationText:foreign.body.requiredText});
+  assert.equal(stopped.status,200);assert.equal(stopped.body.delivery,'failed');assert.equal(f.sends(),0);
+  const stored=await signed(f.router,f.owner,'support/detail',{id:c.id,v:3});assert.equal(stored.body.messages.at(-1).deliveryError,'not_ready');assert.equal(stored.body.messages.at(-1).retryAllowed,true);
 });
 
 test('the signed file response declares the real size after redaction, not the original Telegram log size',async()=>{

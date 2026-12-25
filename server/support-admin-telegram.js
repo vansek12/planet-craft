@@ -3,6 +3,7 @@
 // All private content travels as new messages from the bot: never forwardMessage.
 const crypto=require('node:crypto');
 const {redacted}=require('./support-core');
+const deliveryState=require('./support-delivery');
 const ID=/^PC-\d{6,12}$/, ATT=/^[a-f0-9]{16}$/;
 const POS=['new','in_progress','waiting','closed'],PRI=['low','normal','high','urgent'];
 const CATS=['complaint','bug','suggestion','question','feedback'];
@@ -10,9 +11,16 @@ const words={
  ru:{home:'Рабочее место',owner:'Владелец',helper:'Помощник',intro:'Обращения, переписка и действия команды поддержки.',inbox:'Обращения',stats:'Статистика',toUser:'В пользовательское меню',back:'Назад',main:'Главное меню',cancel:'Отмена',open:'Открыть обращение',reply:'Ответить',history:'Переписка',status:'Статус',priority:'Приоритет',category:'Категория',date:'Создано',files:'Вложения',close:'Закрыть',reopen:'Открыть снова',block:'Заблокировать спам',unblock:'Снять блокировку',choose:'Выберите значение.',confirm:'Подтвердить',sure:'Проверьте действие',draft:'Текст ответа',write:'Напишите ответ одним сообщением. Он отправится от имени Planet Craft Support, без ссылки на ваш аккаунт.',send:'Отправить ответ',sent:'Ответ доставлен в Telegram.',failed:'Telegram отклонил сообщение. Автоматический дубль не отправлен.',unknown:'Доставка не подтверждена. Не отправляйте повторно без проверки.',done:'Изменение сохранено.',expired:'Экран устарел или доступ изменён. Откройте меню заново.',error:'Операция недоступна. Обновите карточку и проверьте состояние.',noData:'Обращений пока нет.',team:'Поддержка',user:'Пользователь',of:'из',total:'Всего',unread:'Непрочитанных',new:'Новое обращение',file:'Файл',next:'Далее',prev:'Назад',linked:'Привязка Telegram',pair:'Введите этот одноразовый код в уже открытом APANEL. Не пересылайте его. Сам по себе код не даёт прав.',invalidPair:'Приглашение недействительно или уже использовано. Откройте новое в APANEL.',noAccess:'Доступ недоступен.',language:'English',states:['Новое','В работе','Ждёт ответа','Закрыто'],priorities:['Низкий','Обычный','Высокий','Срочный'],categories:['Жалоба','Ошибка','Предложение','Вопрос','Отзыв'],pick:'Выберите обращение.',protected:'Заблокировать участника команды поддержки нельзя.',wait:'Ожидает отправки',empty:'Без текста',note:'В очереди',rated:'Оценка',opBlock:'Заблокировать новые сообщения от отправителя на 30 дней',opUnblock:'Разрешить отправителю новые сообщения',count:'сообщений',refresh:'Обновить',notText:'Нужен текст до 2 000 символов. Вложения в ответе администратора не отправляются.'},
  en:{home:'Workspace',owner:'Owner',helper:'Helper',intro:'Your support inbox, conversations and team actions.',inbox:'Tickets',stats:'Statistics',toUser:'Switch to user menu',back:'Back',main:'Main menu',cancel:'Cancel',open:'Open ticket',reply:'Reply',history:'Conversation',status:'Status',priority:'Priority',category:'Category',date:'Created',files:'Attachments',close:'Close',reopen:'Reopen',block:'Block spam',unblock:'Unblock sender',choose:'Choose an option.',confirm:'Confirm',sure:'Review this action',draft:'Reply preview',write:'Write your reply in one message. It will be sent as Planet Craft Support, without a link to your account.',send:'Send reply',sent:'Reply delivered to Telegram.',failed:'Telegram rejected the message. No duplicate was sent.',unknown:'Delivery is not confirmed. Check before sending again.',done:'Change saved.',expired:'This screen expired or access changed. Open the menu again.',error:'Action unavailable. Refresh the ticket to check its current state.',noData:'No tickets yet.',team:'Support',user:'User',of:'of',total:'Total',unread:'Unread',new:'New support ticket',file:'File',next:'Next',prev:'Back',linked:'Link Telegram',pair:'Enter this one-time code in your already open APANEL. Do not forward it. The code alone does not grant access.',invalidPair:'Invitation invalid or already used. Create a new one in APANEL.',noAccess:'Access unavailable.',language:'Русский',states:['New','In progress','Waiting','Closed'],priorities:['Low','Normal','High','Urgent'],categories:['Complaint','Bug','Suggestion','Question','Feedback'],pick:'Select a ticket.',protected:'A member of the support team cannot be blocked.',wait:'Pending delivery',empty:'No text',note:'In queue',rated:'Rating',opBlock:'Block new messages from this sender for 30 days',opUnblock:'Allow new messages from this sender',count:'messages',refresh:'Refresh',notText:'Please send text of up to 2,000 characters. Admin replies do not accept attachments.'}
 };
+Object.assign(words.ru,{cooldown:'Telegram просит подождать до',recover:'Проверить сохранённый ответ',recoverBody:'Отправка не началась: обращение изменилось или хранилище недоступно. Проверьте историю перед новым подтверждением.',recoverFound:'Попытка уже есть в истории. Повторять её вслепую нельзя.',send:'Отправить пользователю',draft:'Ещё не отправлено. Нажмите «Отправить пользователю».',retry:'Повторить отправку',delivery:'Доставка',blocked:'Отправитель заблокирован',failed:'Ответ сохранён, но Telegram его не доставил.',unknown:'Ответ сохранён. Доставка не подтверждена; повтор запрещён во избежание дубля.'});
+Object.assign(words.en,{cooldown:'Telegram asks you to wait until',recover:'Check saved reply',recoverBody:'Sending did not start: the ticket changed or storage became unavailable. Check the history before confirming again.',recoverFound:'An attempt is already in the history. Do not retry it blindly.',send:'Send to user',draft:'Not sent yet. Press “Send to user”.',retry:'Retry delivery',delivery:'Delivery',blocked:'Sender blocked',failed:'Reply saved but not delivered by Telegram.',unknown:'Reply saved. Delivery is unconfirmed; retry is disabled to prevent duplicates.'});
 const okPeer=n=>Number.isSafeInteger(n)&&n>0;
 const tag=()=>crypto.randomBytes(8).toString('hex');
 const keys=rows=>({inline_keyboard:rows.filter(r=>r?.length)});
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+// Every external string is escaped before applying our own bounded heading markup.
+const rich=s=>{const [header,...body]=String(s).split('\n');return '<b>'+esc(header)+'</b>'+body.map((line,i)=>'\n'+(i===0&&line?'<b>'+esc(line)+'</b>':esc(line))).join('');};
+const date=(n,w)=>new Intl.DateTimeFormat(w===words.en?'en-GB':'ru-RU',{timeZone:'Europe/Moscow',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(n)+' UTC+03:00';
+const canRetry=(m,now)=>m?.retryAllowed&&(m.retryAt===null||now>=m.retryAt);
 const msg=(s,...rest)=>[s,...rest].filter(x=>x!==null&&x!==undefined).join('\n');
 const clean=(s,n)=>[...redacted(String(s??''))].slice(0,n).join('');
 const label=(vals,labels,value)=>labels[vals.indexOf(value)]||'—';
@@ -32,10 +40,11 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
  const btn=(g,text,cb)=>({text,callback_data:'a2:'+cb+':'+g.epoch.slice(0,12)});
  function quota(g){const n=clock(),k=g.epoch;for(const [id,v] of rightsLimit)if(n-v.start>=60000||n<v.start)rightsLimit.delete(id);
   const x=rightsLimit.get(k)||{start:n,total:0};x.total++;rightsLimit.set(k,x);return x.total<=60;}
- async function show(c,g,text,rows,opts={}){await access.check(g);ensureReady();const keyboard=keys(rows);
-  if(c.qid&&!opts.fresh){const r=await transport.editText(g.chatId,c.mid,text,keyboard);
+ async function show(c,g,text,rows,opts={}){const keyboard=keys(rows),body=rich(text);
+  const checked=async fn=>{await access.check(g);ensureReady();const r=await fn();if(r?.delivery!=='failed'||!Number.isInteger(r.retryAfter)||r.retryAfter<1||r.retryAfter>2)return r;await new Promise(ok=>setTimeout(ok,r.retryAfter*1000));await access.check(g);ensureReady();return fn();};
+  if(c.qid&&!opts.fresh){const r=await checked(()=>transport.editText(g.chatId,c.mid,body,keyboard,true));
    if(r?.delivery!=='failed'||!r.notEditable)return r;}
-  await access.check(g);ensureReady();return transport.sendText(g.chatId,text,keyboard);}
+  return checked(()=>transport.sendText(g.chatId,body,keyboard,true));}
  function standard(g,w,id){return id?[btn(g,'‹ '+w.back,'ticket:'+id),btn(g,w.main,'home')]:[btn(g,'‹ '+w.main,'home')];}
  async function change(g,patch){return access.sessionStep(g,v=>{Object.assign(v,patch);return {result:true};});}
  async function home(c,g,w){await change(g,{mode:true,pending:null});const count=await store.stats();return show(c,g,msg('PLANET CRAFT  /  SUPPORT',w.home,'',w.intro,'',w.unread+': '+count.unread+'   ·   '+w.total+': '+count.total),[
@@ -48,32 +57,45 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
   [...(t.status==='closed'?[]:[btn(g,w.reply,'reply:'+t.id)]),btn(g,w.history,'history:'+t.id+':0')],
   [btn(g,w.status,'status:'+t.id),btn(g,w.priority,'priority:'+t.id)],
   [btn(g,t.status==='closed'?w.reopen:w.close,(t.status==='closed'?'reopen:':'close:')+t.id)],
-  g.slot==='owner'?[btn(g,w.block+' / '+w.unblock,'spam:'+t.id)]:[],
+  g.slot==='owner'?[btn(g,t.blocked?w.unblock:w.block,(t.blocked?'unblock:':'block:')+t.id)]:[],
+  ...((t.status!=='closed'&&t.messages?.filter(m=>m.retryAllowed).slice(-1).map(m=>[btn(g,w.retry,'retry:'+t.id+':'+m.id)]))||[]),
   [btn(g,'‹ '+w.inbox,'list:0'),btn(g,w.main,'home')]];
- async function ticket(c,g,w,id,notice){if(!ID.test(id))throw Error('BAD');const d=await store.publicDetail(id,true);
-  const date=new Intl.DateTimeFormat(w===words.en?'en-GB':'ru-RU',{timeZone:'UTC',year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(d.createdAt)+' UTC';
+ async function ticket(c,g,w,id,notice){if(!ID.test(id))throw Error('BAD');const d=await store.publicDetail(id,3);
+  const last=d.messages.filter(m=>m.direction==='out').at(-1);
+  const delivery=last?(w.delivery+': '+(last.delivery==='sent'?w.sent:last.delivery==='failed'?w.failed:last.delivery==='pending'?w.wait:w.unknown)+(last.deliveryError?' ('+last.deliveryError+')':'')+(last.retryAt>clock()?' / '+date(last.retryAt,w):'')):null;
   return show(c,g,msg('SUPPORT  /  '+d.id,notice?notice+'\n':null,clean(d.subject,96),'',w.category+': '+label(CATS,w.categories,d.category),
-  w.status+': '+label(POS,w.states,d.status),w.priority+': '+label(PRI,w.priorities,d.priority),w.date+': '+date,d.rating?w.rated+': '+d.rating+' / 5':null),cardUi(g,w,d));}
- async function history(c,g,w,id,i){if(!ID.test(id)||!Number.isInteger(i)||i<0||i>31)throw Error('BAD');const t=await store.publicDetail(id),n=t.messages.length;
+  w.status+': '+label(POS,w.states,d.status),w.priority+': '+label(PRI,w.priorities,d.priority),w.date+': '+date(d.createdAt,w),d.rating?w.rated+': '+d.rating+' / 5':null,d.blocked?w.blocked:null,delivery),cardUi(g,w,d));}
+ async function history(c,g,w,id,i){if(!ID.test(id)||!Number.isInteger(i)||i<0||i>31)throw Error('BAD');const t=await store.publicDetail(id,3),n=t.messages.length;
   if(i>=n)i=Math.max(0,n-1);const m=t.messages[n-1-i],rows=[];
   for(const a of m?.attachments||[])rows.push([btn(g,'↧ '+clean(a.name,30)+' · '+Math.ceil(a.size/1024)+' KB','file:'+id+':'+a.id)]);
+  if(t.status!=='closed'&&m?.retryAllowed)rows.push([btn(g,w.retry,'retry:'+id+':'+m.id)]);
   rows.push([...(i>0?[btn(g,'‹ '+w.prev,'history:'+id+':'+(i-1))]:[]),...(i+1<n?[btn(g,w.next+' ›','history:'+id+':'+(i+1))]:[])],standard(g,w,id));
   const delivery=m?.direction==='out'?' · '+({sent:w.sent,failed:w.failed,unknown:w.unknown,pending:w.wait}[m.delivery]||w.unknown):'';
-  return show(c,g,msg('SUPPORT  /  '+id,w.history+' · '+(n-i)+' '+w.of+' '+n,'',(m?.direction==='out'?w.team:w.user)+delivery,clean(m?.text,2000)||w.empty),rows);}
+  return show(c,g,msg('SUPPORT  /  '+id,w.history+' · '+(n-i)+' '+w.of+' '+n,'',(m?.direction==='out'?w.team:w.user)+delivery,m?.at?date(m.at,w):null,m?.deliveryError?w.delivery+': '+m.deliveryError:null,m?.retryAt>clock()?date(m.retryAt,w):null,clean(m?.text,2000)||w.empty),rows);}
  async function draft(c,g,w,p,desc){const nonce=tag(),pending={...p,nonce,at:clock()};await change(g,{mode:true,pending});
-  return show(c,g,msg('SUPPORT  /  '+p.id,w.sure,'',desc),[[btn(g,p.kind==='reply'?w.send:w.confirm,'yes:'+nonce)],[btn(g,w.cancel,'ticket:'+p.id)]]);}
+  return show(c,g,msg('SUPPORT  /  '+p.id,w.sure,'',desc),[[btn(g,p.kind==='reply'?w.send:p.kind==='retry'?w.retry:w.confirm,'yes:'+nonce)],[btn(g,w.cancel,'ticket:'+p.id)]]);}
+ async function recover(c,g,w,p){if(!p?.attemptOp||clock()<p.at||clock()-p.at>=900000)throw Error('STALE');
+  const t=await store.getDetail(p.id),found=t.messages.some(m=>m.direction==='out'&&(m.opId===p.attemptOp||p.kind==='reply'&&m.at>=p.at&&m.text===p.text));
+  if(found||t.status==='closed'){await change(g,{pending:null});return ticket(c,g,w,p.id,found?w.recoverFound:w.expired);}
+  if(p.kind==='retry'){const m=t.messages.find(m=>m.id===p.messageId),receipt=m&&deliveryState.deliveryFields(m,clock());if(!canRetry(receipt,clock()))return ticket(c,g,w,p.id,w.expired);return draft(c,g,w,{kind:'retry',id:p.id,expectedRevision:t.revision,messageId:p.messageId},msg(w.retry,'',clean(m.text,2000)));}
+  if(p.kind!=='reply')throw Error('STALE');return draft(c,g,w,{kind:'reply',id:p.id,expectedRevision:t.revision,text:p.text},msg(w.draft,'',p.text));
+ }
  async function action(c,g,w,cmd,args,s){
   if(cmd==='lang'){const lang=s.lang==='en'?'ru':'en';await access.setLang(g,lang);await change(g,{lang});return home(c,g,words[lang]);}
   if(cmd==='home')return home(c,g,w);
   if(cmd==='list'){await change(g,{mode:true,pending:null});return list(c,g,w,Number(args[0]));}
   if(cmd==='stats'){await access.check(g,true);const a=await store.stats();return show(c,g,msg('SUPPORT  /  '+w.stats,w.total+': '+a.total,w.unread+': '+a.unread,'',...POS.map((x,i)=>w.states[i]+': '+a.byStatus[x])),[standard(g,w)]);}
-  if(cmd==='yes'){const nonce=args[0];if(!/^[a-f0-9]{16}$/.test(nonce||''))throw Error('BAD');
-   const p=await access.sessionStep(g,v=>{const p=v.pending;if(!p||p.nonce!==nonce||clock()<p.at||clock()-p.at>=120000)return {write:false,result:null};v.pending=null;return {result:p};});
-   if(!p)throw Error('STALE');const op=crypto.randomBytes(16).toString('hex');
+  if(cmd==='recover'){const p=await access.sessionStep(g,v=>({write:false,result:v.pending?.nonce===args[0]?v.pending:null}));return recover(c,g,w,p);}
+  if(cmd==='yes'){const nonce=args[0];if(!/^[a-f0-9]{16}$/.test(nonce||''))throw Error('BAD');const op=crypto.randomBytes(16).toString('hex');
+   const p=await access.sessionStep(g,v=>{const p=v.pending;if(!p||p.nonce!==nonce||clock()<p.at)return {write:false,result:null};if(p.attemptOp)return {write:false,result:{...p,recover:true}};if(clock()-p.at>=120000)return {write:false,result:null};
+    if(p.kind==='reply'||p.kind==='retry')v.pending={...p,attemptOp:op};else v.pending=null;return {result:p};});
+   if(!p)throw Error('STALE');if(p.recover)return show(c,g,w.recoverBody,[[btn(g,w.recover,'recover:'+nonce)],[btn(g,w.cancel,'ticket:'+p.id)]]);
    if(p.kind==='spam'){await access.spam(g,p.id,p.expectedRevision,p.on,op);return ticket(c,g,w,p.id,w.done);}
-   const {nonce:_n,at:_t,...a}=p;ensureReady();if(a.kind==='reply'&&transport.verifyReady){if(!await transport.verifyReady())throw Error('ROUTE_UNAVAILABLE');}ensureReady();const r=await store.reserve(a,op,g.actor,g);
-   if(a.kind==='reply'){let d='unknown';try{await access.check(g);ensureReady();const x=await transport.sendReply(r.chatId,a.text,{id:r.id,locale:r.locale});if(['sent','failed','unknown'].includes(x?.delivery))d=x.delivery;}catch{}
-    await store.finish(a,op,d);return ticket(c,g,w,r.id,w[d]);}
+   const {nonce:_n,at:_t,...a}=p;let r;try{r=await store.reserve(a,op,g.actor,g);}catch(e){if(a.kind==='reply'||a.kind==='retry')return show(c,g,w.recoverBody,[[btn(g,w.recover,'recover:'+nonce)],[btn(g,w.cancel,'ticket:'+p.id)]]);throw e;}
+   if(a.kind==='reply'||a.kind==='retry'){try{await access.sessionStep(g,v=>{if(v.pending?.attemptOp!==op)return {write:false};v.pending=null;return {};});}catch{/* durable reservation owns this attempt; duplicate confirmation still cannot send */}}
+   if(a.kind==='reply'||a.kind==='retry'){
+    const receipt=await deliveryState.dispatchReserved({reservation:r,verify:async()=>!transport.verifyReady?ready():await transport.verifyReady(),beforeSend:async()=>{await access.check(g);return ready()&&await store.checkReserved(r);},send:(...args)=>transport.sendReply(...args)});
+    await store.finish(a,op,receipt);return ticket(c,g,w,r.id,w[receipt.delivery]);}
    return ticket(c,g,w,r.id,w.done);
   }
   const id=args[0];if(!ID.test(id||''))throw Error('BAD');
@@ -81,13 +103,14 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
   if(cmd==='history')return history(c,g,w,id,Number(args[1]));
   if(cmd==='file'){if(!ATT.test(args[1]||''))throw Error('BAD');const a=await store.findFile({id,attachmentId:args[1]});await access.check(g);
    return transport.sendAttachment(g.chatId,a.fileId,{mime:a.mime,name:a.name,size:a.size},async()=>{await access.check(g);ensureReady();});}
-  const t=await store.publicDetail(id);
+  const t=await store.publicDetail(id,3);
+  if(cmd==='retry'){const m=t.messages.find(m=>m.id===args[1]&&m.direction==='out');if(t.status==='closed'||!m?.retryAllowed)throw Error('STALE');if(!canRetry(m,clock()))return ticket(c,g,w,id,w.cooldown+' '+date(m.retryAt,w));return draft(c,g,w,{kind:'retry',id,expectedRevision:t.revision,messageId:m.id},msg(w.retry,'',clean(m.text,2000)));}
   if(cmd==='reply'){if(t.status==='closed')throw Error('STALE');await change(g,{mode:true,pending:{kind:'compose',id,expectedRevision:t.revision,at:clock()}});
    return show(c,g,msg('SUPPORT  /  '+id,w.reply,'',w.write),[[btn(g,w.cancel,'ticket:'+id)]]);}
   if(cmd==='status'||cmd==='priority'){const vals=cmd==='status'?POS:PRI,labs=cmd==='status'?w.states:w.priorities;
    return show(c,g,msg('SUPPORT  /  '+id,w[cmd],'',w.choose),[...vals.map((v,i)=>[btn(g,(t[cmd]===v?'● ':'')+labs[i],'set:'+id+':'+cmd+':'+v)]),standard(g,w,id)]);}
-  if(cmd==='spam'){await access.check(g,true);const row=await store.getDetail(id);const ban=await access.blocked(g,row);
-   return draft(c,g,w,{kind:'spam',id,expectedRevision:t.revision,on:!ban},ban?w.opUnblock:w.opBlock);}
+  if(['spam','block','unblock'].includes(cmd)){await access.check(g,true);const row=await store.getDetail(id);const ban=await access.blocked(g,row),on=cmd==='spam'?!ban:cmd==='block';if(on===ban)throw Error('STALE');
+   return draft(c,g,w,{kind:'spam',id,expectedRevision:t.revision,on},on?w.opBlock:w.opUnblock);}
   let field='status',value;if(cmd==='close')value='closed';else if(cmd==='reopen')value='in_progress';else if(cmd==='set'){field=args[1];value=args[2];}
   if(!['status','priority'].includes(field)||!(field==='status'?POS:PRI).includes(value))throw Error('BAD');
   return draft(c,g,w,{kind:'update',id,expectedRevision:t.revision,[field]:value},w[field]+': '+label(field==='status'?POS:PRI,field==='status'?w.states:w.priorities,value));
@@ -130,7 +153,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
  }
  function arm(delay){if(timer||!Number.isFinite(delay))return;timer=setTimeout(()=>{timer=null;startDrain();},Math.max(80,Math.min(delay,120000)));timer.unref?.();}
  async function flush(){for(let i=0;i<8;i++){if(!ready())return;const {entry:e,grant:g,delay,locale}=await access.next();if(!e){if(delay!==null)arm(delay);return;}
-   let d={delivery:'unknown'};try{await access.check(g);if(!ready()){await access.result(e,{delivery:'failed',retryAfter:15});return;}const w=words[locale==='en'?'en':'ru'];const r=await transport.sendText(g.chatId,msg('PLANET CRAFT  /  SUPPORT','',w.new+' · '+e.id),keys([[btn(g,w.open,'ticket:'+e.id),btn(g,w.reply,'reply:'+e.id)],[btn(g,w.close,'close:'+e.id)]]));
+   let d={delivery:'unknown'};try{await access.check(g);if(!ready()){await access.result(e,{delivery:'failed',retryAfter:15});return;}const w=words[locale==='en'?'en':'ru'];const r=await transport.sendText(g.chatId,rich(msg('PLANET CRAFT  /  SUPPORT','',w.new+' · '+e.id)),keys([[btn(g,w.open,'ticket:'+e.id),btn(g,w.reply,'reply:'+e.id)],[btn(g,w.close,'close:'+e.id)]]),true);
     if(['sent','failed','unknown'].includes(r?.delivery))d=r;}catch{}
    await access.result(e,d);
   }arm(1000);}

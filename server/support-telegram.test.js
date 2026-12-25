@@ -31,7 +31,7 @@ function harness(option={}){
   if(m==='getMe')return asJson({id:11,is_bot:true,username:'PlanetSupportTestBot'});
   if(m==='getWebhookInfo')return asJson({url:hook,pending_update_count:3,last_error_message:'never return this'});
   if(m==='setWebhook'){hook=payload.url;return asJson(true);}
-  if(['sendMessage','editMessageText','editMessageCaption','sendPhoto'].includes(m))return asJson({message_id:calls.length});
+  if(['sendMessage','editMessageText','editMessageCaption','sendPhoto'].includes(m))return asJson({message_id:calls.length,chat:{id:Number(payload.chat_id),type:'private'}});
   if(m==='answerCallbackQuery')return asJson(true);if(m==='getFile')return asJson({file_path:option.filePath||'documents/file_5.bin',file_size:option.fileSize??option.bytes?.length});
   if(u.pathname.startsWith('/file/'))return new Response(option.bytes||png);
   throw Error('unhandled fake method');
@@ -184,11 +184,25 @@ test('sensitive pasted key blocks and zero-width formatting are never forwarded'
  assert.equal(redact('before\n'+block+'\nafter\u202etime'),'before\n[REDACTED]\naftertime');
  assert.equal(redact('test xoxb-'+'example_value_here'),'test [REDACTED]');
 });
-test('send receipts distinguish rejection from unknown and never retry or leak request URLs',async()=>{
- for(const [name,fetch,expected] of [['rejected',async()=>new Response('no',{status:403}),'failed'],['unknown',async(m,b,u)=>{throw Error(u);},'unknown'],['server',async()=>new Response('no',{status:503}),'unknown'],['bad-format',async()=>new Response('???'),'unknown'],['denied-json',async()=>new Response(JSON.stringify({ok:false,error_code:400,description:token})),'failed'],['accepted',async()=>asJson({message_id:123}),'sent']]){
-  const h=harness({fetch});const r=await h.bot.sendReply('101','plain reply');assert.deepEqual(r,{delivery:expected},name);assert.equal(h.calls.length,1);assert.equal(JSON.stringify(r).includes(token),false);
+test('safe Telegram receipt classification, matching private peer and no blind retry or secret exposure',async()=>{
+ const rej=(code,parameters)=>new Response(JSON.stringify({ok:false,error_code:code,description:token,parameters}),{status:code});
+ for(const [name,fetch,expected,err,http,after] of [
+  ['bare rejected',async()=>new Response('no',{status:403}),'unknown','unknown',403,null],
+  ['network',async(m,b,u)=>{throw Error(u);},'unknown','unknown',null,null],
+  ['server',async()=>new Response('no',{status:503}),'unknown','unknown',503,null],
+  ['bad json',async()=>new Response('???'),'unknown','unknown',null,null],
+  ['denied 400',async()=>rej(400),'failed','rejected',400,null],
+  ['denied 403',async()=>rej(403),'failed','rejected',403,null],
+  ['rate',async()=>rej(429,{retry_after:1}),'failed','rate_limited',429,1],
+  ['bare rate',async()=>new Response('no',{status:429}),'unknown','unknown',429,null],
+  ['wrong peer',async()=>asJson({message_id:123,chat:{id:1234,type:'private'}}),'unknown','unknown',null,null],
+  ['zero id',async()=>asJson({message_id:0,chat:{id:101,type:'private'}}),'unknown','unknown',null,null],
+  ['wrong sender',async()=>asJson({message_id:123,chat:{id:101,type:'private'},from:{id:11,is_bot:true}}),'unknown','unknown',null,null],
+  ['503 body says 429',async()=>new Response(JSON.stringify({ok:false,error_code:429,parameters:{retry_after:1}}),{status:503}),'unknown','unknown',503,null],
+  ['accepted',async()=>asJson({message_id:123,chat:{id:101,type:'private'}}),'sent',null,null,null]]){
+  const h=harness({fetch});const r=await h.bot.sendReply('101','plain reply');assert.deepEqual(r,{delivery:expected,deliveryError:err,deliveryHttpStatus:http,retryAfter:after},name);assert.equal(h.calls.length,1);assert.equal(JSON.stringify(r).includes(token),false);
  }
- const h=harness();assert.deepEqual(await h.bot.sendReply('@other','hello'),{delivery:'failed'});assert.equal(h.calls.length,0);
+ const h=harness();assert.equal((await h.bot.sendReply('@other','hello')).deliveryError,'invalid_reply');assert.equal(h.calls.length,0);
 });
 test('global storage quota does not acknowledge and discard unpersisted tickets; later retry succeeds once',async()=>{
  const opt={globalLimited:true},h=harness(opt),message=h.msg('/start');

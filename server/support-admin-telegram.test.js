@@ -83,9 +83,44 @@ test('notification → open → reply draft → confirm once → history → clo
  await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list');await h.click(111111,'ticket');await h.click(111111,'close');assert.equal((await h.store.publicDetail(id)).status,'waiting');await h.click(111111,'yes');
  assert.equal((await h.store.publicDetail(id)).status,'closed');await h.click(111111,'reopen');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).status,'in_progress');
  await h.click(111111,'priority');await h.click(111111,'set:'+id+':priority:urgent');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).priority,'urgent');
- await h.click(111111,'spam');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id,true)).blocked,true);
+ await h.click(111111,'block');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id,true)).blocked,true);
+ await h.click(111111,'unblock');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id,true)).blocked,false);
+ await h.click(111111,'block');await h.click(111111,'yes');
  const blocked=await h.store.ingest({chatId:'211111',updateId:h.id(),kind:'message',text:'spam'});assert.equal(blocked.reason,'blocked');
  const forgot=await h.store.ingest({chatId:'211111',updateId:h.id(),kind:'forget'});assert.equal(forgot.status,'forgotten');await assert.rejects(h.store.getDetail(id));
+});
+test('same-chat owner reply routes to the saved user chat exactly once and stays safe after a confirmed rate rejection',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('111111');await h.tg.notifyCreated(id);
+ const seen=[];h.transport.sendReply=async(chat,text,meta)=>{seen.push({chat,text,meta});return seen.length===1?{delivery:'failed',deliveryError:'rate_limited',deliveryHttpStatus:429,retryAfter:3}:{delivery:'sent'};};
+ await h.click(111111,'ticket');await h.click(111111,'reply');await h.tg.handle(h.msg(111111,'<fixture> & test'));
+ assert.match(h.events.at(-1).text,/&lt;fixture&gt; &amp; test/);assert.match(h.events.at(-1).text,/<b>/);assert.equal(seen.length,0);
+ const yes=await h.click(111111,'yes');await h.tg.handle(yes);
+ let d=await h.store.publicDetail(id,3),m=d.messages.at(-1);assert.equal(seen.length,1);assert.equal(seen[0].chat,'111111');assert.equal(d.status,'new');assert.equal(m.deliveryError,'rate_limited');
+ h.advance(3000);await h.tg.handle(h.callback(111111,'a2:ticket:'+id+':'+(await h.store.adminAccess.grant('111111')).epoch.slice(0,12)));
+ await h.click(111111,'retry');const again=await h.click(111111,'yes');await h.tg.handle(again);
+ d=await h.store.publicDetail(id,3);assert.equal(seen.length,2);assert.equal(d.messages.length,2);assert.equal(d.messages.at(-1).id,m.id);assert.equal(d.status,'waiting');assert.equal(d.messages.at(-1).delivery,'sent');
+ assert.equal(await h.tg.handle(h.callback(111111,'u:card:'+id)),false);assert.equal(await h.tg.handle(h.msg(111111,'user-side input')),false);
+});
+test('owner-authorized APANEL block and unblock are individually confirmed and helpers cannot use signed shortcut',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('222333'),revision=(await h.store.publicDetail(id)).revision;
+ await assert.rejects(h.act({kind:'block',id,expectedRevision:revision},{keyId,scopes:['read','moderate']}),{code:'SUPPORT_SCOPE_REQUIRED'});
+ await h.act({kind:'block',id,expectedRevision:revision});assert.equal((await h.store.publicDetail(id,3)).blocked,true);
+ await h.act({kind:'unblock',id,expectedRevision:revision});assert.equal((await h.store.publicDetail(id,3)).blocked,false);
+});
+test('stale or uncertain reservation preserves a reviewable draft, never sends until fresh confirmation',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111');await h.tg.notifyCreated(id);await h.click(111111,'ticket');await h.click(111111,'reply');await h.tg.handle(h.msg(111111,'preserve fixture'));
+ await h.store.ingest({chatId:'211111',updateId:h.id(),kind:'message',text:'new incoming'});
+ await h.click(111111,'yes');assert.equal(h.out.length,0);assert.ok(h.events.at(-1).kb.inline_keyboard.flat().some(b=>b.callback_data.startsWith('a2:recover:')));
+ await h.click(111111,'recover');assert.match(h.events.at(-1).text,/preserve fixture/);assert.equal(h.out.length,0);
+ await h.click(111111,'yes');assert.equal(h.out.length,1);assert.equal((await h.store.publicDetail(id,3)).messages.filter(m=>m.direction==='out').length,1);
+});
+test('lost reserve acknowledgement is checked, not automatically recreated or sent',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111');await h.tg.notifyCreated(id);await h.click(111111,'ticket');await h.click(111111,'reply');await h.tg.handle(h.msg(111111,'lost ACK fixture'));
+ const original=h.store.reserve;h.store.reserve=async(...args)=>{await original(...args);throw Error('synthetic lost ACK');};
+ await h.click(111111,'yes');assert.equal(h.out.length,0);
+ h.store.reserve=original;await h.click(111111,'recover');assert.equal(h.out.length,0);
+ const d=await h.store.publicDetail(id,3);assert.equal(d.messages.filter(m=>m.direction==='out').length,1);assert.equal(d.messages.at(-1).delivery,'pending');assert.equal(d.messages.at(-1).retryAllowed,false);
+ assert.match(h.events.at(-1).text,/already in the history/);
 });
 test('helper permissions, owner self-ticket + explicit return to user mode cancels an admin draft',async()=>{
  const h=rig();await h.link(111111);await h.link(222222,'helper1');const id=await h.seed('111111');await h.tg.notifyCreated(id);
