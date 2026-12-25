@@ -109,7 +109,50 @@ def select(items, manual, tag, preview=False):
     return [r for r in items if after_baseline(r) and ready(r)]
 
 
-def compose(r, channel, lang):
+def normalize_custom_message(message=None):
+    """Manual text only: canonical LF, no active links/mentions, no silent edits."""
+    if message is None or message == "":
+        return None
+    if not isinstance(message, str):
+        raise ValueError("Invalid custom message")
+    value = message.replace("\r\n", "\n").replace("\r", "\n")
+    if len(value) > 1200 or not value.strip():
+        raise ValueError("Invalid custom message length or blank text")
+    if any((ord(c) < 32 or 127 <= ord(c) <= 159) and c not in "\n\t" for c in value):
+        raise ValueError("Control characters in custom message")
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        raise ValueError("Invalid Unicode in custom message")
+    if "://" in value or "www." in value.lower() or "@" in value:
+        raise ValueError("Use the automatic installer links; custom links and mentions are not allowed")
+    return value
+
+
+def default_message(r, lang):
+    en = lang == "en"
+    notes = []
+    for line in (r.get("body") or "").splitlines():
+        line = re.sub(r"^[#>*\s•-]+", "", line).strip()
+        line = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"https?://\S+", "", line).strip()
+        if line:
+            notes.append(line[:145] + ("…" if len(line) > 145 else ""))
+    excerpt = "\n".join("• " + n for n in notes[:5])
+    if not excerpt:
+        excerpt = "See the release page for details." if en else "Подробности на странице релиза."
+    elif len(notes) > 5:
+        excerpt += "\n…"
+    return excerpt
+
+
+def escape_custom_discord(message):
+    # Escape Markdown syntax, including list markers at the start of lines.
+    # This layer is protective encoding only; do not rewrite accepted prose.
+    plain = re.sub(r"([\\*_~|>\x60\[\]<#])", lambda m: chr(92) + m.group(0), message)
+    return re.sub(r"(?m)^([ \t]*)([-+]|[0-9]+[.)])(?=[ \t])",
+                  lambda m: m.group(1) + m.group(2)[:-1] + chr(92) + m.group(2)[-1], plain)
+
+
+def compose(r, channel, lang, custom_message=None):
     tag = r["tag_name"]
     if not re.fullmatch(r"[a-zA-Z0-9._+-]{1,60}", tag):
         raise ValueError("Unsupported tag")
@@ -126,18 +169,8 @@ def compose(r, channel, lang):
         if names:
             installers.append((ext[1:].upper(), f"https://github.com/{REPO}/releases/download/"
                                + quote(tag, safe="") + "/" + quote(names[0], safe="")))
-    notes = []
-    for line in (r.get("body") or "").splitlines():
-        line = re.sub(r"^[#>*\s•-]+", "", line).strip()
-        line = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", line)
-        line = re.sub(r"https?://\S+", "", line).strip()
-        if line:
-            notes.append(line[:145] + ("…" if len(line) > 145 else ""))
-    excerpt = "\n".join("• " + n for n in notes[:5])
-    if not excerpt:
-        excerpt = "See the release page for details." if en else "Подробности на странице релиза."
-    elif len(notes) > 5:
-        excerpt += "\n…"
+    custom = normalize_custom_message(custom_message)
+    excerpt = default_message(r, lang) if custom is None else custom
     title = "🪐 Planet Craft  ·  " + tag
     heading = "What's new" if en else "Что нового"
     download = "Download for Windows" if en else "Скачать для Windows"
@@ -153,6 +186,8 @@ def compose(r, channel, lang):
     links = "  ·  ".join(f"[{label}]({link})" for label, link in installers)
     installer_line = f"⬇️ {links}\n" if links else ""
     plain = re.sub(r"([\\\\*_~|>\x60\[\]<])", lambda m: chr(92) + m.group(0), excerpt)
+    if custom is not None:
+        plain = escape_custom_discord(custom)
     return {"allowed_mentions": {"parse": []}, "embeds": [{
         "title": title, "url": url, "color": 0x1BD96A,
         "description": f"**{heading}**\n{plain}\n\n🟢 [{download}]({site})\n{installer_line}📦 [{full}]({url})",
@@ -290,6 +325,10 @@ def main():
         raise ValueError("Invalid channel/language")
     if operation not in {"release", "check", "test"} or (not manual and operation != "release"):
         raise ValueError("Invalid workflow operation")
+    raw_custom = ENV.get("CUSTOM_MESSAGE", "")
+    if raw_custom and (not manual or operation != "release"):
+        raise ValueError("Custom message is only available for manual release publication")
+    custom_message = normalize_custom_message(raw_custom) if manual and operation == "release" else None
     preview = ENV.get("PREVIEW", "true") != "false"
     if not manual and (ENV.get("PROMO_ENABLED") != "true" or preview):
         raise ValueError("Automatic delivery not explicitly enabled")
@@ -309,7 +348,7 @@ def main():
                 summary(f"{r['tag_name']}: " + ("eligible future release" if after_baseline(r) else "historical; live publication blocked"))
             for channel in targets:
                 for r in items:
-                    print(channel, json.dumps(compose(r, channel, lang), ensure_ascii=False))
+                    print(channel, json.dumps(compose(r, channel, lang, custom_message=custom_message), ensure_ascii=False))
             return
         if not items:
             summary("No new stable installers after " + BASELINE_TAG + ".")
@@ -328,7 +367,7 @@ def main():
             else:
                 for r in items:
                     try:
-                        if not deliver(state, r, channel, compose(r, channel, lang), url):
+                        if not deliver(state, r, channel, compose(r, channel, lang, custom_message=custom_message), url):
                             failed = True
                     except Exception as error:
                         status = str(error.status) if isinstance(error, RequestError) else type(error).__name__

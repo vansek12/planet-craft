@@ -32,6 +32,11 @@ on:
         description: Message language
         options: [ru, en]
         default: ru
+      custom_message:
+        description: Optional plain-text release message, up to 1200 characters; links are added automatically
+        type: string
+        required: false
+        default: ''
       confirm_test:
         description: Explicitly authorize one synthetic test message per selected channel
         type: boolean
@@ -69,6 +74,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           CHANNEL: ${{ inputs.channel }}
           LANGUAGE: ${{ inputs.language }}
+          CUSTOM_MESSAGE: ${{ inputs.operation == 'release' && inputs.custom_message || '' }}
           PREVIEW: "true"
         run: python3 -B promotion/announce.py
   check:
@@ -142,6 +148,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           CHANNEL: ${{ inputs.channel || vars.PROMO_CHANNEL || 'both' }}
           LANGUAGE: ${{ inputs.language || vars.PROMO_LANGUAGE || 'ru' }}
+          CUSTOM_MESSAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.custom_message || '' }}
           PREVIEW: "false"
           PROMO_ENABLED: ${{ vars.PROMO_ENABLED }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

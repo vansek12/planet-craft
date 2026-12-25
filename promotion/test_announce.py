@@ -152,3 +152,136 @@ class Tests(unittest.TestCase):
         with patch.object(a,"request",side_effect=[items,assets]),redirect_stdout(io.StringIO()) as out:
             self.assertEqual(stats.report(),9)
             self.assertIn("Total | 7 | 2",out.getvalue())
+
+    def test_custom_message_exact_plain_text_and_default_payload(self):
+        for channel in ("telegram", "discord"):
+            for lang in ("ru", "en"):
+                default = a.compose(self.r, channel, lang)
+                self.assertEqual(default, a.compose(self.r, channel, lang, None))
+                self.assertEqual(default, a.compose(self.r, channel, lang, ""))
+        raw = '  \tПервый <safe> & "quote" #heading *literal* \\\r\n  - список\r1. text\nпоследняя  '
+        canonical = raw.replace("\r\n", "\n").replace("\r", "\n")
+        self.assertEqual(a.normalize_custom_message(raw), canonical)
+        telegram = a.compose(self.r, "telegram", "ru", raw)
+        text = telegram["text"]
+        body = text.split("</b>\n", 2)[2].split("\n\n🟢", 1)[0]
+        self.assertEqual(a.html.unescape(body), canonical)
+        self.assertIn("&lt;safe&gt;", body)
+        self.assertNotIn("@everyone", body)
+        self.assertIn("/releases/download/v1.2.3/X.MSI", text)
+        self.assertIn("utm_source=telegram", text)
+        discord = a.compose(self.r, "discord", "en", raw)
+        excerpt = discord["embeds"][0]["description"].split("**What's new**\n", 1)[1].split("\n\n🟢", 1)[0]
+        self.assertEqual(a.re.sub(r"\\(.)", r"\1", excerpt), canonical)
+        self.assertIn(r"\<safe\>", excerpt)
+        self.assertIn(r"\#heading", excerpt)
+        self.assertIn(r"  \- список", excerpt)
+        self.assertIn(r"1\. text", excerpt)
+        self.assertEqual(discord["allowed_mentions"], {"parse": []})
+        self.assertIn("/releases/download/v1.2.3/X.MSI", discord["embeds"][0]["description"])
+        self.assertIn("/en/?utm_source=discord", discord["embeds"][0]["description"])
+        self.assertTrue(a.default_message(self.r, "ru").startswith("• "))
+        self.assertEqual(a.default_message(dict(self.r, body=""), "en"), "See the release page for details.")
+
+    def test_custom_message_canonical_limits_and_validation(self):
+        self.assertIsNone(a.normalize_custom_message())
+        self.assertIsNone(a.normalize_custom_message(""))
+        valid = "😀" * 1200
+        self.assertEqual(a.normalize_custom_message(valid), valid)
+        for channel in ("telegram", "discord"):
+            payload = a.compose(self.r, channel, "ru", valid)
+            contents = payload["text"] if channel == "telegram" else payload["embeds"][0]["description"]
+            self.assertLessEqual(len(contents.encode("utf-16-le")) // 2, 4096)
+        for invalid in (" \n\t ", "x" * 1201, "😀" * 1201, "hello\x00", "hello\x7f",
+                        "hello\x85", "hello\x9f", "https://not-allowed.invalid", "WWW.EXAMPLE",
+                        "ftp://example.invalid", "@everyone", "test@example.invalid", "\ud800", 42):
+            with self.subTest(case=repr(invalid)[:60]):
+                with self.assertRaises(ValueError):
+                    a.normalize_custom_message(invalid)
+        self.assertEqual(a.normalize_custom_message(" \nkeep tabs\t and ends  "), " \nkeep tabs\t and ends  ")
+
+    def test_custom_message_preview_equals_live_payload_and_dedupe(self):
+        raw = "  Fixture <safe>\r\nLine two: *literal*  "
+        env = {"MODE":"workflow_dispatch", "OPERATION":"release", "CHANNEL":"both", "LANGUAGE":"ru",
+               "TAG":self.r["tag_name"], "CUSTOM_MESSAGE":raw, "PREVIEW":"true",
+               "TELEGRAM_BOT_TOKEN":"123:fixture", "TELEGRAM_CHAT_ID":"@fixture",
+               "DISCORD_WEBHOOK_URL":"https://discord.com/api/webhooks/123/fixture"}
+        with patch.object(a, "ENV", env), patch.object(a, "releases", return_value=[self.r]), \
+                patch.object(a, "request") as req, redirect_stdout(io.StringIO()) as out:
+            a.main()
+            req.assert_not_called()
+        preview = {line.split(" ", 1)[0]: json.loads(line.split(" ", 1)[1])
+                   for line in out.getvalue().splitlines() if line.startswith(("telegram {","discord {"))}
+        self.assertEqual(set(preview), {"telegram", "discord"})
+
+        records = {"490368146-telegram": "sent", "490368146-discord": "sent"}
+        saved = []
+        sent = {}
+        sha = "fixture-original"
+        def request(url, data=None, method=None, missing=False):
+            nonlocal records, sha
+            if url == a.API + "/contents/deliveries.json?ref=" + a.BRANCH:
+                return {"sha":sha, "content":base64.b64encode(json.dumps(records).encode()).decode()}
+            if url == a.API + "/contents/deliveries.json":
+                self.assertEqual(method, "PUT")
+                self.assertEqual(data["sha"], sha)
+                records = json.loads(base64.b64decode(data["content"]))
+                saved.append(records.copy())
+                sha = "fixture-" + str(len(saved))
+                return {"content":{"sha":sha}}
+            if url.endswith("/sendMessage"):
+                channel = "telegram"
+                body = dict(data)
+                self.assertEqual(body.pop("chat_id"), "@fixture")
+                receipt = {"ok":True,"result":{"message_id":1}}
+            elif url.endswith("?wait=true"):
+                channel = "discord"
+                body = data
+                receipt = {"id":"2"}
+            else:
+                raise AssertionError("Unexpected mock endpoint")
+            self.assertNotIn(channel, sent)
+            self.assertEqual(records[f"{self.r['id']}-{channel}"], "pending")
+            sent[channel] = body
+            return receipt
+        live = dict(env, PREVIEW="false")
+        with patch.object(a, "ENV", live), patch.object(a, "releases", return_value=[self.r]), \
+                patch.object(a, "request", side_effect=request), redirect_stdout(io.StringIO()):
+            a.main()
+        self.assertEqual(sent, preview)
+        self.assertEqual(len(saved),4)
+        committed = records.copy()
+        changed = dict(live, CUSTOM_MESSAGE="Changed text must not resend a confirmed release")
+        with patch.object(a, "ENV", changed), patch.object(a, "releases", return_value=[self.r]), \
+                patch.object(a, "request", side_effect=request), redirect_stdout(io.StringIO()):
+            a.main()
+        self.assertEqual(records, committed)
+        self.assertEqual(len(saved),4)
+        self.assertEqual(records["490368146-telegram"],"sent")
+        self.assertEqual(records["490368146-discord"],"sent")
+
+    def test_custom_only_manual_release_and_historical_cutoff(self):
+        env = {"MODE": "workflow_dispatch", "OPERATION":"release", "CHANNEL":"discord",
+               "TAG":self.r["tag_name"], "CUSTOM_MESSAGE":"Custom body", "PREVIEW":"false"}
+        attempts = [dict(env, MODE=mode, PROMO_ENABLED="true") for mode in ("release","workflow_run","schedule")]
+        attempts += [dict(env, OPERATION="check"), dict(env, OPERATION="test", PREVIEW="true"),
+                     dict(env, CUSTOM_MESSAGE="https://invalid.example"), dict(env, CUSTOM_MESSAGE=" \n")]
+        for candidate in attempts:
+            with patch.object(a, "ENV", candidate), patch.object(a,"releases") as releases_mock, \
+                    patch.object(a,"request") as req:
+                with self.assertRaises(ValueError):
+                    a.main()
+                releases_mock.assert_not_called()
+                req.assert_not_called()
+        historical = dict(self.r, id=a.BASELINE, published_at=a.BASELINE_PUBLISHED)
+        with patch.object(a,"ENV",env), patch.object(a,"releases",return_value=[historical]), \
+                patch.object(a,"request") as req:
+            with self.assertRaises(ValueError):
+                a.main()
+            req.assert_not_called()
+        with patch.object(a,"ENV",dict(env,PREVIEW="true")), patch.object(a,"releases",return_value=[historical]), \
+                patch.object(a,"request") as req, redirect_stdout(io.StringIO()) as out:
+            a.main()
+            req.assert_not_called()
+            self.assertIn("Custom body",out.getvalue())
+            self.assertIn("historical; live publication blocked",out.getvalue())
