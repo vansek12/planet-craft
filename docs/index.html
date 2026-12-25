@@ -1,246 +1,76 @@
 <!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Planet Craft Launcher — лаунчер Minecraft для Windows</title>
-  <meta name="description" content="Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.">
-  <meta name="theme-color" content="#060b0e">
-  <meta name="color-scheme" content="dark">
-  <meta name="referrer" content="no-referrer">
-  <link rel="canonical" href="https://vansek12.github.io/planet-craft/">
-  <link rel="alternate" hreflang="ru" href="https://vansek12.github.io/planet-craft/">
-  <link rel="alternate" hreflang="en" href="https://vansek12.github.io/planet-craft/en/">
-  <link rel="alternate" hreflang="x-default" href="https://vansek12.github.io/planet-craft/">
-  <link rel="icon" href="media/logo.png" type="image/png">
-  <link rel="apple-touch-icon" href="media/logo.png">
-  <meta property="og:locale:alternate" content="en_US">
-  <meta property="og:image:type" content="image/jpeg">
-  <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Planet Craft Launcher">
-  <meta property="og:locale" content="ru_RU">
-  <meta property="og:title" content="Planet Craft Launcher — лаунчер Minecraft для Windows">
-  <meta name="twitter:title" content="Planet Craft Launcher — лаунчер Minecraft для Windows">
-  <meta property="og:description" content="Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.">
-  <meta name="twitter:description" content="Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.">
-  <meta property="og:url" content="https://vansek12.github.io/planet-craft/">
-  <meta property="og:image" content="https://vansek12.github.io/planet-craft/media/social.jpg">
-  <meta name="twitter:image" content="https://vansek12.github.io/planet-craft/media/social.jpg">
-  <meta property="og:image:alt" content="Planet Craft Launcher">
-  <meta name="twitter:image:alt" content="Planet Craft Launcher">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta name="twitter:card" content="summary_large_image">
-  <link rel="preload" href="media/latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css">
-  <script defer src="campaign.js"></script>
-  <script defer src="app.js"></script>
-  <script type="application/ld+json">
-  {
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Planet Craft Launcher",
-  "url": "https://vansek12.github.io/planet-craft/",
-  "description": "Скачайте Planet Craft для Minecraft Java Edition. Создавайте общие сборки с друзьями, устанавливайте моды из Modrinth и сохраняйте резервные копии миров.",
-  "operatingSystem": "Windows x64",
-  "isAccessibleForFree": true,
-  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-  "sameAs": "https://github.com/vansek12/planet-craft",
-  "applicationCategory": "UtilitiesApplication",
-  "downloadUrl": "https://github.com/vansek12/planet-craft/releases/latest",
-  "image": "https://vansek12.github.io/planet-craft/media/social.jpg",
-  "inLanguage": [
-    "ru",
-    "en"
-  ]
-}
-  </script>
-</head>
-<body id="top">
-<a class="skip" href="#main">К содержанию</a>
-<header>
- <div class="wrap bar">
-  <a class="brand" href="#top"><img src="media/mark.webp" width="42" height="42" alt="">Planet Craft</a>
-  <nav id="nav" aria-label="Навигация">
-   <a href="#preview">Интерфейс</a>
-   <a href="#features">Возможности</a>
-   <a href="#install">Установка</a>
-   <a href="#faq">FAQ</a>
-  </nav>
-  <div class="tools">
-   <a class="source" href="https://github.com/vansek12/planet-craft" aria-label="GitHub" title="GitHub"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .4a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.4-1.34-1.76-1.34-1.76-1.09-.75.08-.74.08-.74 1.21.09 1.85 1.25 1.85 1.25 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.31c0 .32.22.69.83.58A12 12 0 0 0 12 .4Z"/></svg></a>
-   <details class="lang">
-    <summary aria-label="RU — Язык сайта"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-5.3 5.3-5.3 14.7 0 20 5.3-5.3 5.3-14.7 0-20"/></svg>RU<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
-    <div><a lang="ru" hreflang="ru" href="./" aria-current="page">Русский</a><a lang="en" hreflang="en" href="en/">English</a></div>
-   </details>
-   <a class="btn primary small" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Скачать</a>
-   <button id="menu" class="square" aria-label="Меню" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
-  </div>
- </div>
-</header>
+<html lang="ru" data-root="./"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090a0b"><meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://vansek12.github.io/planet-craft/">
+<link rel="alternate" hreflang="ru" href="https://vansek12.github.io/planet-craft/"><link rel="alternate" hreflang="en" href="https://vansek12.github.io/planet-craft/en/"><link rel="alternate" hreflang="x-default" href="https://vansek12.github.io/planet-craft/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Planet Craft"><meta property="og:url" content="https://vansek12.github.io/planet-craft/"><meta property="og:locale" content="ru_RU"><meta property="og:locale:alternate" content="en_US"><meta name="twitter:card" content="summary_large_image">
+<!-- APANEL:SEO:START -->
+<title>Planet Craft — лаунчер Minecraft Java для Windows</title>
+<meta name="description" content="Скачайте Planet Craft для Windows x64. Собирайте модпаки Minecraft Java, ищите моды в Modrinth и синхронизируйте сборки с друзьями. Установщики, изменения и требования.">
+<meta property="og:title" content="Planet Craft — лаунчер Minecraft Java для Windows">
+<meta property="og:description" content="Скачайте Planet Craft для Windows x64. Собирайте модпаки Minecraft Java, ищите моды в Modrinth и синхронизируйте сборки с друзьями. Установщики, изменения и требования.">
+<meta property="og:image" content="https://vansek12.github.io/planet-craft/media/website/launcher-home.webp">
+<meta property="og:image:alt" content="Главное окно лаунчера Planet Craft">
+<meta name="twitter:title" content="Planet Craft — лаунчер Minecraft Java для Windows">
+<meta name="twitter:description" content="Скачайте Planet Craft для Windows x64. Собирайте модпаки Minecraft Java, ищите моды в Modrinth и синхронизируйте сборки с друзьями. Установщики, изменения и требования.">
+<meta name="twitter:image" content="https://vansek12.github.io/planet-craft/media/website/launcher-home.webp">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Planet Craft","applicationCategory":"GameApplication","operatingSystem":"Windows 10/11 (x64)","url":"https://vansek12.github.io/planet-craft/","downloadUrl":"https://github.com/vansek12/planet-craft/releases/latest","description":"Скачайте Planet Craft для Windows x64. Собирайте модпаки Minecraft Java, ищите моды в Modrinth и синхронизируйте сборки с друзьями. Установщики, изменения и требования.","image":"https://vansek12.github.io/planet-craft/media/website/launcher-home.webp","inLanguage":"ru","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<!-- APANEL:SEO:END -->
+<link rel="icon" href="media/mark.webp" type="image/webp"><link rel="preload" href="media/cyrillic.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script><script src="campaign.js" defer></script></head>
+<body id="top"><a class="skip" href="#main">К содержанию</a>
+<header class="topbar"><div class="nav-inner wrap">
+<a class="brand" href="#top" aria-label="Planet Craft"><img class="brand-mark" src="media/mark.webp" width="32" height="32" alt=""><span>Planet Craft</span></a>
+<nav class="nav-links" id="nav" aria-label="Основная навигация">
+<a href="#features"><span data-copy="navProduct">Возможности</span></a><a href="#themes"><span data-copy="navThemes">Темы</span></a><a href="#changelog"><span data-copy="navReleases">Релизы</span></a><a href="#faq"><span data-copy="navHelp">Помощь</span></a></nav>
+<div class="nav-actions"><div class="lang"><a hreflang="en" lang="en" href="en/" aria-label="English version"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c3 3 3 8 0 11.2-3-3-3-8 0-11.2Z"/></svg><span>EN</span></a></div>
+<a class="nav-get" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><span data-copy="navDownload">Скачать</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10m-4-4 4 4 4-4"/></svg></a>
+<button id="menu" class="menu-button" aria-expanded="false" aria-controls="nav" aria-label="Меню"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M2 11h12"/></svg></button></div></div></header>
 <main id="main">
- <section class="hero">
-  <picture class="landscape">
-   <source media="(max-width: 720px)" srcset="media/planet-small.webp">
-   <img src="media/planet.webp" alt="" width="1774" height="887" fetchpriority="high">
-  </picture>
-  <div id="sparks" aria-hidden="true"></div>
-  <div class="wrap intro">
-   <a href="https://github.com/vansek12/planet-craft/releases/latest" class="badge" data-notes><span class="version">GitHub Releases</span>Что нового<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
-   <h1>Planet Craft <span>Launcher</span></h1>
-   <p>Лаунчер для Minecraft Java Edition. Создавай сборки, устанавливай моды и играй с друзьями.</p>
-   <div class="actions">
-    <a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a>
-    <a class="btn glass" href="#install"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>Как установить</a>
-   </div>
-   <div class="meta">Windows 10 / 11 <b>·</b> x64 <b>·</b> Бесплатно<span data-size></span></div>
-   <button id="motion" class="square glass" aria-label="Анимация фона" aria-pressed="true" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z"/></svg></button>
-  </div>
- </section>
- <section class="wrap frame glass" id="preview" aria-label="Скриншоты лаунчера">
-  <div class="toolbar">
-   <div class="choices">
-    <a href="media/main.webp" data-shot="main" aria-current="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10l9-8 9 8v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z"/></svg>Главная</a>
-    <a href="media/mods.webp" data-shot="mods"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Каталог модов</a>
-    <a href="media/settings.webp" data-shot="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>Настройки</a>
-   </div>
-   <a id="zoom" class="square" href="media/main.webp" aria-label="Увеличить скриншот"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg></a>
-  </div>
-  <div class="shots">
-   <img id="shot-main" src="media/main.webp" srcset="media/main-small.webp 720w, media/main.webp 1144w" sizes="(max-width: 720px) 95vw, 1060px" alt="Библиотека сборок, популярные моды и панель друзей" width="1144" height="715">
-   <img id="shot-mods" src="media/mods.webp" srcset="media/mods-small.webp 720w, media/mods.webp 1159w" sizes="(max-width: 720px) 95vw, 1060px" alt="Поиск модов в Modrinth с фильтрами по версии и загрузчику" width="1159" height="724" loading="lazy" hidden>
-   <img id="shot-settings" src="media/settings.webp" srcset="media/settings-small.webp 720w, media/settings.webp 1238w" sizes="(max-width: 720px) 95vw, 1060px" alt="Темы оформления и выбор акцентного цвета" width="1238" height="774" loading="lazy" hidden>
-  </div>
- </section>
- <section id="features" class="wrap section">
-  <div class="kicker">Возможности</div>
-  <h2>Всё для твоей игры</h2>
-  <div class="grid">
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/globe.webp" alt="">
-    <h3>Общие сборки</h3>
-    <p>Пригласи друзей по коду и назначь соавторов. Моды, шейдеры и ресурспаки будут синхронизироваться, а миры и настройки останутся у каждого свои.</p>
-   </article>
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/fox.webp" alt="">
-    <h3>Друзья</h3>
-    <p>Добавляй друзей по тегу, смотри, кто играет, и отправляй приглашения в сборку. Свою активность можно скрыть.</p>
-   </article>
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/craft.webp" alt="">
-    <h3>Каталог Modrinth</h3>
-    <p>Подбирай моды и датапаки под версию игры и загрузчик. Лаунчер найдёт недостающие зависимости и покажет, что можно обновить.</p>
-   </article>
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/pickaxe.webp" alt="">
-    <h3>Своя библиотека</h3>
-    <p>Запускай Vanilla, Fabric, Forge, NeoForge и Quilt. Импортируй готовые сборки из .mrpack или создай свою с нуля.</p>
-   </article>
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/gear.webp" alt="">
-    <h3>Персонализация</h3>
-    <p>Выбирай тему от OLED до Liquid Glass, задавай цвет по HEX и меняй масштаб интерфейса. Оформлением можно поделиться.</p>
-   </article>
-   <article class="card glass reveal">
-    <img loading="lazy" width="82" height="82" src="media/enderchest.webp" alt="">
-    <h3>Резервные копии</h3>
-    <p>Сохрани миры в ZIP перед сменой версии игры, загрузчика или массовым обновлением модов. Отдельный мир можно скопировать вручную.</p>
-   </article>
-  </div>
- </section>
- <section id="install" class="wrap section">
-  <div class="kicker">Установка</div>
-  <h2>Как начать играть</h2>
-  <div class="split">
-   <ol>
-    <li class="reveal">
-     <h3>Скачай установщик</h3>
-     <p>Выбери EXE или MSI для Windows x64. Оба файла доступны в последнем релизе на GitHub.</p>
-     <div class="actions"><a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a><a href="https://github.com/vansek12/planet-craft/releases/latest" data-download="msi" class="btn glass"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>MSI</a></div>
-    </li>
-    <li class="reveal">
-     <h3>Установи Planet Craft</h3>
-     <p>Открой скачанный файл и следуй подсказкам установщика. Запусти лаунчер из меню «Пуск».</p>
-    </li>
-    <li class="reveal">
-     <h3>Создай первую сборку</h3>
-     <p>Укажи ник или войди через Ely.by. Нажми «Создать сборку», выбери версию Minecraft и загрузчик. При первом запуске дождись загрузки файлов.</p>
-    </li>
-   </ol>
-   <aside class="glass reveal">
-    <h3>Системные требования</h3>
-    <dl>
-     <dt>Система</dt><dd>Рекомендуем Windows 10 или 11, x64</dd>
-     <dt>Интерфейс</dt><dd>WebView2, окно от 920 × 620 пикселей</dd>
-     <dt>Память и диск</dt><dd>Зависят от версии Minecraft и модов. Лаунчер подскажет, сколько памяти выделить игре.</dd>
-     <dt>Интернет</dt><dd>Для первой загрузки игры, каталога, обновлений и общения с друзьями</dd>
-    </dl>
-    <a href="https://github.com/vansek12/planet-craft/releases/latest" class="notes" data-notes>Что нового <span class="version"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
-   </aside>
-  </div>
- </section>
- <section id="faq" class="wrap section split">
-  <div><div class="kicker">FAQ</div><h2>Частые вопросы</h2></div>
-  <div class="questions">
-   <details>
-    <summary>Нужен ли аккаунт для игры?</summary>
-    <p>Для локальной игры можно выбрать офлайн-профиль с ником. Лаунчер также поддерживает вход через Ely.by. Для друзей и общих сборок нужен отдельный аккаунт Planet Craft. У игровых серверов свои правила входа.</p>
-   </details>
-   <details>
-    <summary>Как подключиться к общей сборке?</summary>
-    <p>Войдите в аккаунты Planet Craft на одном сервере друзей. Автор отправляет приглашение или код MCL2, а остальные принимают приглашение или импортируют код. Лимит файлов одного снимка — 1 ГиБ. После ручного изменения файлов автору нужно нажать «Опубликовать локальные файлы».</p>
-   </details>
-   <details>
-    <summary>Нужно ли устанавливать Java отдельно?</summary>
-    <p>Обычно достаточно запустить сборку. Лаунчер подберёт и скачает среду Java для выбранной версии игры. При необходимости путь к Java можно указать в настройках.</p>
-   </details>
-   <details>
-    <summary>Как перенести сборку из другого лаунчера?</summary>
-    <p>Экспортируй сборку в формате .mrpack и импортируй файл при создании сборки в Planet Craft. Перед переносом отдельно сохрани копии своих миров.</p>
-   </details>
-   <details>
-    <summary>Что ещё можно настроить?</summary>
-    <p>Управляй загрузками, смотри игровые логи и освобождай место в разделе «Ресурсы». Между локальными сборками можно делить миры, скриншоты, настройки и список серверов. В каталоге серверов видны пинг и число игроков.</p>
-   </details>
-   <details>
-    <summary>Есть ли версии для macOS, Linux или телефона?</summary>
-    <p>Сейчас в GitHub Releases публикуются установщики только для Windows x64. Сайт можно открыть на телефоне. Для установки лаунчера понадобится компьютер.</p>
-   </details>
-   <details>
-    <summary>Как обновить лаунчер?</summary>
-    <p>Когда появится обновление, нажми «Перезапустить и обновить» в лаунчере. Также можно скачать новый установщик с этой страницы.</p>
-   </details>
-  </div>
- </section>
- <div class="banner wrap reveal">
-  <h2>Planet Craft Launcher</h2>
-  <a class="btn primary" data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zM12.7 12.7H23V23H12.7z"/></svg>Скачать для Windows</a>
- </div>
+<section class="hero" aria-labelledby="hero-heading"><div class="hero-copy wrap">
+<div class="platform-tag"><i aria-hidden="true"></i><span data-copy="heroTag">Лаунчер для Minecraft Java Edition</span></div>
+<h1 id="hero-heading"><span data-copy="heroTitle">Minecraft начинается
+с твоей сборки.</span></h1><p class="hero-lead"><span data-copy="heroBody">Найди мод в Modrinth, добавь его в свою сборку и пригласи друзей играть с теми же файлами. Всё это в Planet Craft.</span></p>
+<div class="hero-actions"><a class="button button-primary " data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M1 1h6.4v6.4H1zm7.6 0H15v6.4H8.6zM1 8.6h6.4V15H1zm7.6 0H15V15H8.6z"/></svg><span data-copy="downloadCta">Скачать для Windows</span></a><a class="text-link" href="#features"><span data-copy="heroExplore">Посмотреть возможности</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10m-4-4 4 4-4 4"/></svg></a></div></div>
+<div class="hero-exhibit wrap"><div class="instrument-lines" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="hero-stage"><div class="hero-lens"><button class="hero-device" data-zoom="hero" aria-label="Увеличить главное окно Planet Craft"><img data-image="hero" src="media/website/launcher-home.webp" alt="Главное окно лаунчера Planet Craft" width="1470" height="928" fetchpriority="high" decoding="async" ><img data-image="actions" src="media/website/launcher-actions.webp" alt="Раскрытое меню действий в главном окне Planet Craft" width="1470" height="928" loading="lazy" decoding="async" class="hero-actions-shot" hidden></button></div></div>
+<div class="hero-caption"><span><span class="short-rule"></span><span data-copy="heroCaption">Главное окно Planet Craft</span></span><div class="exhibit-controls"><button type="button" class="minor-link" id="hero-actions-toggle" aria-pressed="false"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 5.6h4.8v4.8H5.6zm0 0H4a1.6 1.6 0 1 1 1.6-1.6zm4.8 0V4A1.6 1.6 0 1 1 12 5.6zm0 4.8H12A1.6 1.6 0 1 1 10.4 12zm-4.8 0V12A1.6 1.6 0 1 1 4 10.4z"/></svg><span data-hero-label><span data-copy="heroShowActions">Открыть меню действий</span></span></button><button type="button" class="minor-link" id="hero-zoom" data-zoom="hero"><span data-copy="heroView">Открыть скриншот</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div></div></div></section>
+<div class="compat wrap"><span>Minecraft Java Edition</span><i></i><span>Windows x64</span><i></i><span>Modrinth</span></div>
+<section class="section wrap" id="features" aria-labelledby="product-heading"><span id="preview" class="old-anchor"></span>
+<div class="section-head"><div class="section-label"><i></i><span data-copy="productLabel">Возможности</span></div><div class="head-split"><h2 id="product-heading"><span data-copy="productTitle">От первого мода
+до целой сборки.</span></h2><p><span data-copy="productBody">Каждая сборка живёт отдельно. Выбери загрузчик, наполни её модами и возвращайся к ней из библиотеки.</span></p></div></div>
+<div class="workbench"><div class="work-tabs" role="tablist" aria-label="Экраны лаунчера"><button type="button" id="tab-library" role="tab" aria-selected="true" aria-controls="panel-library" tabindex="0" data-demo="library"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 1.8 5.8 3.1v6.2L8 14.2l-5.8-3.1V4.9L8 1.8Zm0 6.3v6.1m-5.5-9 5.5 2.9 5.5-2.9"/></svg><span data-copy="libraryLabel">Библиотека</span></button><button type="button" id="tab-catalog" role="tab" aria-selected="false" aria-controls="panel-catalog" tabindex="-1" data-demo="catalog"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3.3 7 3.8-4 2.5 1 .8-1 2.2 2.2-1.1.9 1 2.4-3.9 4m.9-6-6 6-1.2-1.2 6-6"/></svg><span data-copy="catalogLabel">Каталог модов</span></button><button type="button" id="tab-settings" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-demo="settings"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h4m4 0h4M2 12h8m3 0h1"/><circle cx="8" cy="4" r="1.7"/><circle cx="11" cy="12" r="1.7"/></svg><span data-copy="settingsLabel">Настройки</span></button></div>
+<div class="work-panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library" ><div class="panel-info"><h3><span data-copy="libraryTitle">Все сборки под рукой.</span></h3><p><span data-copy="libraryBody">Создавай сборки с разными версиями игры и загрузчиками. Импортируй готовый модпак в формате .mrpack или начни с чистой установки.</span></p></div><div class="work-shot"><img data-image="library" src="media/website/launcher-library.webp" alt="Библиотека сборок в Planet Craft" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="library" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div></div>
+<div class="work-panel" id="panel-catalog" role="tabpanel" aria-labelledby="tab-catalog" hidden><div class="panel-info"><h3><span data-copy="catalogTitle">Ищи прямо в Modrinth.</span></h3><p><span data-copy="catalogBody">Находи моды, шейдеры и ресурспаки из лаунчера. Подбери файл под версию Minecraft и загрузчик своей сборки.</span></p></div><div class="work-shot"><img data-image="catalog" src="media/website/launcher-mods.webp" alt="Поиск модов в каталоге Modrinth" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="catalog" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div></div>
+<div class="work-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden><div class="panel-info"><h3><span data-copy="settingsTitle">Настрой игру под себя.</span></h3><p><span data-copy="settingsBody">Управляй памятью и Java, настрой оформление и горячие клавиши. Параметры разных сборок не обязательно делать одинаковыми.</span></p></div><div class="work-shot"><img data-image="settings" src="media/website/launcher-control.webp" alt="Центр настроек Planet Craft" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="settings" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div></div>
+</div><noscript><div class="no-script-gallery"><a href="media/website/launcher-library.webp"><span data-copy="libraryLabel">Библиотека</span></a><a href="media/website/launcher-mods.webp"><span data-copy="catalogLabel">Каталог модов</span></a><a href="media/website/launcher-control.webp"><span data-copy="settingsLabel">Настройки</span></a></div></noscript></section>
+<section class="section section-shared wrap" id="shared" aria-labelledby="shared-heading"><div class="section-label"><i></i><span data-copy="sharedLabel">Совместные сборки</span></div>
+<div class="shared-grid"><div class="shared-copy"><h2 id="shared-heading"><span data-copy="sharedTitle">Одна сборка.
+У каждого своя игра.</span></h2><p class="section-intro"><span data-copy="sharedBody">Меняй состав модпака вместе с друзьями. Моды, шейдеры и ресурспаки синхронизируются, а локальные миры и настройки остаются у каждого свои.</span></p><button class="text-link shared-zoom" data-zoom="sharing"><span data-copy="sharedScreenshot">Посмотреть настройку в лаунчере</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button><div hidden><img data-image="sharing" src="media/website/launcher-sharing.webp" alt="Настройка совместного доступа в окне сборки Planet Craft" width="1440" height="894" loading="lazy" decoding="async" ></div></div>
+<div class="flow" id="sync-flow"><div class="flow-head"><span class="flow-name"><span data-copy="sharedFigure">Как работает общая сборка</span></span><button type="button" id="flow-play" class="flow-play" aria-pressed="false"><svg class="icon play-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M5 2.9v10.2l8-5.1z"/></svg><svg class="icon pause-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg><span data-play-label><span data-copy="sharedDemo">Показать по шагам</span></span></button></div>
+<div class="flow-graphic" data-step="0" aria-hidden="true"><div class="flow-line"></div>
+<div class="flow-node" data-node="0"><span class="node-symbol"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 1.8 5.8 3.1v6.2L8 14.2l-5.8-3.1V4.9L8 1.8Zm0 6.3v6.1m-5.5-9 5.5 2.9 5.5-2.9"/></svg></span><span><span data-copy="sharedLeft">Твоя сборка</span></span></div><div class="flow-node" data-node="1"><span class="node-symbol"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 6 3.4-6 3.4-6-3.4L8 2Zm-5.6 6L8 11.2l5.6-3.2m-11.2 3.1L8 14.3l5.6-3.2"/></svg></span><span><span data-copy="sharedCenter">Общая сборка</span></span></div><div class="flow-node" data-node="2"><span class="node-symbol"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 1.8 5.8 3.1v6.2L8 14.2l-5.8-3.1V4.9L8 1.8Zm0 6.3v6.1m-5.5-9 5.5 2.9 5.5-2.9"/></svg></span><span><span data-copy="sharedRight">Сборка друга</span></span></div></div>
+<div class="flow-steps" aria-label="Шаги синхронизации"><button type="button" class="flow-step" aria-pressed="true" data-step="0"><span class="step-index">01</span><span><span data-copy="sharedStep1">Создай общую сборку</span></span></button><button type="button" class="flow-step" aria-pressed="false" data-step="1"><span class="step-index">02</span><span><span data-copy="sharedStep2">Пригласи друзей</span></span></button><button type="button" class="flow-step" aria-pressed="false" data-step="2"><span class="step-index">03</span><span><span data-copy="sharedStep3">Синхронизируй файлы</span></span></button></div>
+<div class="flow-details" aria-live="polite"><p data-step-detail="0" ><span data-copy="sharedDetail1">Выбери сборку в библиотеке и включи для неё совместный доступ.</span></p><p data-step-detail="1" hidden><span data-copy="sharedDetail2">Передай код приглашения. Участники подключаются к сборке через аккаунт Planet Craft.</span></p><p data-step-detail="2" hidden><span data-copy="sharedDetail3">Участники получают изменения состава сборки. Файлы их миров остаются на их компьютерах.</span></p></div>
+</div></div></section>
+<section class="section wrap" id="themes" aria-labelledby="theme-heading">
+<div class="section-head"><div class="section-label"><i></i><span data-copy="themeLabel">Оформление</span></div><div class="head-split"><h2 id="theme-heading"><span data-copy="themeTitle">Тот же лаунчер.
+Другой характер.</span></h2><p><span data-copy="themeBody">Переключай темы и сравнивай реальные снимки одного и того же окна. В лаунчере есть и системный режим: он следует оформлению Windows.</span></p></div></div>
+<div class="theme-gallery"><div class="theme-controls" role="tablist" aria-label="Тема лаунчера"><button role="tab" id="tab-themeDark" aria-controls="panel-themeDark" data-theme="themeDark" aria-selected="true" tabindex="0" type="button"><i class="swatch themeDark" aria-hidden="true"></i><span data-copy="themeDark">Тёмная</span></button><button role="tab" id="tab-themeLight" aria-controls="panel-themeLight" data-theme="themeLight" aria-selected="false" tabindex="-1" type="button"><i class="swatch themeLight" aria-hidden="true"></i><span data-copy="themeLight">Светлая</span></button><button role="tab" id="tab-themeOled" aria-controls="panel-themeOled" data-theme="themeOled" aria-selected="false" tabindex="-1" type="button"><i class="swatch themeOled" aria-hidden="true"></i><span data-copy="themeOled">OLED</span></button><button role="tab" id="tab-themeGlass" aria-controls="panel-themeGlass" data-theme="themeGlass" aria-selected="false" tabindex="-1" type="button"><i class="swatch themeGlass" aria-hidden="true"></i><span data-copy="themeGlass">Liquid Glass</span></button><button role="tab" id="tab-themeSeasonal" aria-controls="panel-themeSeasonal" data-theme="themeSeasonal" aria-selected="false" tabindex="-1" type="button"><i class="swatch themeSeasonal" aria-hidden="true"></i><span data-copy="themeSeasonal">Зимняя</span></button></div>
+<div class="theme-panel" id="panel-themeDark" role="tabpanel" aria-labelledby="tab-themeDark" ><div class="theme-shot"><img data-image="themeDark" src="media/website/launcher-theme-dark.webp" alt="Раздел «Оформление» в тёмной теме" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="themeDark" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div><p class="theme-caption"><span data-copy="themeCaption">Оформление на снимке</span> <strong><span data-copy="themeDark">Тёмная</span></strong></p></div><div class="theme-panel" id="panel-themeLight" role="tabpanel" aria-labelledby="tab-themeLight" hidden><div class="theme-shot"><img data-image="themeLight" src="media/website/launcher-theme-light.webp" alt="Раздел «Оформление» в светлой теме" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="themeLight" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div><p class="theme-caption"><span data-copy="themeCaption">Оформление на снимке</span> <strong><span data-copy="themeLight">Светлая</span></strong></p></div><div class="theme-panel" id="panel-themeOled" role="tabpanel" aria-labelledby="tab-themeOled" hidden><div class="theme-shot"><img data-image="themeOled" src="media/website/launcher-theme-oled.webp" alt="Раздел «Оформление» в теме OLED" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="themeOled" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div><p class="theme-caption"><span data-copy="themeCaption">Оформление на снимке</span> <strong><span data-copy="themeOled">OLED</span></strong></p></div><div class="theme-panel" id="panel-themeGlass" role="tabpanel" aria-labelledby="tab-themeGlass" hidden><div class="theme-shot"><img data-image="themeGlass" src="media/website/launcher-theme-liquid-glass.webp" alt="Раздел «Оформление» в теме Liquid Glass" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="themeGlass" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div><p class="theme-caption"><span data-copy="themeCaption">Оформление на снимке</span> <strong><span data-copy="themeGlass">Liquid Glass</span></strong></p></div><div class="theme-panel" id="panel-themeSeasonal" role="tabpanel" aria-labelledby="tab-themeSeasonal" hidden><div class="theme-shot"><img data-image="themeSeasonal" src="media/website/launcher-theme-seasonal.webp" alt="Раздел «Оформление» в зимней теме" width="1440" height="894" loading="lazy" decoding="async" ><button class="zoom" type="button" data-zoom="themeSeasonal" aria-label="Увеличить скриншот" title="Увеличить скриншот"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg></button></div><p class="theme-caption"><span data-copy="themeCaption">Оформление на снимке</span> <strong><span data-copy="themeSeasonal">Зимняя</span></strong></p></div>
+</div><noscript><div class="no-script-gallery"><a href="media/website/launcher-theme-dark.webp"><span data-copy="themeDark">Тёмная</span></a><a href="media/website/launcher-theme-light.webp"><span data-copy="themeLight">Светлая</span></a><a href="media/website/launcher-theme-oled.webp"><span data-copy="themeOled">OLED</span></a><a href="media/website/launcher-theme-liquid-glass.webp"><span data-copy="themeGlass">Liquid Glass</span></a><a href="media/website/launcher-theme-seasonal.webp"><span data-copy="themeSeasonal">Зимняя</span></a></div></noscript></section>
+<section class="section wrap extras" aria-labelledby="more-heading"><div class="section-label"><i></i><span data-copy="toolsLabel">Ещё в лаунчере</span></div><h2 class="middle-title" id="more-heading"><span data-copy="toolsTitle">Мелочи, к которым возвращаешься.</span></h2><div class="tools-grid"><div class="tool-item"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.8A5.7 5.7 0 1 1 2.8 11M2 2.6v3.8h3.8M8 4.6v3.7l2.3 1.4"/></svg><h3><span data-copy="backupTitle">Резервные копии</span></h3><p><span data-copy="backupBody">Сохраняй мир перед обновлением сборки, чтобы можно было вернуться к прежнему состоянию.</span></p></div><div class="tool-item"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 5.6h4.8v4.8H5.6zm0 0H4a1.6 1.6 0 1 1 1.6-1.6zm4.8 0V4A1.6 1.6 0 1 1 12 5.6zm0 4.8H12A1.6 1.6 0 1 1 10.4 12zm-4.8 0V12A1.6 1.6 0 1 1 4 10.4z"/></svg><h3><span data-copy="commandTitle">Поиск и команды</span></h3><p><span data-copy="commandBody">Нажми Ctrl+K, чтобы найти сборку, мод или команду без перехода по разделам.</span></p></div><div class="tool-item"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 6 3.4-6 3.4-6-3.4L8 2Zm-5.6 6L8 11.2l5.6-3.2m-11.2 3.1L8 14.3l5.6-3.2"/></svg><h3><span data-copy="loaderTitle">Выбор загрузчика</span></h3><p><span data-copy="loaderBody">Vanilla, Fabric, Forge, NeoForge и Quilt. Выбирай нужный вариант для каждой сборки.</span></p></div></div></section>
+<section class="section wrap releases" id="changelog" aria-labelledby="release-heading"><div class="section-label"><i></i><span data-copy="releaseLabel">Релизы</span></div><div class="head-split"><h2 id="release-heading"><span data-copy="releaseTitle">Что изменилось.</span></h2><p><span data-copy="releaseBody">Изменения стабильных версий из GitHub Releases. Полное описание и файлы есть у каждой версии.</span></p></div>
+<div class="release-list" id="release-list"><article class="release-row"><time datetime="2026-12-24">2026-12-24</time><h3><a href="https://github.com/vansek12/planet-craft/releases/tag/v0.6.4">v0.6.4</a></h3><p>Улучшения интерфейса и оптимизация Minecraft.</p><a class="release-arrow" href="https://github.com/vansek12/planet-craft/releases/tag/v0.6.4" aria-label="Релиз v0.6.4"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a></article><article class="release-row"><time datetime="2026-12-23">2026-12-23</time><h3><a href="https://github.com/vansek12/planet-craft/releases/tag/v0.6.0">v0.6.0</a></h3><p>Обновление оформления и настроек. У этой версии не работают автообновления.</p><a class="release-arrow" href="https://github.com/vansek12/planet-craft/releases/tag/v0.6.0" aria-label="Релиз v0.6.0"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a></article><article class="release-row"><time datetime="2026-12-21">2026-12-21</time><h3><a href="https://github.com/vansek12/planet-craft/releases/tag/v0.5.4">v0.5.4</a></h3><p>Исправления ошибок в лаунчере.</p><a class="release-arrow" href="https://github.com/vansek12/planet-craft/releases/tag/v0.5.4" aria-label="Релиз v0.5.4"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a></article></div>
+<div class="release-foot"><a class="text-link" href="https://github.com/vansek12/planet-craft/releases"><span data-copy="allReleases">Все релизы</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a><span id="release-status" role="status"></span></div>
+<aside id="news" class="news"><h3><span data-copy="newsTitle">Объявления</span></h3><div id="news-list"><!-- APANEL:NEWS:START --><p class="empty-news"><span data-copy="newsEmpty">Отдельных объявлений пока нет. Изменения версий смотри в релизах.</span></p><!-- APANEL:NEWS:END --></div></aside></section>
+<section class="section wrap help" id="faq" aria-labelledby="faq-heading"><div class="section-label"><i></i><span data-copy="faqLabel">Помощь</span></div><h2 id="faq-heading"><span data-copy="faqTitle">Перед первым запуском.</span></h2>
+<div class="help-grid"><div class="faq-list"><details class="faq"><summary><span data-copy="faq1Question">Как установить Planet Craft?</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M8 3v10"/></svg></summary><p><span data-copy="faq1Answer">Скачай EXE или MSI последней стабильной версии с GitHub Releases. Запусти установщик, затем создай сборку и выбери версию Minecraft.</span></p></details><details class="faq"><summary><span data-copy="faq2Question">Нужна ли учётная запись?</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M8 3v10"/></svg></summary><p><span data-copy="faq2Answer">Для локальной игры доступен офлайн-профиль. Есть вход через Ely.by. Для друзей и совместных сборок нужен отдельный аккаунт Planet Craft. У игровых серверов свои правила входа.</span></p></details><details class="faq"><summary><span data-copy="faq3Question">Нужно ли устанавливать Java отдельно?</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M8 3v10"/></svg></summary><p><span data-copy="faq3Answer">Лаунчер подбирает и скачивает среду Java для выбранной версии Minecraft. Путь к собственной Java можно указать в настройках.</span></p></details><details class="faq"><summary><span data-copy="faq4Question">Можно ли перенести готовую сборку?</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M8 3v10"/></svg></summary><p><span data-copy="faq4Answer">Да, можно импортировать файл .mrpack из Modrinth. Проверь версию игры и загрузчик, если добавляешь моды вручную.</span></p></details></div>
+<div id="requirements" class="requirements"><h3><span data-copy="requirementsTitle">Системные требования</span></h3><dl><div><dt><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M1 1h6.4v6.4H1zm7.6 0H15v6.4H8.6zM1 8.6h6.4V15H1zm7.6 0H15V15H8.6z"/></svg><span data-copy="osLabel">Система</span></dt><dd><span data-copy="osValue">Windows 10 или 11, x64; для интерфейса нужен Microsoft Edge WebView2.</span></dd></div><div><dt><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 6 3.4-6 3.4-6-3.4L8 2Zm-5.6 6L8 11.2l5.6-3.2m-11.2 3.1L8 14.3l5.6-3.2"/></svg><span data-copy="memoryLabel">Память и диск</span></dt><dd><span data-copy="memoryValue">Зависят от версии Minecraft, числа модов и размера миров. Единого минимума для всех сборок нет.</span></dd></div><div><dt><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c3 3 3 8 0 11.2-3-3-3-8 0-11.2Z"/></svg><span data-copy="internetLabel">Подключение</span></dt><dd><span data-copy="internetValue">Интернет нужен для первой загрузки, каталога, обновлений и совместных функций.</span></dd></div></dl></div></div></section>
+<section class="install" id="install" aria-labelledby="install-heading"><div class="wrap install-inner"><div><h2 id="install-heading"><span data-copy="installTitle">С чего начнётся
+твоя сборка?</span></h2><p><span data-copy="installBody">Установщики для Windows x64 публикуются в официальном репозитории Planet Craft.</span></p></div><div class="install-actions"><a class="button button-primary " data-download="exe" href="https://github.com/vansek12/planet-craft/releases/latest"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M1 1h6.4v6.4H1zm7.6 0H15v6.4H8.6zM1 8.6h6.4V15H1zm7.6 0H15V15H8.6z"/></svg><span data-copy="downloadCta">Скачать для Windows</span></a><a class="button button-outline " data-download="msi" href="https://github.com/vansek12/planet-craft/releases/latest"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v8m-3-3 3 3 3-3M2.2 10.3v3h11.6v-3"/></svg><span data-copy="downloadMsi">Скачать MSI</span></a><a class="minor-link" href="https://github.com/vansek12/planet-craft/releases/latest"><span class="version">GitHub Releases</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a></div></div></section>
 </main>
-<footer class="wrap">
- <div><a class="brand" href="#top"><img src="media/mark.webp" width="42" height="42" alt="">Planet Craft</a>
-  <a href="https://github.com/vansek12/planet-craft"><svg aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 .4a12 12 0 0 0-3.8 23.38c.6.1.82-.26.82-.58v-2.24c-3.34.72-4.04-1.42-4.04-1.42-.55-1.4-1.34-1.76-1.34-1.76-1.09-.75.08-.74.08-.74 1.21.09 1.85 1.25 1.85 1.25 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.31c0 .32.22.69.83.58A12 12 0 0 0 12 .4Z"/></svg>GitHub</a>
-  <a href="https://github.com/vansek12/planet-craft/releases">Все релизы<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
-  <a class="square glass" href="#top" aria-label="Наверх"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></a>
- </div>
- <p>Planet Craft — независимый лаунчер для Minecraft. Проект не связан с Mojang или Microsoft и не одобрен ими.</p>
-</footer>
-<dialog id="release" class="glass" aria-labelledby="release-title">
- <div class="dialogbar"><h2 id="release-title">Что нового <span class="version"></span></h2><button class="square close" aria-label="Закрыть"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
- <div class="scroll" tabindex="0">
-  <p id="status" role="status">Загружаем данные GitHub…</p>
-  <div id="changes"></div>
- </div>
- <a class="notes" href="https://github.com/vansek12/planet-craft/releases/latest">Релиз на GitHub<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
-</dialog>
-<dialog id="viewer" aria-label="Просмотр скриншотов">
- <div class="dialogbar">
-  <button class="square prev" aria-label="Предыдущий"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
-  <span aria-live="polite"></span>
-  <button class="square next" aria-label="Следующий"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
-  <button class="square close" aria-label="Закрыть"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
- </div>
- <div class="zoomed" tabindex="0"><img alt=""></div>
-</dialog>
-</body>
-</html>
+<footer class="wrap footer"><div class="foot-top"><div><a class="brand" href="#top"><img class="brand-mark" src="media/mark.webp" width="32" height="32" alt=""><span>Planet Craft</span></a><p><span data-copy="footerSite">Лаунчер для Minecraft Java Edition</span></p></div><div class="foot-links"><a href="https://github.com/vansek12/planet-craft">GitHub<svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a><a href="https://github.com/vansek12/planet-craft#readme"><span data-copy="footerDocs">Документация</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l8-8M5 4h7v7"/></svg></a><a href="#top"><span data-copy="footerTop">Наверх</span><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M4 7l4-4 4 4"/></svg></a></div></div><p class="legal"><span data-copy="footerLegal">Независимый проект. Planet Craft не связан с Mojang или Microsoft и не одобрен ими.</span></p></footer>
+<dialog id="viewer" aria-label="Полный скриншот"><div class="viewer-toolbar"><p id="viewer-caption"></p><form method="dialog"><button class="dialog-close" aria-label="Закрыть"><svg class="icon " viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 10 10M13 3 3 13"/></svg></button></form></div><img id="viewer-image" alt=""></dialog>
+</body></html>

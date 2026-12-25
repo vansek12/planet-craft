@@ -1,265 +1,240 @@
-'use strict';
+/* Planet Craft Pages. No account data, cookies or administrative capabilities. */
+(() => {
+  'use strict';
+  const $ = (q, root = document) => root.querySelector(q);
+  const $$ = (q, root = document) => Array.from(root.querySelectorAll(q));
+  const html = document.documentElement;
+  html.classList.add('js');
+  const en = html.lang === 'en';
+  const local = (ru, english) => en ? english : ru;
+  const rootUrl = new URL(html.dataset.root || './', document.baseURI);
+  const repo = 'vansek12/planet-craft';
+  const github = 'https://github.com/' + repo;
+  const releaseRoot = github + '/releases';
+  const api = 'https://api.github.com/repos/' + repo + '/releases';
+  const preview = new URLSearchParams(location.search).get('apanel-preview') === '1' && window.parent !== window;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const own = (obj, k) => obj != null && Object.prototype.hasOwnProperty.call(obj, k);
+  const text = (value, limit=12000) => typeof value === 'string' && value.length <= limit ? value : null;
+  let siteStrings = {}, siteImages = {};
 
-document.documentElement.classList.add('js');
-const $ = selector => document.querySelector(selector);
-const all = selector => Array.from(document.querySelectorAll(selector));
-const en = document.documentElement.lang === 'en';
-const motion = matchMedia('(prefers-reduced-motion: reduce)');
-
-// Keep hash links usable on Pages, under a path prefix and from local files.
-const menu = $('#menu');
-const nav = $('#nav');
-const language = $('.lang');
-
-function toggleMenu(open) {
-  nav.classList.toggle('open', open);
-  menu.setAttribute('aria-expanded', String(open));
-  if (open) nav.querySelector('a').focus({preventScroll: true});
-}
-
-menu.addEventListener('click', () => toggleMenu(!nav.classList.contains('open')));
-document.addEventListener('click', event => {
-  if (!menu.contains(event.target)) toggleMenu(false);
-  if (!language.contains(event.target)) language.open = false;
-});
-language.addEventListener('toggle', () => {
-  if (language.open) {
-    for (const link of all('.lang a')) link.hash = location.hash;
-  }
-});
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
-  if (language.open) {
-    language.open = false;
-    $('.lang summary').focus();
-  }
-  if (nav.classList.contains('open')) {
-    toggleMenu(false);
-    menu.focus();
-  }
-});
-document.addEventListener('focusin', event => {
-  if (!language.contains(event.target)) language.open = false;
-  if (!nav.contains(event.target) && !menu.contains(event.target)) toggleMenu(false);
-});
-
-for (const dialog of all('dialog')) {
-  dialog.querySelector('.close').onclick = () => dialog.close();
-  dialog.addEventListener('click', event => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right ||
-        event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-  });
-}
-
-const tabs = all('[data-shot]');
-const viewer = $('#viewer');
-const zoomed = $('.zoomed');
-const fullImage = $('.zoomed img');
-let current = 0;
-
-function selectShot(index) {
-  current = (index + tabs.length) % tabs.length;
-  tabs.forEach((tab, i) => {
-    const isCurrent = current === i;
-    const image = $('#shot-' + tab.dataset.shot);
-    image.hidden = !isCurrent;
-    if (isCurrent) tab.setAttribute('aria-current', 'true');
-    else tab.removeAttribute('aria-current');
-    if (!isCurrent) return;
-
-    $('#zoom').href = tab.href;
-    if (viewer.open) {
-      zoomed.classList.remove('full');
-      fullImage.src = tab.href;
-      fullImage.alt = image.alt;
-      $('#viewer span').textContent = tab.textContent;
-    }
-  });
-}
-
-function enlarge() {
-  viewer.showModal();
-  selectShot(current);
-  viewer.querySelector('.close').focus();
-}
-
-tabs.forEach((tab, index) => {
-  tab.addEventListener('click', event => {
-    event.preventDefault();
-    selectShot(index);
-  });
-  tab.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-    event.preventDefault();
-    selectShot(index + (event.key === 'ArrowLeft' ? -1 : 1));
-    tabs[current].focus();
-  });
-});
-
-$('#zoom').onclick = event => {
-  event.preventDefault();
-  enlarge();
-};
-$('.shots').onclick = enlarge;
-$('.prev').onclick = () => selectShot(current - 1);
-$('.next').onclick = () => selectShot(current + 1);
-viewer.addEventListener('keydown', event => {
-  if (event.key === 'ArrowLeft') selectShot(current - 1);
-  if (event.key === 'ArrowRight') selectShot(current + 1);
-});
-function magnify(x, y) {
-  if (zoomed.classList.toggle('full')) {
-    zoomed.scrollLeft = x * fullImage.clientWidth - zoomed.clientWidth / 2;
-    zoomed.scrollTop = y * fullImage.clientHeight - zoomed.clientHeight / 2;
-  }
-}
-fullImage.onclick = event => {
-  magnify(event.offsetX / fullImage.clientWidth, event.offsetY / fullImage.clientHeight);
-};
-zoomed.addEventListener('keydown', event => {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    magnify(0.5, 0.5);
-  }
-  if (zoomed.classList.contains('full') && event.key.startsWith('Arrow')) event.stopPropagation();
-});
-for (const area of [$('.shots'), zoomed]) {
-  let start;
-  area.addEventListener('touchstart', event => {
-    start = event.touches.length === 1 ? event.touches[0] : null;
-  }, {passive: true});
-  area.addEventListener('touchend', event => {
-    if (!start || area.classList.contains('full')) return;
-    const dx = event.changedTouches[0].clientX - start.clientX;
-    const dy = event.changedTouches[0].clientY - start.clientY;
-    if (Math.abs(dx) > Math.max(50, Math.abs(dy) * 2)) selectShot(current - Math.sign(dx));
-    start = null;
-  }, {passive: true});
-}
-
-// Only trust public Windows assets from this repository. Leave the static
-// /releases/latest link in place if the API is offline or the format changes.
-const repo = 'vansek12/planet-craft';
-const releases = 'https://github.com/' + repo + '/releases/';
-const release = $('#release');
-const statusText = $('#status');
-for (const link of all('[data-notes]')) {
-  link.onclick = event => {
-    event.preventDefault();
-    release.showModal();
-    release.querySelector('.scroll').scrollTop = 0;
+  const menu = $('#menu'), nav = $('#nav');
+  const toggleMenu = open => {
+    nav.classList.toggle('open', open);
+    menu.setAttribute('aria-expanded', String(open));
   };
-}
-
-function installer(assets, type) {
-  return assets.find(asset => {
-    if (asset.state !== 'uploaded' || !asset.size || !/x64/i.test(asset.name)) return false;
-    if (!asset.name.toLowerCase().endsWith('.' + type)) return false;
-    let url;
-    try { url = new URL(asset.browser_download_url); }
-    catch { return false; }
-    return url.origin === 'https://github.com' &&
-      url.pathname.startsWith('/' + repo + '/releases/download/') &&
-      url.pathname.endsWith('.' + type);
+  menu.addEventListener('click', () => toggleMenu(!nav.classList.contains('open')));
+  document.addEventListener('click', e => {
+    if (!nav.contains(e.target) && !menu.contains(e.target)) toggleMenu(false);
+    if (e.target.closest?.('#nav a')) toggleMenu(false);
   });
-}
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && nav.classList.contains('open')) { toggleMenu(false); menu.focus(); }
+  });
+  document.addEventListener('focusin', e => {
+    if (!nav.contains(e.target) && !menu.contains(e.target)) toggleMenu(false);
+  });
+  function keepHash() {
+    for (const link of $$('.lang a[hreflang]')) link.hash = location.hash;
+  }
+  keepHash(); window.addEventListener('hashchange', keepHash);
 
-// Render release text with DOM nodes. Never inject HTML from GitHub.
-function showChanges(body, tag) {
-  const changes = $('#changes');
-  const translation = $('#translated');
-  if (translation?.dataset.tag === tag) body = translation.content.textContent;
-  const notes = document.createElement('div');
-  if (/[а-яё]/i.test(body)) notes.lang = 'ru';
-  changes.append(notes);
-  let list;
-  for (const raw of body.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^([-*+] |#+ )/, '').replace(/\*\*/g, '').trim();
-    if (!line) continue;
-    if (raw.startsWith('#') || (/\p{Lu}/u.test(line) && line === line.toUpperCase())) {
-      const heading = document.createElement('h3');
-      heading.textContent = line;
-      notes.append(heading);
-      list = null;
-    } else {
-      if (!list) {
-        list = document.createElement('ul');
-        notes.append(list);
-      }
-      const item = document.createElement('li');
-      item.textContent = line;
-      list.append(item);
-    }
+  function tabs(selector, field) {
+    const buttons = $$(selector);
+    if (!buttons.length) return;
+    const select = i => {
+      buttons.forEach((b, n) => {
+        const active = i === n;
+        b.tabIndex = active ? 0 : -1;
+        b.setAttribute('aria-selected', String(active));
+        document.getElementById(b.getAttribute('aria-controls')).hidden = !active;
+      });
+    };
+    buttons.forEach((b, n) => {
+      b.addEventListener('click', () => select(n));
+      b.addEventListener('keydown', e => {
+        let i;
+        if (e.key === 'ArrowLeft') i = (n - 1 + buttons.length) % buttons.length;
+        else if (e.key === 'ArrowRight') i = (n + 1) % buttons.length;
+        else if (e.key === 'Home') i = 0;
+        else if (e.key === 'End') i = buttons.length - 1;
+        else return;
+        e.preventDefault(); select(i); buttons[i].focus();
+      });
+    });
   }
-}
+  tabs('[data-demo]'); tabs('[data-theme]');
 
-async function loadRelease() {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
-  try {
-    const response = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', {
-      signal: controller.signal, credentials: 'omit'
-    });
-    if (!response.ok) throw Error();
-    const data = await response.json();
-    if (!data.tag_name || !Array.isArray(data.assets) || data.prerelease || data.draft) throw Error();
-    const date = new Date(data.published_at).toLocaleDateString(en ? 'en-US' : 'ru-RU', {
-      dateStyle: 'long', timeZone: 'UTC'
-    });
-    for (const label of all('.version')) label.textContent = data.tag_name;
-    for (const type of ['exe', 'msi']) {
-      const file = installer(data.assets, type);
-      if (!file) continue;
-      for (const link of all('[data-download="' + type + '"]')) link.href = file.browser_download_url;
-      if (type === 'exe') {
-        const size = (file.size / 1000000).toLocaleString(en ? 'en' : 'ru', { maximumFractionDigits: 1 });
-        $('[data-size]').textContent = size + (en ? ' MB' : ' МБ');
-      }
-    }
-    const body = data.body?.trim();
-    statusText.textContent = date;
-    if (body) showChanges(body, data.tag_name);
-    else statusText.textContent += en ? ' · No release notes provided.' : ' · Описание релиза не добавлено.';
-    if (data.html_url?.startsWith(releases + 'tag/')) $('#release .notes').href = data.html_url;
-  } catch {
-    statusText.textContent = en
-      ? 'Could not load the latest version. Open GitHub to see the release notes and download the installer.'
-      : 'Не удалось загрузить данные релиза. Список изменений и установщики доступны на GitHub.';
-  } finally {
-    clearTimeout(timeout);
+  const flow = $('#sync-flow'), play = $('#flow-play'), graphic = $('.flow-graphic', flow);
+  const steps = $$('.flow-step', flow), stepDetails = $$('[data-step-detail]', flow);
+  let currentStep = 0, timer = null;
+  function showStep(n) {
+    currentStep = n;
+    graphic.dataset.step = String(n);
+    steps.forEach((s,i) => s.setAttribute('aria-pressed',String(i===n)));
+    stepDetails.forEach((s,i) => {s.hidden = i!==n});
   }
-}
-loadRelease();
+  function playLabel(active) {
+    const label = $('[data-play-label] span', play), key = active?'sharedPause':'sharedDemo';
+    label.dataset.copy=key;
+    label.textContent = text(siteStrings[key]) ?? (active?local('Пауза','Pause'):local('Показать по шагам','Play walkthrough'));
+    play.setAttribute('aria-pressed',String(active));
+  }
+  function stopFlow() { if (timer !== null) clearInterval(timer); timer = null; playLabel(false); }
+  play.addEventListener('click', () => {
+    if(timer !== null) { stopFlow(); return; }
+    if(motion.matches) { showStep((currentStep+1)%3); return; }
+    showStep(0); playLabel(true);
+    timer=setInterval(() => { if(currentStep===2) stopFlow(); else showStep(currentStep+1); },2200);
+  });
+  steps.forEach((s,i) => s.addEventListener('click',()=>{stopFlow();showStep(i)}));
+  motion.addEventListener?.('change',stopFlow);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopFlow()});
+  if('IntersectionObserver' in window){const obs=new IntersectionObserver(entries=>{if(!entries[0].isIntersecting&&timer!==null)stopFlow()});obs.observe(flow);}
 
-if (!motion.matches) {
-  const sparks = $('#sparks');
-  for (let i = 0; i < 32; i++) {
-    const dot = document.createElement('i');
-    dot.style.left = (42 + Math.random() * 56) + '%';
-    dot.style.top = (8 + Math.random() * 85) + '%';
-    dot.style.animationDelay = (-Math.random() * 8) + 's';
-    dot.style.animationDuration = (4 + Math.random() * 5) + 's';
-    sparks.append(dot);
+  const heroButton=$('#hero-actions-toggle'), heroShot=$('.hero-actions-shot'), heroDevice=$('.hero-device'), heroZoom=$('#hero-zoom');
+  heroButton.addEventListener('click',()=>{
+    const active=heroButton.getAttribute('aria-pressed')!=='true';
+    heroButton.setAttribute('aria-pressed',String(active));heroShot.hidden=!active;
+    const label=$('[data-hero-label] span',heroButton), key=active?'heroShowHome':'heroShowActions';
+    label.dataset.copy=key;label.textContent=text(siteStrings[key])??(active?local('Свернуть меню действий','Close the Actions menu'):local('Открыть меню действий','Open the Actions menu'));
+    heroDevice.dataset.zoom=heroZoom.dataset.zoom=active?'actions':'hero';
+  });
+
+  const viewer = $('#viewer'), full = $('#viewer-image'), caption = $('#viewer-caption');
+  let lastZoom;
+  function openViewer(button) {
+    const key = button.dataset.zoom;
+    const original = $$('img[data-image]').find(i=>i.dataset.image===key);
+    if (!original) return;
+    lastZoom = button;
+    full.src = original.currentSrc || original.src; full.alt=original.alt; caption.textContent=original.alt;
+    if (viewer.showModal) { viewer.showModal(); $('.dialog-close', viewer).focus(); }
   }
-  const button = $('#motion');
-  button.hidden = false;
-  button.onclick = () => {
-    const paused = $('.hero').classList.toggle('paused');
-    button.setAttribute('aria-pressed', String(!paused));
-  };
-  if ('IntersectionObserver' in window) {
-    const observer = new IntersectionObserver(entries => {
-      for (const {target, isIntersecting} of entries) {
-        if (!isIntersecting) continue;
-        target.classList.replace('waiting', 'appear');
-        observer.unobserve(target);
-      }
-    });
-    for (const element of all('.reveal')) {
-      element.classList.add('waiting');
-      observer.observe(element);
+  $$('[data-zoom]').forEach(button=>button.addEventListener('click',()=>openViewer(button)));
+  viewer.addEventListener('close',()=>{full.removeAttribute('src'); lastZoom?.focus({preventScroll:true})});
+  viewer.addEventListener('click',e=>{ if(e.target!==viewer)return; const b=viewer.getBoundingClientRect(); if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)viewer.close(); });
+
+  // Only serve site-controlled, relative raster files. No protocol, URL escape,
+  // dot segments, SVG, html or origin chosen by editor content.
+  function mediaUrl(path) {
+    if(typeof path!=='string'||path.length>300||!/^media\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|avif)$/i.test(path))return null;
+    return new URL(path, rootUrl).href;
+  }
+  function stagedUrl(value) {
+    if(typeof value !== 'string'||value.length>5700000)return null;
+    return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)?value:null;
+  }
+  function renderNews(items,strings) {
+    if (!Array.isArray(items) || items.length>100) return;
+    const host=$('#news-list'), frag=document.createDocumentFragment(), suffix=en?'En':'Ru';
+    const rows=items.filter(item=>item&&/^[A-Za-z0-9_-]{1,100}$/.test(item.id)&&/^\d{4}-\d{2}-\d{2}$/.test(item.date)
+       &&text(item['title'+suffix],1000)!==null&&text(item['body'+suffix],16000)!==null)
+       .slice().sort((a,b)=>b.date.localeCompare(a.date));
+    for(const n of rows) {
+      const row=document.createElement('article');row.className='news-note';
+      const date=document.createElement('time');date.dateTime=n.date;date.textContent=n.date;
+      const title=document.createElement('h3');title.textContent=n['title'+suffix];
+      const body=document.createElement('p');body.textContent=n['body'+suffix];row.append(date,title,body);frag.append(row);
     }
+    if(!rows.length) { const p=document.createElement('p');p.className='empty-news';const s=document.createElement('span');s.dataset.copy='newsEmpty';s.textContent=text(strings.newsEmpty)??local('Пока нет объявлений.','No announcements yet.');p.append(s);frag.append(p); }
+    host.replaceChildren(frag);
   }
-}
+  function applyContent(content,staged={}) {
+    if(!content||content.schemaVersion!==1||!content.locales||!content.images||!Array.isArray(content.news))return false;
+    const strings=content.locales[en?'en':'ru'];
+    if(!strings||typeof strings!=='object'||Array.isArray(strings)||typeof content.images!=='object')return false;
+    siteStrings=strings; siteImages=content.images;
+    for(const node of $$('[data-copy]')) {
+      const key=node.dataset.copy; const value=own(strings,key)?text(strings[key]):null;
+      if(value!==null)node.textContent=value;
+    }
+    for(const node of $$('img[data-image]')) {
+      const key=node.dataset.image, entry=own(siteImages,key)?siteImages[key]:null;if(!entry)continue;
+      const src=(preview&&own(staged,key)?stagedUrl(staged[key]):null)||mediaUrl(entry.path);
+      if(src&&node.src!==src)node.src=src;
+      const alt=text(entry[en?'altEn':'altRu'],1000);if(alt!==null)node.alt=alt;
+    }
+    if(text(strings.seoTitle)!==null)document.title=strings.seoTitle;
+    const desc=$('meta[name=description]');if(desc&&text(strings.seoDescription)!==null)desc.content=strings.seoDescription;
+    renderNews(content.news,strings);return true;
+  }
+  if(preview) {
+    html.dataset.preview='true';
+    document.addEventListener('click',e=>{let a=e.target.closest?.('a');if(a&&!a.getAttribute('href')?.startsWith('#'))e.preventDefault()},true);
+    function trusted(origin) {
+      return ['http://tauri.localhost','https://tauri.localhost','tauri://localhost'].includes(origin)||/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin);
+    }
+    window.addEventListener('message',e=>{
+      if(e.source!==window.parent||!trusted(e.origin)||!e.data||e.data.type!=='planet-craft:preview')return;
+      if(applyContent(e.data.content,e.data.images||{}))window.parent.postMessage({type:'planet-craft:preview-applied'},e.origin);
+    });
+    // The message contains a protocol identifier only, never editor content.
+    window.parent.postMessage({type:'planet-craft:preview-ready'},'*');
+    return;
+  }
+  async function json(url,timeout) {
+    const ctl=new AbortController(), tick=setTimeout(()=>ctl.abort(),timeout);
+    try {
+      const res=await fetch(url,{signal:ctl.signal,credentials:'omit',referrerPolicy:'no-referrer',headers:{Accept:'application/json'}});
+      if(!res.ok)throw Error('Unavailable');
+      return await res.json();
+    } finally {clearTimeout(tick)}
+  }
+  // With JS disabled, or any unavailable network service, the original HTML
+  // remains useful: both languages, the verified release snapshot, and links.
+  if(location.protocol!=='file:')json(new URL('site-content.json',rootUrl),6500).then(c=>applyContent(c)).catch(()=>{});
+  function safeRelease(r) {
+    return r&&!r.draft&&!r.prerelease&&typeof r.tag_name==='string'&&r.tag_name.length<=100
+      &&typeof r.html_url==='string'&&r.html_url===releaseRoot+'/tag/'+encodeURIComponent(r.tag_name)
+      &&typeof r.published_at==='string'&&Number.isFinite(Date.parse(r.published_at));
+  }
+  function installer(assets,ext) {
+    return (Array.isArray(assets)?assets:[]).find(a=>{
+      if(!a||a.state!=='uploaded'||!(a.size>0)||typeof a.name!=='string'||!/(?:x64|x86_64|amd64)/i.test(a.name)||!a.name.toLowerCase().endsWith('.'+ext))return false;
+      try{const u=new URL(a.browser_download_url);return u.origin==='https://github.com'&&u.pathname.startsWith('/'+repo+'/releases/download/')&&u.pathname.toLowerCase().endsWith('.'+ext)&&!u.search&&!u.hash&&!u.username&&!u.password;}catch{return false}
+    });
+  }
+  const status=$('#release-status');
+  const stableFallback=local('Если данные недоступны, установщики и полные описания всегда есть на GitHub.','Installers and full notes are available on GitHub if live data is unavailable.');
+  json(api+'/latest',8500).then(r=>{
+    if(!safeRelease(r))throw Error('Invalid release');
+    for(const v of $$('.version'))v.textContent=r.tag_name+' · GitHub Releases';
+    for(const ext of ['exe','msi']){
+      const a=installer(r.assets,ext);if(a)for(const el of $$('a[data-download="'+ext+'"]'))el.href=a.browser_download_url;
+    }
+  }).catch(()=>{status.textContent=stableFallback});
+  function excerpt(body) {
+    if(typeof body!=='string'||!body.trim())return '';
+    let lines=body.split(/\r?\n/).map(x=>x.trim().replace(/^[-*#>\s]+/,'').replace(/!?\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/[*_`~]/g,'').trim()).filter(Boolean);
+    let s=lines.slice(0,2).join(' ');if(s.length>195)s=s.slice(0,192).replace(/\s+\S*$/,'')+'…';return s;
+  }
+  function showReleases(list) {
+    const items=Array.isArray(list)?list.filter(safeRelease).sort((a,b)=>Date.parse(b.published_at)-Date.parse(a.published_at)).slice(0,3):[];
+    if(!items.length)throw Error('No stable releases');
+    const frag=document.createDocumentFragment();
+    for(const r of items){
+      const row=document.createElement('article');row.className='release-row';
+      const day=document.createElement('time');day.dateTime=r.published_at.slice(0,10);day.textContent=day.dateTime;
+      const title=document.createElement('h3'),link=document.createElement('a');link.href=r.html_url;link.textContent=r.tag_name;title.append(link);
+      const note=document.createElement('p');let noteText=excerpt(r.body);
+      if(en&&/[а-яё]/i.test(noteText)) {
+        const known={
+          'v0.6.4':['Многочисленные улучшения в интерфейсе','Interface improvements and Minecraft optimizations.'],
+          'v0.6.0':['В ЭТУ ВЕРСИЮ НЕ ПРИХОДЯТ','Appearance and settings update. Automatic updates do not work in this version.'],
+          'v0.5.4':['Исправление ошибок в самом лаунчере','Fixes for launcher bugs.']
+        };
+        const cached=own(known,r.tag_name)?known[r.tag_name]:null;
+        if(cached&&r.body.includes(cached[0]))noteText=cached[1];
+        else note.lang='ru';
+      }
+      note.textContent=noteText||local('Подробности и файлы на GitHub.','Details and files on GitHub.');
+      const arrow=document.createElement('a');arrow.className='release-arrow';arrow.href=r.html_url;arrow.setAttribute('aria-label',local('Релиз ','Release ')+r.tag_name);arrow.append($('#changelog .release-arrow svg').cloneNode(true));
+      row.append(day,title,note,arrow);frag.append(row);
+    }
+    $('#release-list').replaceChildren(frag);
+  }
+  let requested=false;
+  function loadList(){if(requested)return;requested=true; json(api+'?per_page=20',8500).then(showReleases).catch(()=>{status.textContent=local('Список не обновился. Проверь актуальные релизы на GitHub.','The list could not be refreshed. Check the latest releases on GitHub.')});}
+  if('IntersectionObserver' in window){const io=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){io.disconnect();loadList()}},{rootMargin:'500px'});io.observe($('#changelog'))}else{loadList()}
+})();
