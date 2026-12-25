@@ -386,7 +386,8 @@ async function redisStatus(){
 }
 const privateRedis=websiteViewsModule.redisTransport(UPSTASH_URL,UPSTASH_TOKEN);
 const websiteViews=websiteViewsModule.createWebsiteViews({redis:privateRedis});
-const supportStore=supportCore.createSupportStore({driver:supportCore.redisDriver(privateRedis)});
+const supportKeys=adminHttp.parseKeys(process.env.PC_ADMIN_PUBLIC_KEYS);
+const supportStore=supportCore.createSupportStore({driver:supportCore.redisDriver(privateRedis),keyActive:id=>['read','moderate','flags'].every(s=>supportKeys.get(id)?.scopes.includes(s))});
 const supportBot=supportTelegram.createSupportTelegram({store:supportStore,token:process.env.PC_SUPPORT_BOT_TOKEN,webhookSecret:process.env.PC_SUPPORT_WEBHOOK_SECRET,ownerChatId:process.env.PC_SUPPORT_OWNER_CHAT_ID});
 const supportHandlers=supportCore.createSupportAdmin({store:supportStore,bot:supportBot});
 const adminServices=adminRuntime.createAdminHandlers({websiteSummary:websiteViews.summary,supportAudit:supportStore.adminAudit,getDb:()=>db,getOnline:()=>online,socialAvailable:()=>socialStorageHealthy,getPackIndex:adminPackIndex,inspectPack:adminInspectPack,commitSocial:commitSocialAdmin,commitPack:commitPackAdmin,redisStatus,healthState:()=>({ready:true,persistent:Boolean(remoteRevision)&&socialStorageHealthy,blob:blobHealth()}),diagnostics});

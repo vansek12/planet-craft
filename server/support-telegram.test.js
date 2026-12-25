@@ -12,34 +12,27 @@ const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQN
 const webp=Buffer.from('UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoDAAIAAUAmJYwCdAFAAAD++TbOrLUQ5Hxiw8MoAAA=','base64');
 const asJson=result=>new Response(JSON.stringify({ok:true,result}),{headers:{'Content-Type':'application/json'}});
 function harness(option={}){
- const calls=[],inputs=[],seen=new Set(),users=new Map(),settings={enabled:true,notify:true,autoFaq:true};
- let hook=option.hook||'',time=1700000000000,seq=0;
- const store={ingest:async i=>{
-  inputs.push(i);if(option.globalLimited)return {duplicate:true,limited:true,reason:'too_many'};if(option.failStore)throw Error('fixture private error');
-  if(seen.has(i.updateId))return {duplicate:true};seen.add(i.updateId);
-  let u=users.get(i.chatId)||{locale:i.initialLocale,category:null,ticketId:null,status:null};users.set(i.chatId,u);if(i.locale)u.locale=i.locale;
-  const r={...u,settings,duplicate:false};
-  if(i.kind==='category'){u.category=i.category;u.ticketId=null;u.status=null;}
-  if(i.kind==='message'){
-   if(!settings.enabled)r.reason='disabled';
-   else if(u.status==='closed')r.reason='closed';
-   else if(!u.category)r.reason='choose_category';
-   else if(!u.ticketId){u.ticketId='PC-'+(++seq);u.status='new';r.created=true;}
-  }
-  if(i.kind==='close'&&u.ticketId)u.status='closed';
-  if(i.kind==='forget'){users.delete(i.chatId);}
-  return {...r,...u};
+ const calls=[],inputs=[],db=new Map(),settings={enabled:true,notify:true,autoFaq:true};
+ let hook=option.hook||'',time=1700000000000;
+ const {createSupportStore}=require('./support-core');
+ const key='pc:support:v1:settings';const raw=k=>db.get(k)??null;
+ const driver={read:async keys=>keys.map(raw),cas:async(e,w,d)=>{if([...e].some(([k,v])=>raw(k)!==v))return false;for(const k of d)db.delete(k);for(const [k,v] of w)db.set(k,v.value);return true;}};
+ const backing=createSupportStore({driver,clock:()=>time});
+ const store={adminAccess:option.adminBridge?backing.adminAccess:undefined,getSettings:()=>backing.getSettings(),ingest:async i=>{
+  inputs.push({...i});if(option.globalLimited)return {duplicate:true,limited:true,reason:'too_many'};if(option.failStore)throw Error('fixture private error');
+  db.set(key,JSON.stringify({revision:0,quickReplies:[],...settings}));return backing.ingest(i);
  }};
+
  const fetchImpl=async(url,o)=>{
-  const u=new URL(url),m=u.pathname.split('/').at(-1),payload=o.body?JSON.parse(o.body):null;
+  const u=new URL(url),m=u.pathname.split('/').at(-1),payload=o.body instanceof FormData?{chat_id:o.body.get('chat_id'),text:o.body.get('caption'),caption:o.body.get('caption'),reply_markup:JSON.parse(o.body.get('reply_markup')||'null'),fileBytes:o.body.get('photo')?.size||0}:o.body?JSON.parse(o.body):null;
   assert.equal(u.protocol,'https:');assert.equal(u.hostname,'api.telegram.org');assert.equal(o.redirect,'error');assert.equal(o.credentials,'omit');assert.ok(o.signal);
   calls.push({type:u.pathname.startsWith('/file/')?'media':m,payload});
   if(option.fetch)return option.fetch(m,payload,url,o);
   if(m==='getMe')return asJson({id:11,is_bot:true,username:'PlanetSupportTestBot'});
   if(m==='getWebhookInfo')return asJson({url:hook,pending_update_count:3,last_error_message:'never return this'});
   if(m==='setWebhook'){hook=payload.url;return asJson(true);}
-  if(m==='sendMessage')return asJson({message_id:calls.length});
-  if(m==='getFile')return asJson({file_path:option.filePath||'documents/file_5.bin',file_size:option.fileSize??option.bytes?.length});
+  if(['sendMessage','editMessageText','editMessageCaption','sendPhoto'].includes(m))return asJson({message_id:calls.length});
+  if(m==='answerCallbackQuery')return asJson(true);if(m==='getFile')return asJson({file_path:option.filePath||'documents/file_5.bin',file_size:option.fileSize??option.bytes?.length});
   if(u.pathname.startsWith('/file/'))return new Response(option.bytes||png);
   throw Error('unhandled fake method');
  };
@@ -52,7 +45,7 @@ function harness(option={}){
   const res={headersSent:false,destroyed:false,status:0,writeHead(status,headers){this.status=status;this.headers=headers;this.headersSent=true;},end(){}};
   await bot.http(req,res);return res;
  }
- return {bot,calls,inputs,users,settings,msg,post,advance:n=>{time+=n;},sent:()=>calls.filter(c=>c.type==='sendMessage').map(c=>c.payload)};
+ const cb=(data,user=101)=>({update_id:++updateId,callback_query:{id:'query_'+updateId,from:{id:user,is_bot:false,language_code:'ru'},message:{message_id:11,date:1700000000,from:{id:100001,is_bot:true},chat:{id:user,type:'private'}},data}});const menu=()=>{const p=calls.filter(x=>['sendPhoto','sendMessage','editMessageText','editMessageCaption'].includes(x.type)).at(-1)?.payload;return p?{...p,text:p.text??p.caption}:p;}; return {bot,calls,inputs,backing,cb,menu,settings,msg,post,advance:n=>{time+=n;},sent:()=>calls.filter(c=>['sendPhoto','sendMessage'].includes(c.type)).map(c=>c.payload)};
 }
 test('missing or malformed credentials disable only this feature, without network',async()=>{
  for(const option of [{token:''},{token:'invalid'},{secret:'short'},{secret:'/'.repeat(40)}]){
@@ -63,7 +56,7 @@ test('missing or malformed credentials disable only this feature, without networ
 test('read-only startup; explicit setup sets scoped secret and preserves pending updates',async()=>{
  const h=harness();let s=await h.bot.start();assert.equal(s.setupState,'not_registered');assert.equal(s.webhookReady,false);assert.deepEqual(h.calls.map(x=>x.type),['getMe','getWebhookInfo']);
  s=await h.bot.setup();assert.equal(s.setupState,'ready');assert.equal(s.botUsername,'PlanetSupportTestBot');const set=h.calls.find(c=>c.type==='setWebhook').payload;
- assert.deepEqual(set,{url:WEBHOOK_URL,secret_token:secret,allowed_updates:['message'],max_connections:1,drop_pending_updates:false});
+ assert.deepEqual(set,{url:WEBHOOK_URL,secret_token:secret,allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false});
  const pub=JSON.stringify(s);assert.ok(!pub.includes(secret)&&!pub.includes(token)&&!pub.includes('last_error_message'));
 });
 test('foreign webhook and private details are not replaced or exposed',async()=>{
@@ -90,38 +83,89 @@ test('only private human messages; channel/group/forwarded system metadata disca
  for(const x of [{channel_post:{}},{edited_message:{}},{callback_query:{}},h.msg('test',{chat:{id:101,type:'group'}}),h.msg('test',{from:{is_bot:true,id:101}}),h.msg('test',{from:{is_bot:false,id:202}}),h.msg('test',{business_connection_id:'other'})]){assert.equal((await h.post({update_id:77,...x})).status,200);}
  assert.equal(h.inputs.length,0);
  const m=h.msg('hello',{forward_origin:{sender_user:{id:999,first_name:'private name'}},message_id:100});
- await h.post(m);assert.deepEqual(Object.keys(h.inputs.at(-1)).sort(),['attachments','chatId','initialLocale','kind','text','updateId'].sort());assert.ok(!JSON.stringify(h.inputs).includes('private name'));
+ await h.post(m);assert.deepEqual(Object.keys(h.inputs.at(-1)).sort(),['attachments','chatId','initialLocale','kind','text','updateId','ui'].sort());assert.ok(!JSON.stringify(h.inputs).includes('private name'));
 });
-test('RU/EN menu, stable language switch, correct 5 translated categories and commands',async()=>{
+test('RU/EN inline navigation, one-time privacy, both genuine banner and localized categories',async()=>{
  const h=harness();await h.post(h.msg('/start website_ru'));const first=h.sent().at(-1);assert.match(first.text,/Поддержка Planet Craft/);assert.match(first.text,/30 дней/);
- await h.post(h.msg('/language'));assert.equal(h.sent().at(-1).reply_markup.keyboard[0][1].text,'English');
- await h.post(h.msg('English'));const e=h.sent().at(-1);assert.match(e.text,/Language: English/);const buttons=e.reply_markup.keyboard.flat().map(x=>x.text);
- const cats=['complaint','bug','suggestion','question','feedback'];for(let i=0;i<5;i++){await h.post(h.msg(buttons[i]));const input=h.inputs.at(-1);assert.equal(input.category,cats[i]);assert.equal(input.locale,undefined);assert.match(h.sent().at(-1).text,/Topic selected/);}
- await h.post(h.msg('/privacy'));assert.match(h.sent().at(-1).text,/up to 30 days/);
+ assert.equal(h.calls.filter(c=>c.type==='sendPhoto').length,1);assert.ok(first.reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='u:new'));assert.ok(!first.reply_markup.inline_keyboard.flat().some(b=>String(b.callback_data).startsWith('a2:')));
+ await h.post(h.cb('u:language'));assert.equal(h.menu().reply_markup.inline_keyboard[0][1].text,'English');assert.ok(h.calls.some(c=>c.type==='answerCallbackQuery'));
+ await h.post(h.cb('u:lang:en'));assert.match(h.menu().text,/Planet Craft Support/);assert.ok(!h.menu().text.includes('30 days'));await h.post(h.cb('u:new'));
+ const b=h.menu().reply_markup.inline_keyboard.flat();for(const name of ['Complaint','Bug','Suggestion','Question','Feedback'])assert.ok(b.some(x=>x.text===name));
+ await h.post(h.cb('u:choose:bug'));assert.match(h.menu().text,/Remove passwords, tokens/);
+ await h.post(h.cb('u:privacy'));assert.match(h.menu().text,/up to 30 days/);assert.equal(h.calls.filter(c=>c.type==='sendMessage').length,0);
 });
-test('tickets, follow-up, status, explicit close, new-ticket notifications and dedupe',async()=>{
- const h=harness({owner:'444'});await h.post(h.msg('/start',{},101,'en'));await h.post(h.msg('/bug'));
- const issue=h.msg('Crash on launch for my installation');await h.post(issue);
- assert.equal(h.sent().filter(m=>m.chat_id==='444').length,1);
- const note=h.sent().find(m=>m.chat_id==='444');assert.match(note.text,/PC-1/);assert.ok(!note.text.includes('Crash')&&!note.text.includes('101'));
- const msg=h.sent().find(m=>m.text.startsWith('Ticket created:'));assert.match(msg.text,/PC-1/);assert.match(msg.text,/latest\.log/);assert.equal(msg.link_preview_options.is_disabled,true);assert.equal(msg.parse_mode,undefined);
- const len=h.sent().length;await h.post(issue);assert.equal(h.sent().length,len);
- await h.post(h.msg('another detail'));assert.equal(h.sent().at(-1).text,'Message added to PC-1');
- await h.post(h.msg('/status'));assert.equal(h.inputs.at(-1).wantStatus,true);assert.match(h.sent().at(-1).text,/PC-1 · new/);
- await h.post(h.msg('/close'));await h.post(h.msg('after closure'));assert.match(h.sent().at(-1).text,/ticket is closed/);
+test('user E2E: choose, receive receipt, list and card, add, admin reply, confirm close, rating and duplicate protection',async()=>{
+ const h=harness();await h.post(h.msg('/start',{},101,'en'));await h.post(h.cb('u:new'));await h.post(h.cb('u:choose:bug'));
+ const user=h.msg('Crash on launch for my installation');await h.post(user);const receipt=h.menu();assert.match(receipt.text,/Ticket received/);assert.match(receipt.text,/latest.log/);assert.match(receipt.text,/14 Nov 2023/);
+ const id=receipt.text.match(/PC-\d{6}/)[0];assert.equal((await h.backing.publicDetail(id)).messages.length,1);const calls=h.calls.length;await h.post(user);assert.equal(h.calls.length,calls);
+ await h.post(h.cb('u:list'));assert.ok(h.menu().reply_markup.inline_keyboard.flat().some(b=>b.callback_data==='u:card:'+id));
+ await h.post(h.cb('u:card:'+id));assert.match(h.menu().text,/Topic: Bug/);assert.match(h.menu().text,/Status: New/);
+ await h.post(h.cb('u:add:'+id));await h.post(h.msg('more context'));assert.equal((await h.backing.publicDetail(id)).messages.length,2);
+ const delivered=await h.bot.sendReply('101','Read <settings>.',{id,locale:'en'});assert.equal(delivered.delivery,'sent');assert.match(h.menu().text,/Support team reply/);assert.match(h.menu().text,/&lt;settings&gt;/);
+ await h.post(h.cb('u:close:'+id));assert.equal((await h.backing.publicDetail(id)).status,'new');const confirm=h.menu().reply_markup.inline_keyboard[0][0].callback_data;
+ await h.post(h.cb(confirm));assert.equal((await h.backing.publicDetail(id)).status,'closed');assert.ok(h.menu().reply_markup.inline_keyboard.flat().some(x=>x.callback_data==='u:rate:'+id+':5'));
+ await h.post(h.cb('u:rate:'+id+':5'));assert.equal((await h.backing.getDetail(id)).rating,5);assert.match(h.menu().text,/5\/5/);
+ await h.post(h.cb('u:rate:'+id+':1'));assert.equal((await h.backing.getDetail(id)).rating,5);
 });
-test('automatic FAQs and manual privacy notice; intake can be paused',async()=>{
- const h=harness();await h.post(h.msg('/faq'));assert.match(h.sent().at(-1).text,/\/releases\/latest/);
- h.settings.autoFaq=false;await h.post(h.msg('/faq'));assert.match(h.sent().at(-1).text,/отключены/);
- h.settings.enabled=false;await h.post(h.msg('my text'));assert.match(h.sent().at(-1).text,/приостановлен/);
+test('cancel clears composition; stale confirmation and foreign ticket callbacks never mutate a ticket',async()=>{
+ const h=harness();await h.post(h.msg('/bug'));await h.post(h.msg('first problem'));const id=h.menu().text.match(/PC-\d{6}/)[0];
+ await h.post(h.cb('u:add:'+id));await h.post(h.cb('u:cancel'));await h.post(h.msg('do not append'));assert.equal((await h.backing.publicDetail(id)).messages.length,1);
+ for(const action of ['u:card:'+id,'u:add:'+id,'u:close:'+id,'u:yes:'+id+':123456789abc','u:rate:'+id+':1']){await h.post(h.cb(action,202));assert.ok(!h.menu().text.includes(id));}
+ await h.post(h.msg('/close'));const stale=h.menu().reply_markup.inline_keyboard[0][0].callback_data;assert.equal((await h.backing.publicDetail(id)).status,'new');
+ await h.post(h.cb('u:cancel'));await h.post(h.cb(stale));assert.equal((await h.backing.publicDetail(id)).status,'new');
+ await h.post(h.cb('u:close:'+id));const confirm=h.menu().reply_markup.inline_keyboard[0][0].callback_data;h.advance(120001);await h.post(h.cb(confirm));assert.equal((await h.backing.publicDetail(id)).status,'new');
 });
-test('erase requires two fresh, separate messages from the same chat and is not triggered by /start',async()=>{
- const h=harness();await h.post(h.msg('/start forget_confirm'));await h.post(h.msg('/forget_confirm'));assert.ok(!h.inputs.some(i=>i.kind==='forget'));
- await h.post(h.msg('/forget'));assert.match(h.sent().at(-1).text,/нельзя отменить/);
- await h.post(h.msg('/forget_confirm',{},404));assert.equal(h.inputs.at(-1).kind,'session');
- h.advance(120000);await h.post(h.msg('/forget_confirm'));assert.equal(h.inputs.at(-1).kind,'session');
- await h.post(h.msg('/forget'));await h.post(h.msg('/forget_confirm'));assert.equal(h.inputs.at(-1).kind,'forget');assert.equal(h.users.has('101'),false);
+test('automatic FAQs, safe settings overrides, disabled support and explicit privacy',async()=>{
+ const h=harness();await h.post(h.msg('/faq'));assert.ok(h.menu().reply_markup.inline_keyboard.flat().some(x=>x.url==='https://github.com/vansek12/planet-craft/releases/latest'));
+ h.settings.autoFaq=false;await h.post(h.msg('/faq'));assert.match(h.menu().text,/отключены/);
+ h.settings.enabled=false;await h.post(h.msg('my text'));assert.match(h.menu().text,/приостановлен/);
+ const {defaultPresentation,renderUser,renderReply}=require('./support-user-ux');const p=defaultPresentation();p.welcome.ru='<unsafe & welcome>';p.replyTitle.en='Team <lead>';p.banner='none';
+ const r=renderUser({locale:'ru',settings:{presentation:p},screen:'home',showBanner:true});assert.ok(r.text.includes('&lt;unsafe &amp; welcome&gt;'));assert.equal(r.banner,null);
+ assert.match(renderReply('<user>',{id:'PC-000123',locale:'en'},p).text,/Team &lt;lead&gt;[\s\S]*&lt;user&gt;/);
 });
+test('erase requires two fresh same-chat steps; this is only an offline synthetic fixture',async()=>{
+ const h=harness();await h.post(h.msg('/bug'));await h.post(h.msg('example'));const id=h.menu().text.match(/PC-\d{6}/)[0];
+ await h.post(h.msg('/start forget_confirm'));await h.post(h.msg('/forget_confirm'));assert.ok(await h.backing.publicDetail(id));
+ await h.post(h.msg('/forget'));assert.match(h.menu().text,/нельзя отменить/);
+ const confirm=h.menu().reply_markup.inline_keyboard[0][0].callback_data;await h.post(h.cb(confirm,404));assert.ok(await h.backing.publicDetail(id));h.advance(120000);
+ await h.post(h.msg('/forget_confirm'));assert.ok(await h.backing.publicDetail(id));await h.post(h.msg('/forget'));await h.post(h.msg('/forget_confirm'));await assert.rejects(h.backing.publicDetail(id),{code:'SUPPORT_NOT_FOUND'});
+});
+test('returning users get a banner after a locale switch but no repeated policy or duplicate banner on the same day',async()=>{
+ const h=harness();await h.post(h.msg('/start'));await h.post(h.msg('/start'));assert.equal(h.calls.filter(c=>c.type==='sendPhoto').length,1);assert.ok(!h.menu().text.includes('30 дней'));
+ await h.post(h.cb('u:lang:en'));await h.post(h.msg('/start'));assert.equal(h.calls.filter(c=>c.type==='sendPhoto').length,2);assert.ok(!h.menu().text.includes('30 days'));assert.match(h.menu().text,/Planet Craft Support/);
+});
+test('welcome sends one image with complete notice and inline actions, keeps navigating in the caption',async()=>{
+ const h=harness();await h.post(h.msg('/start'));const photo=h.calls.find(x=>x.type==='sendPhoto')?.payload;
+ assert.ok(photo.fileBytes>1000&&photo.fileBytes<1024*1024);assert.match(photo.caption,/до 30 дней/);assert.ok(photo.caption.length<=1024);assert.equal(photo.reply_markup.inline_keyboard[0][0].callback_data,'u:new');
+ assert.equal(h.calls.filter(x=>x.type==='sendMessage').length,0);
+ const cb=h.cb('u:new');cb.callback_query.message.photo=[{file_id:'fixturePhoto'}];await h.post(cb);const last=h.calls.at(-1);assert.equal(last.type,'editMessageCaption');assert.match(last.payload.caption,/Что случилось/);assert.ok(!last.payload.caption.includes('30 дней'));
+});
+test('confirmed 429 retries the first welcome once; unknown send never triggers a duplicate; /start restores missed notice',async()=>{
+ let photos=0;const h=harness({fetch:(m,b)=>{if(m==='sendPhoto'&&++photos===1)return new Response(JSON.stringify({ok:false,error_code:429,parameters:{retry_after:1}}),{status:429});return asJson({message_id:4});}});
+ await h.post(h.msg('/start'));assert.equal(photos,2);assert.equal(h.calls.filter(x=>x.type==='sendMessage').length,0);assert.ok(h.calls.filter(x=>x.type==='sendPhoto').every(x=>x.payload.caption.includes('30 дней')));
+ const a=harness({fetch:m=>{if(m==='sendPhoto')throw Error('uncertain');return asJson({message_id:7});}});await a.post(a.msg('/start'));assert.equal(a.calls.filter(c=>['sendPhoto','sendMessage'].includes(c.type)).length,1);await a.post(a.msg('/start'));assert.match(a.menu().text,/30 дней/);
+ const b=harness({fetch:m=>m==='sendPhoto'?new Response(JSON.stringify({ok:false,error_code:429,parameters:{retry_after:60}}),{status:429}):asJson({message_id:7})});await b.post(b.msg('/start'));assert.equal(b.calls.length,1);await b.post(b.msg('/start'));assert.match(b.menu().text,/30 дней/);
+});
+test('verified private Telegram update recovers cold-start status without public visit or implicit webhook write; admission backs off without losing update',async()=>{
+ let gets=0;const h=harness({adminBridge:true,fetch:m=>{if(m==='getMe'&&++gets<=2)throw Error('temporary');if(m==='getMe')return asJson({id:100001,is_bot:true,username:'PlanetSupportTestBot'});
+  if(m==='getWebhookInfo')return asJson({url:WEBHOOK_URL,allowed_updates:['message','callback_query']});return asJson({message_id:4});}});
+ assert.equal((await h.bot.start()).setupState,'unavailable');const u=h.msg('/start');assert.equal((await h.post(u)).status,503);assert.equal(gets,2);assert.equal(h.inputs.length,0);
+ const retry=await h.post(u);assert.equal(retry.status,503);assert.equal(retry.headers['Retry-After'],'120');assert.equal(gets,2);
+ h.advance(120001);assert.equal((await h.post(u)).status,200);assert.equal(gets,3);assert.equal(h.bot.status().callbacksReady,true);assert.equal(h.inputs.length,1);
+ assert.equal(h.calls.filter(c=>c.type==='setWebhook').length,0);await h.post(u);assert.equal(h.calls.filter(c=>c.type==='sendPhoto').length,1);
+});
+test('invalid callback envelopes have no storage or Telegram effects',async()=>{
+ const h=harness();const q=h.cb('u:home');for(const patch of [{inline_message_id:'inline'},{data:'u:'+'x'.repeat(65)},{from:{id:102,is_bot:false}},{message:{...q.callback_query.message,date:0}},{message:{...q.callback_query.message,from:{id:999,is_bot:true}}},{message:{...q.callback_query.message,chat:{type:'group',id:101}}}]){
+  await h.post({...q,callback_query:{...q.callback_query,...patch}});assert.equal(h.inputs.length,0);assert.equal(h.calls.length,0);
+ }
+});
+test('edit fallback only when prior menu is definitely gone; not on unchanged or unknown',async()=>{
+ for(const [code,description,expected] of [[400,'Bad Request: message to edit not found',1],[400,'Bad Request: message is not modified: unchanged',0],[500,'temporary',0],[429,'too many requests',0]]){
+  const h=harness({fetch:(m)=>m==='editMessageText'?new Response(JSON.stringify({ok:false,error_code:code,description}),{status:code}):asJson(m==='sendMessage'?{message_id:4}:true)});
+  await h.post(h.cb('u:home'));assert.equal(h.calls.filter(x=>x.type==='sendMessage').length,expected);assert.equal(h.calls.filter(x=>x.type==='editMessageText').length,1);
+ }
+});
+
 test('minimal raster or UTF-8 logs metadata only, sanitised generic filenames; bad types and unknown sizes refused',()=>{
  const h=harness(),f=(extra)=>parseUpdate(h.msg('',extra));const photo=f({photo:[{file_id:'small',file_size:301,width:50,height:50},{file_id:'large',file_size:50000,width:500,height:300},{file_id:'tooBig',file_size:FILE_LIMIT+3,width:1024,height:768}]});
  assert.deepEqual(photo.input.attachments,[{fileId:'large',name:'screenshot.jpg',mime:'image/jpeg',size:50000}]);

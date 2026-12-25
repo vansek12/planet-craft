@@ -97,21 +97,22 @@ test('complete RU/EN support path using real modules with stubbed Telegram and i
  const secret='fixture_'.repeat(6);
  const bot=tg.createSupportTelegram({store:h.store,token:['100009','x'.repeat(35)].join(':'),webhookSecret:secret,clock:h.clock,
    fetchImpl:async(url,opt)=>{const method=new URL(url).pathname.split('/').pop();calls.push(method);
-    let value;if(method==='getMe')value={is_bot:true,username:'MockSupportBot'};else if(method==='getWebhookInfo')value={url:hook};
-    else if(method==='setWebhook'){hook=JSON.parse(opt.body).url;value=true;}else if(method==='sendMessage'){sent.push(JSON.parse(opt.body));value={message_id:sent.length};}
+    let value;if(method==='getMe')value={is_bot:true,username:'MockSupportBot'};else if(method==='getWebhookInfo')value={url:hook,allowed_updates:hook?['message','callback_query']:[]};
+    else if(method==='setWebhook'){hook=JSON.parse(opt.body).url;value=true;}else if(method==='sendMessage'||method==='editMessageText'){sent.push(JSON.parse(opt.body));value={message_id:sent.length};}else if(method==='answerCallbackQuery')value=true;else if(method==='sendPhoto')value={message_id:75};
     else throw Error('unexpected fixture operation');return new Response(JSON.stringify({ok:true,result:value}));}});
  await bot.start();assert.deepEqual(calls,['getMe','getWebhookInfo']);const admin=createSupportAdmin({store:h.store,bot,clock:h.clock});
  const setup=await request(admin,{kind:'setup',expectedRevision:0});await admin['support/commit'](setup,identity);assert.equal(bot.status().webhookReady,true);
- async function post(uid,text){const ctx={update_id:uid,message:{message_id:uid,from:{id:12345,is_bot:false,language_code:'en'},chat:{id:12345,type:'private'},text}};
+ async function post(uid,text,callback=false){const from={id:12345,is_bot:false,language_code:'en'},chat={id:12345,type:'private'};
+  const ctx=callback?{update_id:uid,callback_query:{id:'cb'+uid,from,message:{message_id:32,date:100,from:{id:100009,is_bot:true},chat},data:text}}:{update_id:uid,message:{message_id:uid,from,chat,text}};
   const req=Readable.from([Buffer.from(JSON.stringify(ctx))]);Object.assign(req,{method:'POST',url:tg.PATH,headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':secret}});
   let status=0;const res={writeHead(n){status=n;},end(){}};await bot.http(req,res);assert.equal(status,200);}
  await post(3001,'/start');await post(3002,'/bug');await post(3003,'Demo crash screen');await post(3003,'Demo crash screen');
  const a=(await h.store.list({})).items;assert.equal(a.length,1);const ticket=a[0];assert.equal(ticket.locale,'en');assert.equal(ticket.category,'bug');
  const r=await request(admin,{kind:'reply',expectedRevision:ticket.revision,id:ticket.id,text:'Thanks for the report.'});
  const both=await Promise.all([admin['support/commit'](r,identity),admin['support/commit'](r,identity)]);assert.deepEqual(both[0],both[1]);assert.equal(both[0].delivery,'sent');
- assert.equal(sent.filter(p=>p.text==='Thanks for the report.').length,1);assert.equal((await h.store.publicDetail(ticket.id)).messages.length,2);
+ assert.equal(sent.filter(p=>p.text.includes('Thanks for the report.')).length,1);assert.equal((await h.store.publicDetail(ticket.id)).messages.length,2);
  await post(3004,'/status');assert.ok(sent.at(-1).text.includes(ticket.id));assert.match(sent.at(-1).text,/waiting/i);
- await post(3005,'/close');assert.equal((await h.store.publicDetail(ticket.id)).status,'closed');
+ await post(3005,'/close');assert.equal((await h.store.publicDetail(ticket.id)).status,'waiting');const confirmClose=sent.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data?.startsWith('u:yes:'));assert.ok(confirmClose);await post(3050,confirmClose.callback_data,true);assert.equal((await h.store.publicDetail(ticket.id)).status,'closed');
  await post(3006,'/forget');await post(3007,'/forget_confirm');assert.equal((await h.store.stats()).total,0);
 });
 

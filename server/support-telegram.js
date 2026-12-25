@@ -27,47 +27,13 @@ function redact(text){
   .replace(/\b[A-Z]:\\Users\\[^\\\s\r\n]+\\/gi,'C:\\Users\\[user]\\')
   .replace(/\/(?:home|Users)\/[^/\s\r\n]+\//g,'/home/[user]/');
 }
+// Old reply-keyboard labels still work for clients with a cached v1 keyboard.
+const UX=require('./support-user-ux');
 const COPY={
- ru:{
-  cats:['🚩 Жалоба','🐛 Ошибка','💡 Предложение','❓ Вопрос','💬 Отзыв'], statusBtn:'📨 Моё обращение', faqBtn:'📖 FAQ', langBtn:'🌐 Язык',
-  welcome:'Поддержка Planet Craft. Выбери тему, затем опиши проблему. Каждому обращению присваивается номер.',
-  privacy:'Сообщения получает администратор Planet Craft. Для ответа сохраняются идентификатор чата, сообщения и идентификаторы вложений Telegram до 30 дней с момента создания обращения. Копии в Telegram регулируются отдельно. Удалить свои обращения: /forget. Не отправляй пароли, токены, личные документы или полные логи без проверки.',
-  lang:'Выбери язык / Choose a language.',changed:'Язык: русский.', choose:'Выбери тему обращения кнопкой ниже.', selected:'Тема выбрана. Отправь описание, скриншот или текстовый лог. Следующие сообщения попадут в это же обращение.',
-  file:'Принимаю фото, статические JPEG/PNG/WebP и логи .txt/.log в UTF-8. До 1 МиБ на файл. Архивы, исполняемые файлы и ссылки на файлы не загружаются.',
-  long:'Сообщение слишком длинное. Отправь до 2000 символов за раз.', unknown:'Неизвестная команда. Выбери действие в меню.', empty:'Пока нет текущего обращения.',closed:'Обращение закрыто. Чтобы открыть новое, выбери тему.',
-  disabled:'Приём обращений временно приостановлен. Уже отправленные сообщения не потеряны.', busy:'Достигнут лимит. Попробуй позже.', created:'Обращение создано: ',added:'Сообщение добавлено в ',status:'Текущее обращение: ', resolved:'Обращение закрыто: ',
-  statuses:{new:'новое',in_progress:'в работе',waiting:'ожидает ответа',closed:'закрыто'},
-  note:'Ответ придёт в этот чат. Статус: /status. Закрыть своё обращение: /close.',
-  commands:'Команды: /new, /status, /faq, /language, /privacy, /close.',
-  faq:'Частые вопросы:\n• Где скачать? Актуальная версия и изменения: https://github.com/vansek12/planet-craft/releases/latest\n• Проблема со сборкой? Укажи версию Minecraft и загрузчик модов. Если есть ошибка, приложи скриншот или очищенный latest.log.\n• Предложения и отзывы можно отправить через соответствующую тему.',
-  faqOff:'Автоматические подсказки отключены. Выбери тему, чтобы спросить администратора.',
-  hintDownload:'Актуальные установщики: https://github.com/vansek12/planet-craft/releases/latest',
-  hintLogs:'Для диагностики пришли версию Minecraft, загрузчик модов и фрагмент latest.log. Удали из него личные данные и ключи.',
-  forget:'Удалить все твои обращения и сообщения из хранилища поддержки? Это нельзя отменить. История чата и файлы в Telegram не удалятся. Для подтверждения в течение 2 минут введи /forget_confirm.',forgot:'Твои обращения удалены из хранилища поддержки. Копии в Telegram не изменены.',expired:'Подтверждение устарело или отсутствует. Для начала введи /forget.',fileUnknown:'Этот тип сообщения не поддерживается.',longHistory:'В этом обращении достигнут лимит сообщений. Создай новое через /new.'
- },
- en:{
-  cats:['🚩 Complaint','🐛 Bug','💡 Suggestion','❓ Question','💬 Feedback'],statusBtn:'📨 My ticket',faqBtn:'📖 FAQ',langBtn:'🌐 Language',
-  welcome:'Planet Craft Support. Choose a topic, then describe your issue. Each ticket receives a number.',
-  privacy:'Your messages go to the Planet Craft administrator. Your chat ID, messages and Telegram file references are retained for up to 30 days after the ticket is created. Telegram’s own copies are separate. To erase your support records: /forget. Do not send passwords, tokens, identity documents, or unchecked full logs.',
-  lang:'Choose a language / Выбери язык.',changed:'Language: English.',choose:'Choose a ticket category below.',selected:'Topic selected. Send a description, screenshot, or text log. Further messages will go to the same ticket.',
-  file:'I accept photos, static JPEG/PNG/WebP screenshots, and UTF-8 .txt/.log files. Maximum 1 MiB per file. Archives, executables, and external file URLs are not downloaded.',
-  long:'Message too long. Send up to 2,000 characters at a time.',unknown:'Unknown command. Choose an option from the menu.',empty:'You have no current ticket.',closed:'This ticket is closed. Choose a category to start another.',
-  disabled:'Support intake is temporarily paused. Your existing messages are not lost.',busy:'Limit reached. Please try again later.',created:'Ticket created: ',added:'Message added to ',status:'Current ticket: ',resolved:'Ticket closed: ',
-  statuses:{new:'new',in_progress:'in progress',waiting:'waiting for a reply',closed:'closed'},
-  note:'The reply will arrive in this chat. Status: /status. Close your ticket: /close.',
-  commands:'Commands: /new, /status, /faq, /language, /privacy, /close.',
-  faq:'Frequently asked:\n• Where can I download the launcher? Current installers and changes: https://github.com/vansek12/planet-craft/releases/latest\n• A modpack will not start? Include your Minecraft version and mod loader. Attach a screenshot or a sanitized latest.log if there is an error.\n• Choose Suggestion or Feedback to share an idea.',
-  faqOff:'Automatic tips are disabled. Choose a category to contact an administrator.',
-  hintDownload:'Current installers: https://github.com/vansek12/planet-craft/releases/latest',
-  hintLogs:'For diagnostics, include the Minecraft version, mod loader, and a snippet of latest.log. Remove private data and credentials first.',
-  forget:'Erase all your tickets and messages from support storage? This cannot be undone. Your Telegram chat and files will remain. To confirm within two minutes, type /forget_confirm.',forgot:'Your support records were removed. Your Telegram chat and files were not changed.',expired:'Confirmation missing or expired. Use /forget to begin.',fileUnknown:'This type of message is not supported.',longHistory:'This ticket has reached its message limit. Use /new for another ticket.'
- }
+ ru:{cats:['🚩 Жалоба','🐛 Ошибка','💡 Предложение','❓ Вопрос','💬 Отзыв'],statusBtn:'📨 Моё обращение',faqBtn:'📖 FAQ',langBtn:'🌐 Язык',hintDownload:'Актуальные установщики: https://github.com/vansek12/planet-craft/releases/latest',hintLogs:'Для диагностики укажи версию Minecraft, загрузчик модов и нужный фрагмент latest.log. Убери секреты и личные данные.'},
+ en:{cats:['🚩 Complaint','🐛 Bug','💡 Suggestion','❓ Question','💬 Feedback'],statusBtn:'📨 My ticket',faqBtn:'📖 FAQ',langBtn:'🌐 Language',hintDownload:'Current installers: https://github.com/vansek12/planet-craft/releases/latest',hintLogs:'Include your Minecraft version, mod loader and the relevant part of latest.log. Remove credentials and personal details.'}
 };
-const LANG=[['Русский','English']];
-function keyboard(locale,languageOnly=false){
- const v=COPY[locale];const rows=languageOnly?LANG:[[v.cats[0],v.cats[1]],[v.cats[2],v.cats[3]],[v.cats[4]],[v.statusBtn,v.faqBtn,v.langBtn]];
- return {keyboard:rows.map(row=>row.map(text=>({text}))),resize_keyboard:true,one_time_keyboard:false,is_persistent:true};
-}
+
 function normalizedAttachment(msg){
  if(Array.isArray(msg.photo)&&msg.photo.length<=32){
   const best=msg.photo.filter(p=>p&&fileOk(p.file_id)&&intSize(p.file_size)&&dimension(p.width,p.height)).sort((a,b)=>b.width*b.height-a.width*a.height)[0];
@@ -95,7 +61,7 @@ function parseUpdate(update){
  if(l==='русский'||l==='/ru')return {input:{...input,locale:'ru'},intent:'changed'};
  if(l==='english'||l==='/en')return {input:{...input,locale:'en'},intent:'changed'};
  if(/^\/start(?: [a-z0-9_-]{1,64})?$/.test(l))return {input,intent:'welcome'};
- if(l==='/new'||l==='/menu')return {input,intent:'choose'};
+ if(l==='/new')return {input,intent:'choose'};if(l==='/menu'||l==='/cancel')return {input,intent:'cancel'};
  if(l==='/forget')return {input,intent:'forget'};
  if(l==='/forget_confirm')return {input,intent:'forget_confirm'};
  if(l==='/privacy')return {input,intent:'privacy'};
@@ -114,28 +80,21 @@ function autoTip(text,locale){
  if(/crash(?:es)? on (?:start|launch)|вылета(?:ет|ют) при запуске|каки[ех] (?:нужны )?логи|which log|what logs/.test(t))return v.hintLogs;
  return '';
 }
-function answer(intent,r,input){
- const lang=r.locale==='en'?'en':'ru', v=COPY[lang];
- const rawId=String(r.ticketId||'');const ticket=/^[A-Za-z0-9#-]{1,40}$/.test(rawId)?rawId:'';
- const status=v.statuses[r.status]||'';
- let text,langOnly=false;
- if(r.reason==='too_many')text=v.busy;
- else if(r.reason==='ticket_full')text=v.longHistory;
- else if(r.reason==='disabled'&&['selected','message'].includes(intent))text=v.disabled;
- else if(r.reason==='closed'&&intent==='message')text=v.closed;
- else if(r.reason==='choose_category'&&intent==='message')text=v.privacy+'\n\n'+v.choose;
- else if(intent==='welcome')text=v.welcome+'\n\n'+v.privacy+'\n\n'+v.commands;
- else if(intent==='help')text=v.commands+'\n\n'+v.file;
- else if(intent==='lang'){text=v.lang;langOnly=true;}
- else if(intent==='faq')text=r.settings?.autoFaq===false?v.faqOff:v.faq;
- else if(intent==='status')text=ticket?v.status+ticket+(status?' · '+status:''):v.empty;
- else if(intent==='close')text=ticket?v.resolved+ticket:v.empty;
- else if(intent==='message'){
-  if(!ticket)text=v.choose;
-  else{const tip=r.settings?.autoFaq===false?'':autoTip(input.text,lang);text=(r.created?v.created:v.added)+ticket+(r.created?'\n'+v.note:'')+(tip?'\n\n'+tip:'');}
- }else text=v[intent]||v.unknown;
- return {text,reply_markup:keyboard(lang,langOnly)};
+function parseCallback(update,botId){
+ const q=update?.callback_query,m=q?.message;
+ if(!Number.isSafeInteger(update?.update_id)||update.update_id<0||!q||!m||q.inline_message_id||q.game_short_name||!Number.isSafeInteger(m.message_id)||m.message_id<=0||m.date===0||m.chat?.type!=='private'||!idOk(String(m.chat.id))||m.chat.id!==q.from?.id||q.from.is_bot!==false||m.from?.is_bot!==true||String(m.from.id)!==botId||m.sender_chat||m.business_connection_id||m.forward_origin||typeof q.id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.id)||typeof q.data!=='string'||Buffer.byteLength(q.data)>64)return null;
+ let action=q.data.startsWith('u:')?q.data.slice(2):/^a2:user:[a-f0-9]{12}$/.test(q.data)?'home':null;if(!action)return null;
+ const input={updateId:update.update_id,chatId:String(q.from.id),initialLocale:/^en(?:-|$)/i.test(String(q.from.language_code||''))?'en':'ru',kind:'session'};
+ if(/^choose:(complaint|bug|suggestion|question|feedback)$/.test(action)){input.kind='category';input.category=action.split(':')[1];}
+ else if(/^lang:(ru|en)$/.test(action)){input.locale=action.split(':')[1];action='langdone';}
+ else if(!/^(home|new|list|language|privacy|faq|cancel|forget|erase:[a-f0-9]{12}|(?:card|add|close):PC-\d{6,12}|yes:PC-\d{6,12}:[a-f0-9]{12}|rate:PC-\d{6,12}:[1-5])$/.test(action))action='unknown';
+ input.ui=action;
+ return {input,intent:'callback',cb:{id:q.id,messageId:m.message_id,media:Array.isArray(m.photo)&&m.photo.length>0}};
 }
+function uiFor(p){
+ return ({message:'write',long:'long',welcome:'hello',choose:'new',help:'home',privacy:'privacy',selected:'choose:'+p.input.category,changed:'langdone',lang:'language',faq:'faq',status:'latest',close:'closeLatest',forget:'forget',forget_confirm:'erase:command',file:'file',fileUnknown:'format',cancel:'cancel',unknown:'unknown'})[p.intent]||'unknown';
+}
+
 function safeImage(b,type){
  if(type==='image/png'){
   if(b.length<45||!b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))||b.readUInt32BE(8)!==13||b.toString('ascii',12,16)!=='IHDR'||!dimension(b.readUInt32BE(16),b.readUInt32BE(20)))return false;
@@ -173,27 +132,34 @@ async function bounded(response,max){
  finally{try{reader.releaseLock();}catch{}}
  return Buffer.concat(chunks,total);
 }
-function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThis.fetch,ownerChatId='',clock=Date.now}={}){
+function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThis.fetch,clock=Date.now}={}){
  const validToken=typeof token==='string'&&/^[1-9]\d{0,15}:[A-Za-z0-9_-]{30,120}$/.test(token);
  const secret=webhookSecret===undefined||webhookSecret===''?(validToken?createHmac('sha256',token).update('PlanetCraft/Support/TelegramWebhook/v1','utf8').digest('base64url'):''):webhookSecret;
  const configured=validToken&&typeof secret==='string'&&/^[A-Za-z0-9_-]{32,256}$/.test(secret);
  const expected=configured?Buffer.from(secret,'ascii'):Buffer.alloc(0);
- let state={configured,webhookReady:false,botUsername:null,setupState:configured?'unchecked':'not_configured',lastWebhookAt:null,pendingUpdates:null};
- let active=0, management=null, managementInstalls=false, budget=[];const eraseTickets=new Map();
+ let state={configured,webhookReady:false,botUsername:null,setupState:configured?'unchecked':'not_configured',lastWebhookAt:null,pendingUpdates:null,callbacksReady:false};
+ let active=0, management=null, managementInstalls=false, budget=[];
  const status=()=>({...state});
  function authorized(value){if(!configured||typeof value!=='string'||value.length!==expected.length||!/^[A-Za-z0-9_-]+$/.test(value))return false;return timingSafeEqual(expected,Buffer.from(value,'ascii'));}
+ const botId=validToken?token.split(':',1)[0]:'';
  async function call(method,body={}){
   if(!configured)throw error('SUPPORT_TELEGRAM_NOT_CONFIGURED');
-  if(!['getMe','getWebhookInfo','setWebhook','sendMessage','getFile'].includes(method))throw error('SUPPORT_TELEGRAM_METHOD');
+  if(!['getMe','getWebhookInfo','setWebhook','sendMessage','getFile','sendPhoto','sendDocument','editMessageText','editMessageCaption','answerCallbackQuery'].includes(method))throw error('SUPPORT_TELEGRAM_METHOD');
+  const multi=body instanceof FormData;
   let resp;
-  try{resp=await fetchImpl(API+'/bot'+token+'/'+method,{method:'POST',redirect:'error',credentials:'omit',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});}
+  try{resp=await fetchImpl(API+'/bot'+token+'/'+method,{method:'POST',redirect:'error',credentials:'omit',cache:'no-store',headers:multi?{}:{'Content-Type':'application/json'},body:multi?body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});}
   catch{throw error('SUPPORT_TELEGRAM_UNCERTAIN');}
-  try{
-   if(!resp.ok){await resp.body?.cancel?.().catch(()=>{});throw error(resp.status>=400&&resp.status<500?'SUPPORT_TELEGRAM_REJECTED':'SUPPORT_TELEGRAM_UNCERTAIN');}
-   const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bounded(resp,64*1024)));
-   if(data?.ok!==true||!Object.hasOwn(data,'result'))throw error(data?.ok===false&&data.error_code>=400&&data.error_code<500?'SUPPORT_TELEGRAM_REJECTED':'SUPPORT_TELEGRAM_UNCERTAIN');return data.result;
-  }catch(e){if(e?.code==='SUPPORT_TELEGRAM_REJECTED')throw error('SUPPORT_TELEGRAM_REJECTED');throw error('SUPPORT_TELEGRAM_UNCERTAIN');}
+  let data;try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await bounded(resp,64*1024)));}catch{}
+  if(resp.ok&&data?.ok===true&&Object.hasOwn(data,'result'))return data.result;
+  const code=data?.ok===false&&Number.isInteger(data.error_code)?data.error_code:resp.status;
+  if(code===429){const e=error('SUPPORT_TELEGRAM_RATE');e.retryAfter=Math.max(1,Math.min(86400,Number.isSafeInteger(data?.parameters?.retry_after)?data.parameters.retry_after:60));throw e;}
+  if((method==='editMessageText'||method==='editMessageCaption')&&code===400&&typeof data?.description==='string'){
+   if(/^Bad Request: message is not modified\b/i.test(data.description))throw error('SUPPORT_MENU_UNCHANGED');
+   if(/^Bad Request: (?:message (?:to edit not found|can't be edited)\b|there is no (?:text|caption) in the message to edit\b)/i.test(data.description))throw error('SUPPORT_MENU_GONE');
+  }
+  throw error(code>=400&&code<500?'SUPPORT_TELEGRAM_REJECTED':'SUPPORT_TELEGRAM_UNCERTAIN');
  }
+
  async function manage(install){
   if(!configured)return status();
   if(management){const pending=management,includesSetup=managementInstalls;await pending;if(!install||includesSetup)return status();return manage(true);}
@@ -203,23 +169,52 @@ function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThi
     if(me?.is_bot!==true||typeof u!=='string'||!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(u))throw error('SUPPORT_TELEGRAM_RESPONSE');
     state.botUsername=u;
     let info=await call('getWebhookInfo');if(typeof info?.url!=='string')throw error('SUPPORT_TELEGRAM_RESPONSE');
-    function record(i){state.pendingUpdates=Number.isSafeInteger(i.pending_update_count)&&i.pending_update_count>=0?i.pending_update_count:null;state.webhookReady=i.url===WEBHOOK_URL;state.setupState=i.url===WEBHOOK_URL?'ready':i.url===''?'not_registered':'foreign_webhook';}
+    function record(i){state.callbacksReady=Array.isArray(i.allowed_updates)&&i.allowed_updates.includes('callback_query');state.pendingUpdates=Number.isSafeInteger(i.pending_update_count)&&i.pending_update_count>=0?i.pending_update_count:null;state.webhookReady=i.url===WEBHOOK_URL;state.setupState=i.url===WEBHOOK_URL?'ready':i.url===''?'not_registered':'foreign_webhook';}
     record(info);
     if(install&&(!info.url||info.url===WEBHOOK_URL)){
-     if(await call('setWebhook',{url:WEBHOOK_URL,secret_token:secret,allowed_updates:['message'],max_connections:1,drop_pending_updates:false})!==true)throw error('SUPPORT_TELEGRAM_RESPONSE');
+     if(await call('setWebhook',{url:WEBHOOK_URL,secret_token:secret,allowed_updates:['message','callback_query'],max_connections:1,drop_pending_updates:false})!==true)throw error('SUPPORT_TELEGRAM_RESPONSE');
      info=await call('getWebhookInfo');if(typeof info?.url!=='string')throw error('SUPPORT_TELEGRAM_RESPONSE');record(info);
     }
    }catch{state.webhookReady=false;state.setupState='unavailable';}
    return status();
   })();
-  managementInstalls=install;management=current;try{return await current;}finally{if(management===current){management=null;managementInstalls=false;}}
+  managementInstalls=install;management=current;try{const checked=await current;if(checked.webhookReady&&checked.callbacksReady&&checked.setupState==='ready')void admin?.startDrain?.();return checked;}finally{if(management===current){management=null;managementInstalls=false;}}
  }
- async function send(chatId,text,reply_markup){
-  if(!configured||!idOk(chatId)||typeof text!=='string'||text.length<1||text.length>4096)return {delivery:'failed'};
-  const data={chat_id:chatId,text,link_preview_options:{is_disabled:true},protect_content:true};if(reply_markup)data.reply_markup=reply_markup;
-  try{const response=await call('sendMessage',data);return {delivery:Number.isSafeInteger(response?.message_id)&&response.message_id>=0?'sent':'unknown'};}
-  catch(e){return {delivery:e.code==='SUPPORT_TELEGRAM_REJECTED'?'failed':'unknown'};}
+ function failure(e){return e.code==='SUPPORT_TELEGRAM_RATE'?{delivery:'failed',retryAfter:e.retryAfter}:e.code==='SUPPORT_MENU_UNCHANGED'?{delivery:'sent'}:e.code==='SUPPORT_MENU_GONE'?{delivery:'failed',notEditable:true}:{delivery:e.code==='SUPPORT_TELEGRAM_REJECTED'?'failed':'unknown'};}
+ const delivered=r=>Number.isSafeInteger(r?.message_id)&&r.message_id>0?{delivery:'sent',messageId:r.message_id}:{delivery:'unknown'};
+ const captionFits=s=>s.replace(/<\/?(?:b|i)>/g,'').replace(/&(?:lt|gt|amp);/g,'x').length<=1024;
+ async function confirmedRateRetry(fn){const r=await fn();if(r.delivery!=='failed'||!Number.isInteger(r.retryAfter)||r.retryAfter<1||r.retryAfter>2)return r;await new Promise(ok=>setTimeout(ok,r.retryAfter*1000));return fn();}
+ async function textAction(chatId,text,reply_markup,messageId=0,html=false,media=false){
+  if(!configured||!idOk(chatId)||typeof text!=='string'||text.length<1||text.length>(html?15000:4096)||!Number.isSafeInteger(messageId)||messageId<0)return {delivery:'failed'};
+  if(media&&!captionFits(text))return {delivery:'failed',notEditable:true};
+  const data=media?{chat_id:chatId,caption:text}:{chat_id:chatId,text,link_preview_options:{is_disabled:true}};
+  if(messageId)data.message_id=messageId;else data.protect_content=true;
+  if(html)data.parse_mode='HTML';if(reply_markup)data.reply_markup=reply_markup;
+  try{return delivered(await call(messageId?(media?'editMessageCaption':'editMessageText'):'sendMessage',data));}catch(e){return failure(e);}
  }
+ async function ack(id){if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(id))return;try{await call('answerCallbackQuery',{callback_query_id:id});}catch{}}
+ async function sendBinary(chatId,method,key,name,mime,buf,extra={}){
+  if(!configured||!idOk(chatId)||!Buffer.isBuffer(buf)||buf.length<1||buf.length>FILE_LIMIT)return {delivery:'failed'};
+  const body=new FormData();body.append('chat_id',chatId);body.append('protect_content','true');
+  for(const [k,v] of Object.entries(extra))body.append(k,v);
+  body.append(key,new Blob([buf],{type:mime}),name);
+  try{return delivered(await call(method,body));}catch(e){return failure(e);}
+ }
+ const assets=Object.freeze({orbit:'support-banner-orbit.png',wordmark:'support-banner-wordmark.png',orbitRu:'support-banner-orbit-ru.png',wordmarkRu:'support-banner-wordmark-ru.png'}),banners=new Map();
+ async function banner(chatId,name,menu){
+  if(!Object.hasOwn(assets,name)||!captionFits(menu.text))return {delivery:'failed'};try{
+   if(!banners.has(name)){const b=await require('node:fs/promises').readFile(require('node:path').join(__dirname,assets[name]));if(b.length>FILE_LIMIT||!safeImage(b,'image/png'))return {delivery:'failed'};banners.set(name,b);}
+   // One provider operation carries both the complete notice and the working menu.
+   return await sendBinary(chatId,'sendPhoto','photo','planet-craft-support.png','image/png',banners.get(name),{caption:menu.text,parse_mode:'HTML',reply_markup:JSON.stringify(menu.reply_markup)});
+  }catch{return {delivery:'failed'};}
+ }
+ async function sendReply(chatId,text,context={}){
+  if(!idOk(chatId)||typeof text!=='string'||!text.trim()||[...text].length>TEXT_LIMIT)return {delivery:'failed'};
+  if(!context.id){const r=await textAction(chatId,redact(text));return {delivery:r.delivery};}
+  let p;try{p=(await store.getSettings()).presentation;}catch{}
+  const r=UX.renderReply(redact(text),context,p),s=await textAction(chatId,r.text,r.reply_markup,0,true);return {delivery:s.delivery};
+ }
+
  async function fetchAttachment(fileId,meta){
   if(!fileOk(fileId)||!TYPES.has(meta?.mime)||!intSize(meta?.size))throw error('SUPPORT_ATTACHMENT_INVALID',400);
   const info=await call('getFile',{file_id:fileId});
@@ -237,30 +232,59 @@ function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThi
   if(!safeImage(b,meta.mime))throw error('SUPPORT_ATTACHMENT_UNSAFE',422);
   return b;
  }
+ async function sendAttachment(chatId,fileId,meta,beforeSend){
+  if(!idOk(chatId)||!TYPES.has(meta?.mime))return {delivery:'failed'};
+  let b;try{b=await fetchAttachment(fileId,meta);if(typeof beforeSend==='function'&&(await beforeSend())===false)return {delivery:'failed'};}catch{return {delivery:'failed'};}
+  const mime=meta.mime,names={'image/jpeg':'screenshot.jpg','image/png':'screenshot.png','image/webp':'screenshot.webp','text/plain':'attachment.log'};
+  // Only bytes which passed the existing validation/redaction path may leave.
+  return sendBinary(chatId,'sendDocument','document',names[mime],mime,b);
+ }
+ const ready=()=>state.configured&&state.webhookReady&&state.callbacksReady&&state.setupState==='ready';
+ const transport={ready,verifyReady:async()=>{await manage(false);return ready();},sendText:(id,text,kb)=>textAction(id,text,kb),editText:(id,mid,text,kb)=>textAction(id,text,kb,mid),ack,sendReply,sendAttachment};
+ const admin=store?.adminAccess?require('./support-admin-telegram').createTelegramAdmin({store,transport,clock}):null;
+
+ const noticeReceipts=new Map();let lastRecovery=-Infinity;
+ async function recoverInbound(update){
+  const privileged=update.callback_query?.data?.startsWith('a2:')||/^\/(?:admin(?:\s|$)|start pcadm_)/.test(update.message?.text||'');
+  if(!admin||!(state.setupState==='unavailable'||state.setupState==='unchecked'&&(privileged||management)))return;
+  if(management)await management;
+  if(ready())return;
+  const now=clock();if(now<lastRecovery||now-lastRecovery>=120000){lastRecovery=now;await manage(false);}
+  if(state.setupState==='unavailable'||state.setupState==='unchecked')throw error('SUPPORT_TELEGRAM_RECOVERING');
+ }
+
  async function handle(update){
-  const parsed=parseUpdate(update);if(!parsed)return false;
+  if(!update||!Number.isSafeInteger(update.update_id)||update.update_id<0)return false;
+  const q=update.callback_query;
+  if(q){const m=q.message;if(!m||q.inline_message_id||q.game_short_name||m.date===0||!Number.isSafeInteger(m.message_id)||m.message_id<1||m.chat?.type!=='private'||!idOk(String(m.chat.id))||m.chat.id!==q.from?.id||q.from.is_bot!==false||m.from?.is_bot!==true||String(m.from.id)!==botId||m.sender_chat||m.business_connection_id||m.forward_origin||typeof q.data!=='string'||Buffer.byteLength(q.data)>64||typeof q.id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.id))return false;}
+  else if(!parseUpdate(update))return false;
+  await recoverInbound(update);
+  if(admin&&await admin.handle(update))return true;
+  const p=q?parseCallback(update,botId):parseUpdate(update);if(!p)return false;
   if(!store||typeof store.ingest!=='function')throw error('SUPPORT_STORE_UNAVAILABLE');
-  const timestamp=clock();
-  for(const [key,issued] of eraseTickets)if(timestamp-issued<0||timestamp-issued>=120000)eraseTickets.delete(key);
-  if(parsed.intent==='forget_confirm'){
-   if(eraseTickets.has(parsed.input.chatId)){parsed.input.kind='forget';parsed.intent='forgot';}
-   else parsed.intent='expired';
-  }
-  const r=await store.ingest(parsed.input);if(!r||typeof r!=='object')throw error('SUPPORT_STORE_UNAVAILABLE');
-  // A capacity rejection was not persisted. Telegram must keep the original update.
+  if(p.cb&&!q.data.startsWith('a2:'))await ack(p.cb.id);
+  if(!p.input.ui)p.input.ui=uiFor(p);
+  const now=clock();for(const [chat,at] of noticeReceipts)if(now<at||now-at>=1800000)noticeReceipts.delete(chat);
+  if(noticeReceipts.has(p.input.chatId)||p.cb&&p.input.ui!=='unknown')p.input.menuSeen=true;
+  // /close now opens a confirmation even for users on old clients.
+  if(p.intent==='close')p.input.kind='session';
+  const r=await store.ingest(p.input);if(!r||typeof r!=='object')throw error('SUPPORT_STORE_UNAVAILABLE');
   if(r.duplicate&&r.limited)throw error('SUPPORT_QUOTA_WAIT',429);
   if(r.duplicate)return true;
-  if(parsed.intent==='forget'){if(eraseTickets.size<128||eraseTickets.has(parsed.input.chatId))eraseTickets.set(parsed.input.chatId,timestamp);else parsed.intent='busy';}
-  if(parsed.intent==='forgot')eraseTickets.delete(parsed.input.chatId);
-  const a=answer(parsed.intent,r,parsed.input);
-  await send(parsed.input.chatId,a.text,a.reply_markup);
-  if(r.created&&r.settings?.notify===true&&idOk(String(ownerChatId))&&String(ownerChatId)!==parsed.input.chatId&&/^[A-Za-z0-9#-]{1,40}$/.test(String(r.ticketId||''))){
-   await send(String(ownerChatId),'Planet Craft Support: '+String(r.ticketId)+'. Открой APANEL → Support. / Open APANEL → Support.');
-  }
+  let staff=false;if(admin&&r.screen==='home'){try{staff=!!await admin.isAdmin(p.input.chatId);}catch{}}
+  const a=UX.renderUser(r,staff,r.screen==='receipt'&&r.settings?.autoFaq!==false?autoTip(p.input.text,r.locale==='en'?'en':'ru'):'');
+  let sent;
+  if(a.banner)sent=await confirmedRateRetry(()=>banner(p.input.chatId,a.banner+(r.locale==='en'?'':'Ru'),a));
+  // A known photo rejection can fall back to the full text menu; never duplicate an uncertain upload.
+  if(!sent||(sent.delivery==='failed'&&!sent.retryAfter))sent=await confirmedRateRetry(()=>textAction(p.input.chatId,a.text,a.reply_markup,p.cb?.messageId||0,true,!!p.cb?.media));
+  if(p.cb&&sent.notEditable)sent=await confirmedRateRetry(()=>textAction(p.input.chatId,a.text,a.reply_markup,0,true));
+  if(r.firstPolicy&&sent.delivery==='sent'){if(noticeReceipts.size>=256)noticeReceipts.delete(noticeReceipts.keys().next().value);noticeReceipts.set(p.input.chatId,clock());}
+  if(r.created&&admin&&transport.ready()){try{await admin.notifyCreated(r.ticketId);}catch{/* durable outbox retains the event */}}
   return true;
  }
+
  async function http(req,res){
-  const finish=s=>{if(res.headersSent||res.destroyed)return;res.writeHead(s,{'Cache-Control':'no-store','Content-Length':'0','X-Content-Type-Options':'nosniff',...(s===405?{Allow:'POST'}:{}),...(s===429?{'Retry-After':'60'}:{})});res.end();};
+  const finish=(s,retry)=>{if(res.headersSent||res.destroyed)return;res.writeHead(s,{'Cache-Control':'no-store','Content-Length':'0','X-Content-Type-Options':'nosniff',...(s===405?{Allow:'POST'}:{}),...(s===429?{'Retry-After':'60'}:retry?{'Retry-After':'120'}:{})});res.end();};
   if(req.url!==PATH)return finish(404);if(req.method!=='POST')return finish(405);
   if(!configured)return finish(503);
   if(!authorized(req.headers['x-telegram-bot-api-secret-token'])||req.headers.authorization!==undefined||req.headers.cookie!==undefined)return finish(403);
@@ -272,8 +296,8 @@ function createSupportTelegram({token='',webhookSecret,store,fetchImpl=globalThi
    const parts=[];let bytes=0;for await(const chunk of req){bytes+=chunk.length;if(bytes>UPDATE_LIMIT){finish(413);return;}parts.push(chunk);}clearTimeout(timer);
    let update;try{update=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts,bytes)));}catch{return finish(400);}
    await handle(update);state.lastWebhookAt=clock();finish(200);
-  }catch(e){finish(e?.code==='SUPPORT_QUOTA_WAIT'?429:503);}finally{clearTimeout(timer);active--;}
+  }catch(e){finish(e?.code==='SUPPORT_QUOTA_WAIT'?429:503,e?.code==='SUPPORT_TELEGRAM_RECOVERING');}finally{clearTimeout(timer);active--;}
  }
- return {http,start:()=>manage(false),setup:()=>manage(true),status,sendReply:(chatId,text)=>send(chatId,redact(text)),fetchAttachment,webhookAuthorized:authorized};
+ return {http,start:()=>manage(false),setup:()=>manage(true),status,sendReply,fetchAttachment,webhookAuthorized:authorized};
 }
-module.exports={createSupportTelegram,PATH,WEBHOOK_URL,FILE_LIMIT,parseUpdate,redact,safeImage};
+module.exports={createSupportTelegram,PATH,WEBHOOK_URL,FILE_LIMIT,parseUpdate,parseCallback,redact,safeImage};

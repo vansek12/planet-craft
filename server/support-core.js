@@ -3,6 +3,7 @@
 // Separate expiring records for messages, summaries, sessions and exact update IDs.
 const crypto = require('node:crypto');
 const A = require('./admin-state');
+const {createAccess,SLOTS,activeKinds}=require('./support-admin-access');
 const DAY = 86400, KEEP = 30*DAY, RETENTION = 30, MAX_FILE = 1024*1024;
 const PREFIX = 'pc:support:v1:';
 const CAT = ['complaint','bug','suggestion','question','feedback'];
@@ -26,7 +27,7 @@ const str=(v,max,allowEmpty=false)=>{if(typeof v!=='string'||[...v].length>max||
 const id16=()=>crypto.randomBytes(8).toString('hex');
 const owner=s=>crypto.createHash('sha256').update('pc-support-peer-v1\0'+s).digest('hex');
 const key=(s)=>PREFIX+s;
-const isKey=k=>typeof k==='string'&&k.startsWith(PREFIX)&&/^(?:catalog|sequence|settings|audit|ticket:PC-\d{6,12}|summary:PC-\d{6,12}|session:[a-f0-9]{64}|seen:\d{1,16}|budget:\d{1,8})$/.test(k.slice(PREFIX.length));
+const isKey=k=>typeof k==='string'&&k.startsWith(PREFIX)&&/^(?:catalog|sequence|settings|audit|ticket:PC-\d{6,12}|summary:PC-\d{6,12}|session:[a-f0-9]{64}|seen:\d{1,16}|budget:\d{1,8}|tg:(?:roles|pair|queue|appearance|(?:block|session):[a-f0-9]{64}))$/.test(k.slice(PREFIX.length));
 const CATKEY=key('catalog'),SEQKEY=key('sequence'),CFGKEY=key('settings'),AUDKEY=key('audit');
 const tk=id=>key('ticket:'+id),sk=id=>key('summary:'+id);
 const defaults=()=>({revision:0,enabled:true,autoFaq:true,notify:true,quickReplies:[
@@ -63,9 +64,9 @@ function settings(raw){
   return {revision:s.revision,...clean};}catch{throw unavailable();}
 }
 function validatedSettings(v){
- exact(v,['enabled','autoFaq','notify','quickReplies']);
+ exact(v,['enabled','autoFaq','notify','quickReplies','presentation']);
  if(['enabled','autoFaq','notify'].some(k=>typeof v[k]!=='boolean')||!Array.isArray(v.quickReplies)||v.quickReplies.length>8)throw invalid();
- return {enabled:v.enabled,autoFaq:v.autoFaq,notify:v.notify,quickReplies:v.quickReplies.map(q=>{exact(q,['ru','en']);return {ru:str(q.ru,300),en:str(q.en,300)};})};
+ return {...(v.presentation!==undefined?{presentation:require('./support-user-ux').cleanPresentation(v.presentation,invalid,str)}:{}),enabled:v.enabled,autoFaq:v.autoFaq,notify:v.notify,quickReplies:v.quickReplies.map(q=>{exact(q,['ru','en']);return {ru:str(q.ru,300),en:str(q.en,300)};})};
 }
 function catalog(raw,now){
  const c=dec(raw,()=>[]);if(!Array.isArray(c)||c.length>MAX_TICKETS||c.some(m=>!A.dict(m)||!TID.test(m.id)||!integer(m.expiresAt)||!integer(m.createdAt)||!integer(m.updatedAt)||!integer(m.revision,1)||
@@ -90,7 +91,7 @@ const set=(writes,k,v,ttl=KEEP)=>writes.set(k,{value:enc(v),ttl});
 const firstText=(s,fallback)=>[...(s.replace(/\s+/g,' ').trim()||fallback)].slice(0,96).join('');
 const msgBytes=t=>t.messages.reduce((n,m)=>n+Buffer.byteLength(m.text),0);
 function audit(raw,event,now){const old=dec(raw,()=>[]);if(!Array.isArray(old))throw unavailable();return [event,...old.filter(a=>A.dict(a)&&integer(a.at)&&a.at>now-KEEP*1000)].slice(0,160);}
-function createSupportStore({driver,clock=Date.now}={}){
+function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
  async function read(keys){if(!driver)throw unavailable();try{return await driver.read(keys)}catch{throw unavailable()}}
  const tx=async(builder)=>{for(let i=0;i<4;i++){const expected=new Map(),writes=new Map(),deletes=new Set();
    const get=async(...keys)=>{const todo=[...new Set(keys)].filter(k=>!expected.has(k));if(todo.length){const vs=await read(todo);todo.forEach((k,j)=>expected.set(k,vs[j]));}return keys.map(k=>expected.get(k));};
@@ -100,6 +101,7 @@ function createSupportStore({driver,clock=Date.now}={}){
  let procDay=-1,procCount=0,minute=[],statsCache=null,statsLoading=null;
  const invalidate=()=>{statsCache=null;};
  const statCacheMs=5000;
+ const access=createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKEY,audit,E,owner,tk,KEEP});
  // Global bounds before touching Redis; durable daily cap additionally survives restarts.
  function admit(n){const d=Math.floor(n/(DAY*1000));if(d!==procDay){procDay=d;procCount=0;}minute=minute.filter(t=>n-t<60000);if(procCount>=480||minute.length>=50)return false;procCount++;minute.push(n);return true;}
  function saveTicket(t,c,w,now){
@@ -121,8 +123,8 @@ function createSupportStore({driver,clock=Date.now}={}){
   const now=clock(),d=Math.floor(now/(DAY*1000)), who=owner(v.chatId),sessKey=key('session:'+who),seenKey=key('seen:'+v.updateId),budget=key('budget:'+d);
   if(!admit(now))return {duplicate:true,limited:true,reason:'too_many',locale:locale||initial||'ru',settings:{enabled:true,notify:false,autoFaq:false,quickReplies:[]}};
   const out=await tx(async({get,writes,deletes})=>{
-   const [seen,sRaw,configRaw,quotaRaw]=await get(seenKey,sessKey,CFGKEY,budget);
-   const cfg=settings(configRaw),base={duplicate:false,locale:locale||initial||'ru',settings:{enabled:cfg.enabled,autoFaq:cfg.autoFaq,notify:cfg.notify,quickReplies:cfg.quickReplies}};
+   const [seen,sRaw,configRaw,quotaRaw,presentationRaw]=await get(seenKey,sessKey,CFGKEY,budget,key('tg:appearance'));
+   const cfg=settings(configRaw);if(presentationRaw!==null)cfg.presentation=require('./support-user-ux').cleanPresentation(dec(presentationRaw,()=>null),invalid,str);const base={duplicate:false,locale:locale||initial||'ru',settings:{enabled:cfg.enabled,autoFaq:cfg.autoFaq,notify:cfg.notify,quickReplies:cfg.quickReplies,...(cfg.presentation?{presentation:cfg.presentation}:{})}};
    if(seen!==null)return {...base,duplicate:true};
    const quota=dec(quotaRaw,()=>0);if(!integer(quota))throw unavailable();if(quota>=750)return {...base,duplicate:true,limited:true,reason:'too_many'};
    const session=dec(sRaw,()=>({locale:initial||'ru',category:null,ticketId:null,tickets:[],day:d,count:0,minute:Math.floor(now/60000),burst:0}));
@@ -131,10 +133,14 @@ function createSupportStore({driver,clock=Date.now}={}){
    session.tickets=session.tickets.filter(m=>m.expiresAt>now);
    if(!session.tickets.some(m=>m.id===session.ticketId))session.ticketId=null;
    if(locale)session.locale=locale;base.locale=session.locale;
-   if(session.day!==d){session.day=d;session.count=0;}const minuteId=Math.floor(now/60000);if(session.minute!==minuteId){session.minute=minuteId;session.burst=0;}
+   if(session.day!==d){session.day=d;session.count=0;session.navCount=0;}const minuteId=Math.floor(now/60000);if(session.minute!==minuteId){session.minute=minuteId;session.burst=0;session.navBurst=0;}
    set(writes,seenKey,1,2*DAY);set(writes,budget,quota+1,2*DAY);
-   if(session.count>=60||session.burst>=12)return {...base,reason:'too_many',limited:true};
-   session.count++;session.burst++;set(writes,sessKey,session);
+   const nav=typeof v.ui==='string'&&['home','hello','list','card','latest','privacy','language','faq','new','cancel'].includes(v.ui.split(':',1)[0])&&v.kind==='session';
+   const nc=Number.isSafeInteger(session.navCount)?session.navCount:0,nb=Number.isSafeInteger(session.navBurst)?session.navBurst:0;
+   if(nav?(nc>=30||nb>=12):(session.count>=60||session.burst>=12))return {...base,reason:'too_many',limited:true};
+   if(nav){session.navCount=nc+1;session.navBurst=nb+1;}else{session.count++;session.burst++;}set(writes,sessKey,session);
+   if((v.kind==='message'||v.kind==='category')&&await access.isBlocked(get,v.chatId))return {...base,reason:'blocked'};
+   if(v.ui){const own=await require('./support-user-ux').prepareUserUX({v,session,base,cfg,now,get,writes,set,tk,sk,saveTicket,getTicket,CATKEY,catalog,sessKey,invalid,unavailable});if(own)return own;}
    if(v.kind==='session'){
     if(v.wantStatus===true&&session.ticketId){
      const [tRaw]=await get(tk(session.ticketId));if(tRaw!==null){const t=getTicket(tRaw,session.ticketId,now);if(t.chatId!==v.chatId)throw unavailable();
@@ -170,12 +176,12 @@ function createSupportStore({driver,clock=Date.now}={}){
    if(ticket.messages.length>=MAX_MESSAGES||msgBytes(ticket)+Buffer.byteLength(txt)>MAX_SESSION_TEXT_BYTES)return {...base,reason:'ticket_full',ticketId:ticket.id};
    ticket.messages.push({id:id16(),at:now,direction:'in',text:txt,attachments:files});
    ticket.unread=true;if(ticket.status==='waiting')ticket.status='in_progress';ticket.updatedAt=now;ticket.revision++;
-   saveTicket(ticket,c,writes,now);return {...base,created,ticketId:ticket.id,status:ticket.status,category:ticket.category};
+   saveTicket(ticket,c,writes,now);if(created&&cfg.notify)await access.enqueue(get,writes,ticket.id,ticket.expiresAt);return {...base,created,ticketId:ticket.id,status:ticket.status,category:ticket.category,ticketDate:ticket.createdAt};
   });invalidate();return out;
  }
 
 
- async function getSettings(){const [raw]=await read([CFGKEY]);return settings(raw);}
+ async function getSettings(){const [raw,p]=await read([CFGKEY,key('tg:appearance')]);const cfg=settings(raw);if(p!==null)cfg.presentation=require('./support-user-ux').cleanPresentation(dec(p,()=>null),invalid,str);return cfg;}
  async function getDetail(id){
   if(typeof id!=='string'||!TID.test(id))throw invalid();const [raw]=await read([tk(id)]);return getTicket(raw,id,clock());
  }
@@ -205,12 +211,14 @@ function createSupportStore({driver,clock=Date.now}={}){
    return statsCache={available:true,asOf:n,total:items.length,unread,byStatus,byPriority,byCategory,latestAt,latestId,notify:cfg.notify,retentionDays:RETENTION};
   })().finally(()=>{statsLoading=null;});return statsLoading;
  }
- async function reserve(action,opId,actor){
+ async function reserve(action,opId,actor,grant){
   const n=clock();const result=await tx(async({get,writes})=>{
+   if(grant){if(grant.actor!==actor||!['update','reply'].includes(action.kind))throw E(403,'LINK_DENIED');await access.authorizeTx(get,grant);}
    const [audRaw]=await get(AUDKEY);const item={id:opId,at:n,actorKeyId:actor,kind:'support.'+action.kind,target:action.id||'support',outcome:'success'};
    if(action.kind==='settings'||action.kind==='setup'){
     const [raw]=await get(CFGKEY),curr=settings(raw);if(curr.revision!==action.expectedRevision)throw conflict();
-    const next=action.kind==='setup'?{...curr,revision:curr.revision+1}:{...action.settings,revision:curr.revision+1};
+    const {presentation,...fields}=action.settings||{};if(presentation!==undefined){const appearance=key('tg:appearance');await get(appearance);set(writes,appearance,presentation,null);}
+    const next={...curr,...fields,revision:curr.revision+1};
     set(writes,CFGKEY,next,null);if(action.kind==='setup')item.outcome='pending';set(writes,AUDKEY,audit(audRaw,item,n));
     return {ok:true,revision:next.revision};
    }
@@ -221,7 +229,7 @@ function createSupportStore({driver,clock=Date.now}={}){
     if(t.status==='closed')throw E(409,'TICKET_CLOSED');
     if(t.messages.length>=MAX_MESSAGES||msgBytes(t)+Buffer.byteLength(action.text)>MAX_SESSION_TEXT_BYTES)throw E(409,'THREAD_FULL');
     const message={id:id16(),opId,at:n,direction:'out',text:action.text,delivery:'pending',attachments:[]};
-    t.messages.push(message);t.status='waiting';item.outcome='pending';data={chatId:t.chatId,messageId:message.id};
+    t.messages.push(message);t.status='waiting';item.outcome='pending';data={chatId:t.chatId,id:t.id,locale:t.locale,messageId:message.id};
    }else{
     if(t.status===(action.status??t.status)&&t.priority===(action.priority??t.priority)&&!t.unread)throw E(409,'UNCHANGED');
     t.status=action.status??t.status;t.priority=action.priority??t.priority;
@@ -248,15 +256,16 @@ function createSupportStore({driver,clock=Date.now}={}){
  async function adminAudit(){
   const [raw]=await read([AUDKEY]),log=dec(raw,()=>[]),n=clock();if(!Array.isArray(log)||log.length>160)throw unavailable();
   return log.filter(x=>A.dict(x)&&integer(x.at)&&x.at>n-KEEP*1000&&A.ACTION_ID.test(x.id)&&A.KEY_ID.test(x.actorKeyId)&&
-   ['support.reply','support.update','support.settings','support.setup'].includes(x.kind)&&(x.target==='support'||TID.test(x.target))&&
+   ['support.reply','support.update','support.settings','support.setup','support.link_begin','support.link_confirm','support.link_revoke','support.spam_block','support.spam_unblock'].includes(x.kind)&&(x.target==='support'||TID.test(x.target))&&
    ['pending','success','sent','failed','unknown'].includes(x.outcome))
    .map(x=>({id:x.id,at:x.at,actorKeyId:x.actorKeyId,kind:x.kind,target:x.target,reason:'Support',before:null,after:null,
     outcome:x.outcome==='pending'&&n-x.at>30000?'unknown':x.outcome,store:'support'}));
  }
- return {ingest,getSettings,getDetail,list,stats,reserve,finish,findFile,adminAudit,publicDetail:async id=>detail(await getDetail(id),clock())};
+ return {ingest,getSettings,getDetail,list,stats,reserve,finish,findFile,adminAudit,adminAccess:access,publicDetail:async(id,v2=false)=>{const t=await getDetail(id),d=detail(t,clock());return v2?{...d,rating:integer(t.rating,1,5)?t.rating:null,blocked:await access.isChatBlocked(t.chatId)}:d;}};
 }
 function actionBody(v){
  if(!A.dict(v)||!integer(v.expectedRevision))throw invalid();const base={kind:v.kind,expectedRevision:v.expectedRevision};
+ if(activeKinds.has(v.kind)){exact(v,v.kind==='link_confirm'?['kind','expectedRevision','slot','code']:['kind','expectedRevision','slot']);const slot=v.slot??'owner';if(!SLOTS.includes(slot)||v.kind==='link_confirm'&&(typeof v.code!=='string'||!/^\d{8}$/.test(v.code)))throw invalid();return {...base,slot,...(v.kind==='link_confirm'?{code:v.code}:{})};}
  if(v.kind==='settings'){exact(v,['kind','expectedRevision','settings']);return {...base,settings:validatedSettings(v.settings)};}
  if(v.kind==='setup'){exact(v,['kind','expectedRevision']);return base;}
  if(typeof v.id!=='string'||!TID.test(v.id))throw invalid();base.id=v.id;
@@ -274,20 +283,21 @@ function createSupportAdmin({store,bot,clock=Date.now,monotonicClock=()=>perform
  function requireIdentity(identity,both){if(!identity||!A.KEY_ID.test(identity.keyId)||!Array.isArray(identity.scopes)||!identity.scopes.includes('read')||both&&!identity.scopes.includes('moderate'))throw E(403,'SCOPE_REQUIRED');}
  async function prepare(v,identity){
   const a=actionBody(v);prune();if(pending.size>=32||[...pending.values()].filter(p=>p.actor===identity.keyId&&!p.receipt).length>=8)throw busy();
-  const s=bot.status();if((a.kind==='reply'||a.kind==='setup')&&!s.configured)throw E(503,'BOT_NOT_CONFIGURED');
+  const s=bot.status();if((a.kind==='link_begin'||a.kind==='link_confirm')&&(!s.configured||!s.webhookReady||!s.callbacksReady))throw E(409,'WEBHOOK_NOT_READY');if((a.kind==='reply'||a.kind==='setup')&&!s.configured)throw E(503,'BOT_NOT_CONFIGURED');
   if(a.kind==='reply'||a.kind==='update'){
    const t=await store.getDetail(a.id);if(t.revision!==a.expectedRevision)throw conflict();if(a.kind==='reply'&&t.status==='closed')throw E(409,'TICKET_CLOSED');
    if(a.kind==='reply'&&(t.messages.length>=MAX_MESSAGES||msgBytes(t)+Buffer.byteLength(a.text)>MAX_SESSION_TEXT_BYTES))throw E(409,'THREAD_FULL');
    if(a.kind==='reply')requireDeliveryReady();
   }else if((await store.getSettings()).revision!==a.expectedRevision)throw conflict();
   prune();if(pending.size>=32||[...pending.values()].filter(p=>p.actor===identity.keyId&&!p.receipt).length>=8)throw busy();
-  const confirmationId=crypto.randomBytes(16).toString('hex'),requiredText=({reply:'SEND '+a.id,update:'UPDATE '+a.id,settings:'SAVE SUPPORT',setup:'CONNECT SUPPORT'})[a.kind];
+  const confirmationId=crypto.randomBytes(16).toString('hex'),requiredText=({reply:'SEND '+a.id,update:'UPDATE '+a.id,settings:'SAVE SUPPORT',setup:'CONNECT SUPPORT',link_begin:'LINK TELEGRAM',link_confirm:'CONFIRM TELEGRAM',link_revoke:'UNLINK TELEGRAM'})[a.kind];
   const at=clock(),p={actor:identity.keyId,a,at,tick:monotonicClock(),expiresAt:at+lifetime,requiredText,receipt:null,running:null};
   pending.set(confirmationId,p);
-  return {confirmationId,expiresAt:p.expiresAt,requiredText,effects:[({reply:'Отправить ответ только в личный чат автора обращения.',update:'Обновить статус или приоритет и отметить обращение прочитанным.',settings:'Сохранить настройки приёма обращений, уведомлений и ответов.',setup:'Подключить защищённый webhook на существующий сервер без удаления ожидающих сообщений.'})[a.kind]]};
+  return {confirmationId,expiresAt:p.expiresAt,requiredText,effects:[(activeKinds.has(a.kind)?('Telegram · '+a.slot+' · '+({link_begin:'Создать приглашение на 5 минут',link_confirm:'Подтвердить привязку',link_revoke:a.slot==='owner'?'Отозвать владельца и все три слота помощников':'Отозвать доступ помощника'})[a.kind]):null)||({reply:'Отправить ответ только в личный чат автора обращения.',update:'Обновить статус или приоритет и отметить обращение прочитанным.',settings:'Сохранить настройки приёма обращений, уведомлений и ответов.',setup:'Подключить защищённый webhook на существующий сервер без удаления ожидающих сообщений.'})[a.kind]]};
  }
  async function perform(p,id){
   const a=p.a;
+  if(activeKinds.has(a.kind)){const s=bot.status();if(a.kind!=='link_revoke'&&(!s.configured||!s.webhookReady||!s.callbacksReady))throw E(409,'WEBHOOK_NOT_READY');return store.adminAccess.pair(a,p.actor,id,s.botUsername);}
   if(a.kind==='reply'){
    requireDeliveryReady(); // no API calls for an already unavailable/foreign transport
    // On a confirmed send inspect the live Telegram target again, not just startup state.
@@ -297,12 +307,12 @@ function createSupportAdmin({store,bot,clock=Date.now,monotonicClock=()=>perform
   const r=await store.reserve(a,id,p.actor); // durable reservation before any call to Telegram
   if(a.kind==='reply'){
    let delivery='unknown',ready=true;try{requireDeliveryReady();}catch{ready=false;}
-   if(!ready){delivery='failed';}else try{const reply=await bot.sendReply(r.chatId,a.text);if(['sent','failed','unknown'].includes(reply?.delivery))delivery=reply.delivery;}catch{}
+   if(!ready){delivery='failed';}else try{const reply=await bot.sendReply(r.chatId,a.text,{id:r.id,locale:r.locale});if(['sent','failed','unknown'].includes(reply?.delivery))delivery=reply.delivery;}catch{}
    let result;try{result=await store.finish(a,id,delivery);}catch{throw E(503,'DELIVERY_UNCERTAIN');}
    return {ok:true,id:r.id,revision:result.revision??r.revision,delivery};
   }
   if(a.kind==='setup'){
-   let ok=false;try{await bot.setup();ok=bot.status().webhookReady===true;}catch{}
+   let ok=false;try{await bot.setup();ok=bot.status().webhookReady===true&&bot.status().callbacksReady!==false;}catch{}
    try{await store.finish(a,id,ok?'success':'failed');}catch{throw E(503,'SETUP_UNCERTAIN');}
    if(!ok)throw E(409,'WEBHOOK_NOT_READY');return {ok:true,revision:r.revision};
   }
@@ -319,10 +329,11 @@ function createSupportAdmin({store,bot,clock=Date.now,monotonicClock=()=>perform
  const wrap=(both,fn)=>async(v,identity)=>{requireIdentity(identity,both);return fn(v,identity);};
  return {
   'support/list':wrap(true,v=>store.list(v)),
-  'support/detail':wrap(true,v=>{exact(v,['id']);return store.publicDetail(v.id);}),
+  'support/detail':wrap(true,v=>{exact(v,['id','v']);if(v.v!==undefined&&v.v!==2)throw invalid();return store.publicDetail(v.id,v.v===2);}),
   'support/stats':wrap(false,v=>{exact(v,[]);return store.stats();}),
-  'support/settings':wrap(false,async v=>{exact(v,[]);const cfg=await store.getSettings(),s=bot.status();
-   return {...cfg,configured:s.configured===true,webhookReady:s.webhookReady===true,botUsername:typeof s.botUsername==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(s.botUsername)?s.botUsername:null,setupState:typeof s.setupState==='string'&&/^[a-zA-Z_-]{1,35}$/.test(s.setupState)?s.setupState:'unknown',retentionDays:RETENTION};
+  'support/settings':wrap(false,async(v,identity)=>{exact(v,['v']);if(v.v!==undefined&&v.v!==2)throw invalid();const cfg=await store.getSettings(),s=bot.status();const {presentation,...legacy}=cfg;
+   const extra=v.v===2?{callbacksReady:s.callbacksReady===true,presentation:presentation??require('./support-user-ux').defaultPresentation(),...(identity.scopes.includes('moderate')?{adminTelegram:await store.adminAccess.meta()}:{})}:{};
+   return {...legacy,...extra,configured:s.configured===true,webhookReady:s.webhookReady===true,botUsername:typeof s.botUsername==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(s.botUsername)?s.botUsername:null,setupState:typeof s.setupState==='string'&&/^[a-zA-Z_-]{1,35}$/.test(s.setupState)?s.setupState:'unknown',retentionDays:RETENTION};
   }),
   'support/prepare':wrap(true,prepare),'support/commit':wrap(true,commit),
   'support/attachment':wrap(true,async v=>{exact(v,['id','attachmentId']);if(typeof v.id!=='string'||typeof v.attachmentId!=='string')throw invalid();const n=monotonicClock();fileTimes=fileTimes.filter(t=>n>=t&&n-t<60000);if(activeFiles>=2||fileTimes.length>=10)throw busy();
