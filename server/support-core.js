@@ -100,10 +100,10 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
    const result=await builder({get,writes,deletes});if(!writes.size&&!deletes.size)return result;
    let applied=false;try{applied=await driver.cas(expected,writes,deletes)}catch{throw unavailable()}if(applied)return result;
   }throw conflict();};
- let statsCache=null,statsLoading=null;
+ let statsCache=null,statsLoading=null,statsEpoch=0;
  const intake=createFairAdmission({peerMinute:26,peerDay:96,globalMinute:50,globalDay:480});
  const erasure=createFairAdmission({peerMinute:3,peerDay:8,globalMinute:12,globalDay:96});
- const invalidate=()=>{statsCache=null;};
+ const invalidate=()=>{statsCache=null;statsEpoch++;};
  const statCacheMs=5000;
  const access=createAccess({key,read,tx,set,dec,keyActive,clock,settings,CFGKEY,AUDKEY,audit,E,owner,tk,KEEP});
  function saveTicket(t,c,w,now){
@@ -199,12 +199,13 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
  async function getDetail(id){
   if(typeof id!=='string'||!TID.test(id))throw invalid();const [raw]=await read([tk(id)]);return getTicket(raw,id,clock());
  }
- async function list(v){
+ // Optional internal unread filter is never accepted from the public APANEL payload.
+ async function list(v,unreadOnly=false){
   exact(v,['cursor','limit','query','category','status','priority']);
   if(v.cursor!==undefined&&(typeof v.cursor!=='string'||!/^\d{1,5}$/.test(v.cursor))||v.limit!==undefined&&!integer(v.limit,1,30)||
    v.query!==undefined&&(typeof v.query!=='string'||[...v.query].length>80)||v.category!==undefined&&!CAT.includes(v.category)||
    v.status!==undefined&&!STATUS.includes(v.status)||v.priority!==undefined&&!PRIORITY.includes(v.priority))throw invalid();
-  const [raw]=await read([CATKEY]);let rows=catalog(raw,clock()).filter(m=>(!v.category||v.category===m.category)&&(!v.status||v.status===m.status)&&(!v.priority||v.priority===m.priority))
+  const [raw]=await read([CATKEY]);let rows=catalog(raw,clock()).filter(m=>(!unreadOnly||m.unread)&&(!v.category||v.category===m.category)&&(!v.status||v.status===m.status)&&(!v.priority||v.priority===m.priority))
    .sort((a,b)=>b.updatedAt-a.updatedAt||b.id.localeCompare(a.id));
   const q=(v.query||'').trim().toLowerCase(),offset=Number(v.cursor||0),limit=v.limit||20;let selected=rows;
   if(!q)selected=rows.slice(offset,offset+limit);
@@ -216,14 +217,25 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
  }
  async function stats(){
   const n=clock();if(statsCache&&n>=statsCache.asOf&&n-statsCache.asOf<statCacheMs)return statsCache;
-  if(statsLoading)return statsLoading;statsLoading=(async()=>{const [r,s]=await read([CATKEY,CFGKEY]),items=catalog(r,n),cfg=settings(s);
+  if(statsLoading?.epoch===statsEpoch)return statsLoading.promise;const epoch=statsEpoch,load={epoch,promise:null};statsLoading=load;load.promise=(async()=>{const [r,s]=await read([CATKEY,CFGKEY]),items=catalog(r,n),cfg=settings(s);
    const count=values=>Object.fromEntries(values.map(v=>[v,0]));
    const byStatus=count(STATUS),byCategory=count(CAT),byPriority=count(PRIORITY);let unread=0,latestAt=null,latestId=null;
    for(const m of items){if(!Object.hasOwn(byStatus,m.status)||!Object.hasOwn(byPriority,m.priority)||!Object.hasOwn(byCategory,m.category))throw unavailable();
     byStatus[m.status]++;byPriority[m.priority]++;byCategory[m.category]++;if(m.unread)unread++;
     if(latestAt===null||m.createdAt>latestAt||m.createdAt===latestAt&&m.id>latestId){latestAt=m.createdAt;latestId=m.id;}}
-   return statsCache={available:true,asOf:n,total:items.length,unread,byStatus,byPriority,byCategory,latestAt,latestId,notify:cfg.notify,retentionDays:RETENTION};
-  })().finally(()=>{statsLoading=null;});return statsLoading;
+   const result={available:true,asOf:n,total:items.length,unread,byStatus,byPriority,byCategory,latestAt,latestId,notify:cfg.notify,retentionDays:RETENTION};if(statsEpoch===epoch)statsCache=result;return result;
+  })().finally(()=>{if(statsLoading===load)statsLoading=null;});return load.promise;
+ }
+ // Internal only. Called after a successful private Telegram render. The displayed
+ // revision must exactly match the latest ticket on EVERY CAS attempt, so a newer
+ // inbound message stays unread. Read-state is metadata: don't advance the business
+ // revision, reorder tickets, extend the absolute TTL, or disturb in-flight reply CAS.
+ async function markRead(grant,id,displayedRevision){
+  if(typeof id!=='string'||!TID.test(id)||!integer(displayedRevision,1))throw invalid();
+  const changed=await tx(async({get,writes})=>{await access.authorizeTx(get,grant);const now=clock(),[raw,cRaw]=await get(tk(id),CATKEY);if(raw===null)return false;
+   const t=getTicket(raw,id,now),c=catalog(cRaw,now);if(!t.unread||t.revision!==displayedRevision||!c.some(m=>m.id===id&&m.revision===displayedRevision))return false;
+   t.unread=false;saveTicket(t,c,writes,now);return true;
+  });if(changed)invalidate();return changed;
  }
  async function reserve(action,opId,actor,grant){
   const n=clock();const result=await tx(async({get,writes})=>{
@@ -286,7 +298,7 @@ function createSupportStore({driver,clock=Date.now,keyActive=()=>false}={}){
    .map(x=>({id:x.id,at:x.at,actorKeyId:x.actorKeyId,kind:x.kind==='support.retry'?'support.reply':x.kind,target:x.target,reason:('Support'+(typeof x.deliveryError==='string'?'; '+deliveryState.normalize(x).deliveryError:'')+(Number.isInteger(x.deliveryHttpStatus)&&x.deliveryHttpStatus>=400&&x.deliveryHttpStatus<=599?'; HTTP '+x.deliveryHttpStatus:'')+(Number.isInteger(x.retryAfter)&&x.retryAfter>=1&&x.retryAfter<=86400?'; retry after '+x.retryAfter+'s':'')).slice(0,120),before:null,after:null,
     outcome:x.outcome==='pending'&&n-x.at>30000?'unknown':x.outcome,store:'support'}));
  }
- return {ingest,getSettings,getDetail,list,stats,reserve,checkReserved,finish,findFile,adminAudit,adminAccess:access,publicDetail:async(id,v2=false)=>{const t=await getDetail(id),d=detail(t,clock(),v2===3);return v2?{...d,rating:integer(t.rating,1,5)?t.rating:null,blocked:await access.isChatBlocked(t.chatId)}:d;}};
+ return {ingest,getSettings,getDetail,list,stats,markRead,reserve,checkReserved,finish,findFile,adminAudit,adminAccess:access,publicDetail:async(id,v2=false)=>{const t=await getDetail(id),d=detail(t,clock(),v2===3);return v2?{...d,rating:integer(t.rating,1,5)?t.rating:null,blocked:await access.isChatBlocked(t.chatId)}:d;}};
 }
 function actionBody(v){
  if(!A.dict(v)||!integer(v.expectedRevision))throw invalid();const base={kind:v.kind,expectedRevision:v.expectedRevision};

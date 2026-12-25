@@ -13,6 +13,9 @@ const words={
 };
 Object.assign(words.ru,{cooldown:'Telegram просит подождать до',recover:'Проверить сохранённый ответ',recoverBody:'Отправка не началась: обращение изменилось или хранилище недоступно. Проверьте историю перед новым подтверждением.',recoverFound:'Попытка уже есть в истории. Повторять её вслепую нельзя.',send:'Отправить пользователю',draft:'Ещё не отправлено. Нажмите «Отправить пользователю».',retry:'Повторить отправку',delivery:'Доставка',blocked:'Отправитель заблокирован',failed:'Ответ сохранён, но Telegram его не доставил.',unknown:'Ответ сохранён. Доставка не подтверждена; повтор запрещён во избежание дубля.'});
 Object.assign(words.en,{cooldown:'Telegram asks you to wait until',recover:'Check saved reply',recoverBody:'Sending did not start: the ticket changed or storage became unavailable. Check the history before confirming again.',recoverFound:'An attempt is already in the history. Do not retry it blindly.',send:'Send to user',draft:'Not sent yet. Press “Send to user”.',retry:'Retry delivery',delivery:'Delivery',blocked:'Sender blocked',failed:'Reply saved but not delivered by Telegram.',unknown:'Reply saved. Delivery is unconfirmed; retry is disabled to prevent duplicates.'});
+Object.assign(words.ru,{home:'Панель поддержки',intro:'Откройте обращение, чтобы прочитать сообщение или ответить.',all:'Все',fresh:'Новые',unreadTab:'Непрочитанные',work:'В работе',waiting:'Ждём ответа',closedTab:'Закрытые',lastMessage:'Последнее сообщение',readInfo:'• Точка — непрочитанное. Карточка или последняя входящая реплика отмечается прочитанной при открытии.',listBack:'К списку',older:'Раньше',newer:'Новее',noneInView:'В этом списке пока нет обращений.'});
+Object.assign(words.en,{home:'Support dashboard',intro:'Open a ticket to read or reply to a message.',all:'All',fresh:'New',unreadTab:'Unread',work:'In progress',waiting:'Awaiting reply',closedTab:'Closed',lastMessage:'Latest message',readInfo:'• A dot marks unread tickets. Opening the card or latest incoming message marks the displayed version as read.',listBack:'Back to list',older:'Older',newer:'Newer',noneInView:'There are no tickets in this view.'});
+const FILTERS=['all','unread','new','in_progress','waiting','closed'];
 const okPeer=n=>Number.isSafeInteger(n)&&n>0;
 const tag=()=>crypto.randomBytes(8).toString('hex');
 const keys=rows=>({inline_keyboard:rows.filter(r=>r?.length)});
@@ -37,7 +40,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
  const ready=()=>!transport.ready||transport.ready()===true;
  const ensureReady=()=>{if(!ready())throw Error('ROUTE_UNAVAILABLE');};
  const isAdmin=async chat=>ready()&&!!(await access.grant(String(chat)));
- const btn=(g,text,cb)=>({text,callback_data:'a2:'+cb+':'+g.epoch.slice(0,12)});
+ const btn=(g,text,cb)=>{const callback_data='a2:'+cb+':'+g.epoch.slice(0,12);if(Buffer.byteLength(callback_data,'utf8')>64)throw Error('BAD_CALLBACK_SIZE');return {text,callback_data};};
  function quota(g){const n=clock(),k=g.epoch;for(const [id,v] of rightsLimit)if(n-v.start>=60000||n<v.start)rightsLimit.delete(id);
   const x=rightsLimit.get(k)||{start:n,total:0};x.total++;rightsLimit.set(k,x);return x.total<=60;}
  async function show(c,g,text,rows,opts={}){const keyboard=keys(rows),body=rich(text);
@@ -47,31 +50,37 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
   return checked(()=>transport.sendText(g.chatId,body,keyboard,true));}
  function standard(g,w,id){return id?[btn(g,'‹ '+w.back,'ticket:'+id),btn(g,w.main,'home')]:[btn(g,'‹ '+w.main,'home')];}
  async function change(g,patch){return access.sessionStep(g,v=>{Object.assign(v,patch);return {result:true};});}
- async function home(c,g,w){await change(g,{mode:true,pending:null});const count=await store.stats();return show(c,g,msg('PLANET CRAFT  /  SUPPORT',w.home,'',w.intro,'',w.unread+': '+count.unread+'   ·   '+w.total+': '+count.total),[
-  [btn(g,w.inbox+'  ·  '+count.total,'list:0')],g.slot==='owner'?[btn(g,w.stats,'stats')]:[],[btn(g,w.toUser,'user')],[btn(g,w.language,'lang')]]);}
- async function list(c,g,w,i){if(!Number.isInteger(i)||i<0||i>191)throw Error('BAD');
-  const r=await store.list({cursor:String(i),limit:5});const rows=r.items.map(t=>[btn(g,(t.unread?'● ':'')+t.id+'  ·  '+label(CATS,w.categories,t.category),'ticket:'+t.id)]);
-  rows.push([...(i>0?[btn(g,'‹ '+w.prev,'list:'+Math.max(0,i-5))]:[]),...(r.nextCursor?[btn(g,w.next+' ›','list:'+r.nextCursor)]:[])]);rows.push(standard(g,w));
-  return show(c,g,msg('SUPPORT  /  '+w.inbox,w.total+': '+r.total,'',r.total?w.pick:w.noData),rows);}
+ const filterLabel=(w,k)=>({all:w.all,unread:w.unreadTab,new:w.fresh,in_progress:w.work,waiting:w.waiting,closed:w.closedTab})[k];
+ const countFor=(count,k)=>k==='all'?count.total:k==='unread'?count.unread:count.byStatus[k];
+ const filterRows=(g,w,count,active)=>[['unread'],['new','all'],['in_progress','waiting'],['closed']].map(row=>row.map(k=>btn(g,(k===active?'✓ ':'')+filterLabel(w,k)+' · '+countFor(count,k),'list:0:'+k)));
+ async function home(c,g,w){await change(g,{mode:true,pending:null,filter:'all'});await access.check(g);const count=await store.stats();return show(c,g,msg('PLANET CRAFT  /  SUPPORT',w.home,'',w.intro,'',w.unreadTab+': '+count.unread+'   ·   '+w.fresh+': '+count.byStatus.new+'   ·   '+w.total+': '+count.total,'',w.readInfo),[
+  ...filterRows(g,w,count),g.slot==='owner'?[btn(g,w.stats,'stats')]:[],[btn(g,w.toUser,'user'),btn(g,w.language,'lang')]]);}
+ async function list(c,g,w,i,filter='all'){if(!Number.isInteger(i)||i<0||i>191||!FILTERS.includes(filter))throw Error('BAD');await access.check(g);
+  const options={cursor:String(i),limit:5,...(POS.includes(filter)?{status:filter}:{})};const r=await store.list(options,filter==='unread'),count=await store.stats();
+  if(i>0&&!r.items.length)return list(c,g,w,0,filter);
+  const rows=r.items.map(t=>[btn(g,(t.unread?'● ':'')+t.id+' · '+label(CATS,w.categories,t.category)+' · '+label(POS,w.states,t.status),'ticket:'+t.id)]);
+  rows.push([...(i>0?[btn(g,'‹ '+w.prev,'list:'+Math.max(0,i-5)+':'+filter)]:[]),...(r.nextCursor?[btn(g,w.next+' ›','list:'+r.nextCursor+':'+filter)]:[])]);
+  rows.push(...filterRows(g,w,count,filter),[btn(g,w.refresh,'list:'+i+':'+filter),btn(g,w.main,'home')]);
+  return show(c,g,msg('SUPPORT  /  '+w.inbox,filterLabel(w,filter)+' · '+r.total,w.unreadTab+': '+count.unread+'   ·   '+w.fresh+': '+count.byStatus.new,'',r.total?w.pick:w.noneInView),rows);}
  const cardUi=(g,w,t)=>[
   [...(t.status==='closed'?[]:[btn(g,w.reply,'reply:'+t.id)]),btn(g,w.history,'history:'+t.id+':0')],
   [btn(g,w.status,'status:'+t.id),btn(g,w.priority,'priority:'+t.id)],
   [btn(g,t.status==='closed'?w.reopen:w.close,(t.status==='closed'?'reopen:':'close:')+t.id)],
   g.slot==='owner'?[btn(g,t.blocked?w.unblock:w.block,(t.blocked?'unblock:':'block:')+t.id)]:[],
   ...((t.status!=='closed'&&t.messages?.filter(m=>m.retryAllowed).slice(-1).map(m=>[btn(g,w.retry,'retry:'+t.id+':'+m.id)]))||[]),
-  [btn(g,'‹ '+w.inbox,'list:0'),btn(g,w.main,'home')]];
- async function ticket(c,g,w,id,notice){if(!ID.test(id))throw Error('BAD');const d=await store.publicDetail(id,3);
-  const last=d.messages.filter(m=>m.direction==='out').at(-1);
+  [btn(g,'‹ '+w.listBack,'list:0:back'),btn(g,w.main,'home')]];
+ async function markDisplayed(g,d,result){if(d.unread&&result?.delivery==='sent'){try{await store.markRead(g,d.id,d.revision);}catch{/* Display succeeded but no unverified read-state change is claimed. */}}return result;}
+ async function ticket(c,g,w,id,notice){if(!ID.test(id))throw Error('BAD');await access.check(g);const d=await store.publicDetail(id,3);
+  const last=d.messages.filter(m=>m.direction==='out').at(-1),inbound=d.messages.filter(m=>m.direction==='in').at(-1);
   const delivery=last?(w.delivery+': '+(last.delivery==='sent'?w.sent:last.delivery==='failed'?w.failed:last.delivery==='pending'?w.wait:w.unknown)+(last.deliveryError?' ('+last.deliveryError+')':'')+(last.retryAt>clock()?' / '+date(last.retryAt,w):'')):null;
-  return show(c,g,msg('SUPPORT  /  '+d.id,notice?notice+'\n':null,clean(d.subject,96),'',w.category+': '+label(CATS,w.categories,d.category),
-  w.status+': '+label(POS,w.states,d.status),w.priority+': '+label(PRI,w.priorities,d.priority),w.date+': '+date(d.createdAt,w),d.rating?w.rated+': '+d.rating+' / 5':null,d.blocked?w.blocked:null,delivery),cardUi(g,w,d));}
- async function history(c,g,w,id,i){if(!ID.test(id)||!Number.isInteger(i)||i<0||i>31)throw Error('BAD');const t=await store.publicDetail(id,3),n=t.messages.length;
+  const rendered=await show(c,g,msg('SUPPORT  /  '+d.id,notice?notice+'\n':null,w.status+': '+label(POS,w.states,d.status),w.category+': '+label(CATS,w.categories,d.category),w.priority+': '+label(PRI,w.priorities,d.priority),w.date+': '+date(d.createdAt,w),d.rating?w.rated+': '+d.rating+' / 5':null,d.blocked?w.blocked:null,'',w.lastMessage+(inbound?.at?' · '+date(inbound.at,w):''),clean(inbound?.text,600)||w.empty,inbound?.attachments?.length?w.files+': '+inbound.attachments.length:null,'',delivery),cardUi(g,w,d));return markDisplayed(g,d,rendered);}
+ async function history(c,g,w,id,i){if(!ID.test(id)||!Number.isInteger(i)||i<0||i>31)throw Error('BAD');await access.check(g);const t=await store.publicDetail(id,3),n=t.messages.length;
   if(i>=n)i=Math.max(0,n-1);const m=t.messages[n-1-i],rows=[];
   for(const a of m?.attachments||[])rows.push([btn(g,'↧ '+clean(a.name,30)+' · '+Math.ceil(a.size/1024)+' KB','file:'+id+':'+a.id)]);
   if(t.status!=='closed'&&m?.retryAllowed)rows.push([btn(g,w.retry,'retry:'+id+':'+m.id)]);
-  rows.push([...(i>0?[btn(g,'‹ '+w.prev,'history:'+id+':'+(i-1))]:[]),...(i+1<n?[btn(g,w.next+' ›','history:'+id+':'+(i+1))]:[])],standard(g,w,id));
+  rows.push([...(i+1<n?[btn(g,'‹ '+w.older,'history:'+id+':'+(i+1))]:[]),...(i>0?[btn(g,w.newer+' ›','history:'+id+':'+(i-1))]:[])]);if(t.status!=='closed')rows.push([btn(g,w.reply,'reply:'+id)]);rows.push(standard(g,w,id));
   const delivery=m?.direction==='out'?' · '+({sent:w.sent,failed:w.failed,unknown:w.unknown,pending:w.wait}[m.delivery]||w.unknown):'';
-  return show(c,g,msg('SUPPORT  /  '+id,w.history+' · '+(n-i)+' '+w.of+' '+n,'',(m?.direction==='out'?w.team:w.user)+delivery,m?.at?date(m.at,w):null,m?.deliveryError?w.delivery+': '+m.deliveryError:null,m?.retryAt>clock()?date(m.retryAt,w):null,clean(m?.text,2000)||w.empty),rows);}
+  const rendered=await show(c,g,msg('SUPPORT  /  '+id,w.history+' · '+(n-i)+' '+w.of+' '+n,'',(m?.direction==='out'?w.team:w.user)+delivery,m?.at?date(m.at,w):null,m?.deliveryError?w.delivery+': '+m.deliveryError:null,m?.retryAt>clock()?date(m.retryAt,w):null,clean(m?.text,2000)||w.empty),rows);const latestInbound=t.messages.filter(row=>row.direction==='in').at(-1);return m?.id===latestInbound?.id&&latestInbound?markDisplayed(g,t,rendered):rendered;}
  async function draft(c,g,w,p,desc){const nonce=tag(),pending={...p,nonce,at:clock()};await change(g,{mode:true,pending});
   return show(c,g,msg('SUPPORT  /  '+p.id,w.sure,'',desc),[[btn(g,p.kind==='reply'?w.send:p.kind==='retry'?w.retry:w.confirm,'yes:'+nonce)],[btn(g,w.cancel,'ticket:'+p.id)]]);}
  async function recover(c,g,w,p){if(!p?.attemptOp||clock()<p.at||clock()-p.at>=900000)throw Error('STALE');
@@ -83,7 +92,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
  async function action(c,g,w,cmd,args,s){
   if(cmd==='lang'){const lang=s.lang==='en'?'ru':'en';await access.setLang(g,lang);await change(g,{lang});return home(c,g,words[lang]);}
   if(cmd==='home')return home(c,g,w);
-  if(cmd==='list'){await change(g,{mode:true,pending:null});return list(c,g,w,Number(args[0]));}
+  if(cmd==='list'){const filter=args[1]==='back'?s.filter||'all':args[1]||'all';if(!FILTERS.includes(filter))throw Error('BAD');await change(g,{mode:true,pending:null,filter});return list(c,g,w,Number(args[0]),filter);}
   if(cmd==='stats'){await access.check(g,true);const a=await store.stats();return show(c,g,msg('SUPPORT  /  '+w.stats,w.total+': '+a.total,w.unread+': '+a.unread,'',...POS.map((x,i)=>w.states[i]+': '+a.byStatus[x])),[standard(g,w)]);}
   if(cmd==='recover'){const p=await access.sessionStep(g,v=>({write:false,result:v.pending?.nonce===args[0]?v.pending:null}));return recover(c,g,w,p);}
   if(cmd==='yes'){const nonce=args[0];if(!/^[a-f0-9]{16}$/.test(nonce||''))throw Error('BAD');const op=crypto.randomBytes(16).toString('hex');
@@ -99,7 +108,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
    return ticket(c,g,w,r.id,w.done);
   }
   const id=args[0];if(!ID.test(id||''))throw Error('BAD');
-  if(cmd==='ticket'){await change(g,{mode:true,pending:null});return ticket(c,g,w,id);}
+  if(cmd==='ticket'||cmd==='card'){await change(g,{mode:true,pending:null});return ticket(c,g,w,id);}
   if(cmd==='history')return history(c,g,w,id,Number(args[1]));
   if(cmd==='file'){if(!ATT.test(args[1]||''))throw Error('BAD');const a=await store.findFile({id,attachmentId:args[1]});await access.check(g);
    return transport.sendAttachment(g.chatId,a.fileId,{mime:a.mime,name:a.name,size:a.size},async()=>{await access.check(g);ensureReady();});}
@@ -136,7 +145,7 @@ function createTelegramAdmin({store,transport,clock=Date.now}){
    if(v.recent.includes(c.uid))return {write:false,result:{dup:true}};
    v.recent=[...v.recent,c.uid].slice(-64);v.lang=g.lang||v.lang||c.locale;
    if(rev[0]==='user'){v.mode=false;v.pending=null;return {result:{user:true}};}
-   v.mode=true;return {result:{lang:v.lang,pending:v.pending,mode:v.mode}};
+   v.mode=true;return {result:{lang:v.lang,pending:v.pending,mode:v.mode,filter:v.filter}};
   });
   if(s.user)return false;if(s.dup)return true;const w=words[s.lang==='en'?'en':'ru'];
   try{

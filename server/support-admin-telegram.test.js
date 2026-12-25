@@ -36,6 +36,61 @@ function rig(){
  return {db,active,events,out,raw,clock,advance:ms=>{n+=ms;},store,ap,pairInfo,act,pairing,link,msg,callback,click,tg,seed,transport,
  setOutcome:x=>{sendOutcome=x;},onCas:f=>{revoking=f;},id:()=>++seq};
 }
+test('successful card display marks only that ticket read, not notifications/lists or failed render; APANEL counters share state',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111'),other=await h.seed('211112');const initial=await h.store.publicDetail(id,3),expiry=h.db.get(prefix+'ticket:'+id).until;
+ await h.tg.notifyCreated(id);assert.equal((await h.store.stats()).unread,2);
+ await h.tg.handle(h.callback(111111,'a2:home'));assert.equal((await h.store.stats()).unread,2);await h.click(111111,'list:0:unread');assert.equal((await h.store.stats()).unread,2);
+ const g=await h.store.adminAccess.grant('111111'),cb='a2:ticket:'+id+':'+g.epoch.slice(0,12),edit=h.transport.editText;
+ h.transport.editText=async()=>({delivery:'unknown'});await h.tg.handle(h.callback(111111,cb));assert.equal((await h.store.publicDetail(id,3)).unread,true);
+ h.transport.editText=edit;await h.tg.handle(h.callback(111111,cb));
+ const d=await h.ap['support/detail']({id,v:3},identity);assert.equal(d.unread,false);assert.equal(d.revision,initial.revision);assert.equal(d.updatedAt,initial.updatedAt);assert.equal(h.db.get(prefix+'ticket:'+id).until,expiry);
+ assert.match(h.events.at(-1).text,/Latest message/);assert.match(h.events.at(-1).text,/My issue/);
+ assert.equal((await h.ap['support/stats']({},identity)).unread,1);assert.equal((await h.store.publicDetail(other,3)).unread,true);
+ await h.click(111111,'list:0:back');const visible=h.events.at(-1).kb.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('a2:ticket:')).map(b=>b.text);assert.equal(visible.length,1);assert.ok(visible[0].includes(other));
+});
+test('new inbound reopens unread; older history cannot clear newer unread; newest history may',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111');const g=await h.store.adminAccess.grant('111111'),cb=command=>'a2:'+command+':'+g.epoch.slice(0,12);
+ await h.tg.handle(h.callback(111111,cb('ticket:'+id)));assert.equal((await h.store.publicDetail(id,3)).unread,false);
+ await h.store.ingest({chatId:'211111',updateId:h.id(),kind:'message',text:'latest fixture'});const newer=await h.store.publicDetail(id,3);assert.equal(newer.unread,true);assert.equal((await h.store.stats()).unread,1);
+ await h.tg.handle(h.callback(111111,cb('history:'+id+':1')));assert.match(h.events.at(-1).text,/My issue/);assert.equal((await h.store.publicDetail(id,3)).unread,true);
+ await h.tg.handle(h.callback(111111,cb('history:'+id+':0')));assert.match(h.events.at(-1).text,/latest fixture/);assert.equal((await h.store.publicDetail(id,3)).unread,false);assert.equal((await h.store.publicDetail(id,3)).revision,newer.revision);
+});
+test('read CAS does not clear a newly arrived message after render or during CAS; revoked helper cannot mark read',async()=>{
+ const h=rig();await h.link(111111);await h.link(222222,'helper1');const id=await h.seed('211111'),g=await h.store.adminAccess.grant('222222'),cb='a2:ticket:'+id+':'+g.epoch.slice(0,12),edit=h.transport.editText;
+ h.transport.editText=async(...args)=>{const rendered=await edit(...args);await h.store.ingest({chatId:'211111',updateId:h.id(),kind:'message',text:'arrived during display'});return rendered;};
+ await h.tg.handle(h.callback(222222,cb));assert.equal((await h.store.publicDetail(id,3)).unread,true);
+ h.transport.editText=async(...args)=>{const rendered=await edit(...args);h.onCas(()=>h.store.ingest({chatId:'211111',updateId:h.id(),kind:'message',text:'arrived during CAS'}));return rendered;};
+ await h.tg.handle(h.callback(222222,cb));assert.equal((await h.store.publicDetail(id,3)).unread,true);
+ h.transport.editText=async(...args)=>{const rendered=await edit(...args);await h.pairing('link_revoke','helper1');return rendered;};
+ await h.tg.handle(h.callback(222222,cb));assert.equal((await h.store.publicDetail(id,3)).unread,true);
+ await assert.rejects(h.store.markRead(g,id,(await h.store.publicDetail(id,3)).revision),{code:'SUPPORT_LINK_DENIED'});
+ const own=await h.store.adminAccess.grant('111111');h.transport.editText=edit;await h.tg.handle(h.callback(111111,'a2:ticket:'+id+':'+own.epoch.slice(0,12)));assert.equal((await h.store.publicDetail(id,3)).unread,false);
+});
+test('read flag does not advance action revision or disturb pending reply delivery status',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111'),g=await h.store.adminAccess.grant('111111'),a={kind:'reply',id,expectedRevision:1,text:'fixture'},op='d'.repeat(32);
+ const r=await h.store.reserve(a,op,g.actor,g),before=await h.store.publicDetail(id,3);assert.equal(r.revision,before.revision);assert.equal(before.unread,true);
+ await h.tg.handle(h.callback(111111,'a2:ticket:'+id+':'+g.epoch.slice(0,12)));const read=await h.store.publicDetail(id,3);assert.equal(read.unread,false);assert.equal(read.revision,before.revision);assert.equal(read.updatedAt,before.updatedAt);
+ await h.store.finish(a,op,'sent');assert.equal((await h.store.publicDetail(id,3)).status,'waiting');
+});
+test('admin dashboard filters and counters distinguish unread, workflow status and all, in both languages',async()=>{
+ const h=rig();await h.link(111111);const fresh=await h.seed('211111'),work=await h.seed('211112'),waiting=await h.seed('211113'),closed=await h.seed('211114'),g=await h.store.adminAccess.grant('111111');
+ for(const [id,status] of [[work,'in_progress'],[waiting,'waiting'],[closed,'closed']])await h.store.reserve({kind:'update',id,expectedRevision:1,status},randomBytes(16).toString('hex'),g.actor,g);
+ await h.tg.handle(h.callback(111111,'a2:home'));const home=h.events.at(-1).kb.inline_keyboard.flat().map(b=>b.text).join(' | ');assert.match(home,/Unread · 1/);assert.match(home,/All · 4/);assert.match(home,/New · 1/);
+ for(const [k,id] of [['new',fresh],['unread',fresh],['in_progress',work],['waiting',waiting],['closed',closed]]){await h.click(111111,'list:0:'+k);const visible=h.events.at(-1).kb.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('a2:ticket:')).map(b=>b.text);assert.equal(visible.length,1);assert.ok(visible[0].includes(id));}
+ await h.click(111111,'list:0:all');assert.equal(h.events.at(-1).kb.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('a2:ticket:')).length,4);assert.equal((await h.store.stats()).unread,1);
+ await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'lang');const ru=h.events.at(-1).kb.inline_keyboard.flat().map(b=>b.text).join(' | ');assert.match(ru,/Непрочитанные · 1/);assert.match(ru,/Все · 4/);assert.match(ru,/В работе · 1/);assert.match(ru,/Ждём ответа · 1/);assert.match(ru,/Закрытые · 1/);
+});
+test('old admin list/card callbacks and /admin still work; generated callbacks fit the Telegram 64-byte limit',async()=>{
+ const h=rig();await h.link(111111);const id=await h.seed('211111',true),g=await h.store.adminAccess.grant('111111'),cb=cmd=>'a2:'+cmd+':'+g.epoch.slice(0,12);
+ await h.tg.handle(h.msg(111111,'/admin'));await h.tg.handle(h.callback(111111,cb('list:0')));assert.ok(h.events.at(-1).kb.inline_keyboard.flat().some(b=>b.callback_data.includes('ticket:'+id)));
+ await h.tg.handle(h.callback(111111,cb('card:'+id)));assert.match(h.events.at(-1).text,/Latest message/);assert.equal((await h.store.publicDetail(id,3)).unread,false);
+ await h.click(111111,'history');await h.click(111111,'file');assert.equal(h.events.at(-1).mode,'file');
+ await h.tg.handle(h.callback(111111,cb('ticket:'+id)));await h.click(111111,'priority');
+ assert.ok(h.events.flatMap(e=>e.kb?.inline_keyboard.flat()||[]).every(b=>Buffer.byteLength(b.callback_data,'utf8')<=64));
+ // Maximum-length supported ticket and attachment IDs still fit.
+ assert.ok(Buffer.byteLength(cb('file:PC-123456789012:'+('a'.repeat(16))))<=64);
+ assert.ok(Buffer.byteLength(cb('retry:PC-123456789012:'+('a'.repeat(16))))<=64);
+});
 test('pairing requires same authorized APANEL signer + one-time Telegram proof, hides identifiers',async()=>{
  const h=rig(),begin=await h.pairing('link_begin');const token=new URL(begin.pairUrl).searchParams.get('start');
  assert.equal((await h.pairInfo()).adminTelegram.pairing,'pending');assert.ok(!h.raw(prefix+'tg:pair').includes(token.slice(6)));
@@ -80,7 +135,7 @@ test('notification → open → reply draft → confirm once → history → clo
  const d=await h.ap['support/detail']({id,v:2},identity);assert.equal(d.status,'waiting');assert.equal(d.rating,null);assert.equal(d.blocked,false);assert.equal(d.messages.at(-1).delivery,'sent');assert.equal(h.out.length,1);assert.equal(h.out[0].chat,'211111');assert.equal(h.out[0].meta.id,id);
  assert.ok(!JSON.stringify(h.out[0]).includes('111111')||h.out[0].chat==='211111');assert.deepEqual(Object.keys(h.out[0].meta).sort(),['id','locale']);
  await h.click(111111,'history');await h.click(111111,'history');await h.click(111111,'file');assert.equal(h.events.at(-1).mode,'file');
- await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list');await h.click(111111,'ticket');await h.click(111111,'close');assert.equal((await h.store.publicDetail(id)).status,'waiting');await h.click(111111,'yes');
+ await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list:0:all');await h.click(111111,'ticket');await h.click(111111,'close');assert.equal((await h.store.publicDetail(id)).status,'waiting');await h.click(111111,'yes');
  assert.equal((await h.store.publicDetail(id)).status,'closed');await h.click(111111,'reopen');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).status,'in_progress');
  await h.click(111111,'priority');await h.click(111111,'set:'+id+':priority:urgent');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).priority,'urgent');
  await h.click(111111,'block');await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id,true)).blocked,true);
@@ -128,7 +183,7 @@ test('helper permissions, owner self-ticket + explicit return to user mode cance
  await h.tg.handle(h.callback(222222,'a2:home'));assert.ok(!h.events.at(-1).kb.inline_keyboard.flat().some(b=>b.callback_data.includes('stats')));
  const helper=await h.store.adminAccess.grant('222222');await h.tg.handle(h.callback(222222,'a2:spam:'+id+':'+helper.epoch.slice(0,12)));
  assert.ok(!h.events.at(-1).kb.inline_keyboard.flat().some(b=>b.callback_data.includes('yes:')));assert.equal((await h.store.publicDetail(id,true)).blocked,false);
- await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list');await h.click(111111,'ticket');await h.click(111111,'reply');
+ await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list:0:all');await h.click(111111,'ticket');await h.click(111111,'reply');
  assert.equal(await h.tg.handle(h.callback(111111,'u:home')),false);assert.equal(await h.tg.handle(h.msg(111111,'user message')),false);assert.equal(h.out.length,0);
  const admin=await h.store.adminAccess.grant('111111');await assert.rejects(h.store.adminAccess.spam(admin,id,1,true,randomBytes(16).toString('hex')),{code:'SUPPORT_ADMIN_PROTECTED'});
  await h.pairing('link_revoke','owner');assert.equal(await h.tg.isAdmin('222222'),false);assert.equal(await h.tg.isAdmin('111111'),false);
@@ -139,7 +194,7 @@ test('race: revoke during CAS prevents ticket mutation; expired draft and stale 
  await assert.rejects(h.store.reserve({kind:'update',expectedRevision:row.revision,id,status:'closed'},randomBytes(16).toString('hex'),g.actor,g),{code:'SUPPORT_LINK_DENIED'});
  assert.equal((await h.store.publicDetail(id)).status,'new');h.advance(121000);await h.link(111111);const n=h.events.length;
  await h.tg.handle(h.callback(111111,'a2:ticket:'+id+':'+g.epoch.slice(0,12)));assert.equal(h.events.length,n);
- await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list');await h.click(111111,'ticket');await h.click(111111,'close');h.advance(120001);await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).status,'new');
+ await h.tg.handle(h.callback(111111,'a2:home'));await h.click(111111,'list:0:all');await h.click(111111,'ticket');await h.click(111111,'close');h.advance(120001);await h.click(111111,'yes');assert.equal((await h.store.publicDetail(id)).status,'new');
 });
 test('durable outbox: retry only confirmed 429 following Retry-After; no ambiguous or concurrent duplicate',async()=>{
  const h=rig();await h.link(111111);h.setOutcome({delivery:'failed',retryAfter:90});let id=await h.seed();
