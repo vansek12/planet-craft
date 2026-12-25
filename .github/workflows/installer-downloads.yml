@@ -4,18 +4,49 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview download totals only
+        type: boolean
+        default: true
   release:
     types: [published]
+  workflow_run:
+    workflows: ["Release Planet Craft"]
+    types: [completed]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: planet-craft-installer-downloads
   cancel-in-progress: false
 
 jobs:
+  preview:
+    if: github.repository == 'vansek12/planet-craft' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s promotion
+      - name: Preview download totals without writing badge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B promotion/stats.py >> "$GITHUB_STEP_SUMMARY"
   update:
+    if: >-
+      github.repository == 'vansek12/planet-craft' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.event == 'push')) &&
+      (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && !inputs.dry_run))
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -24,24 +55,10 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Sum published installer downloads
-        shell: bash
+      - name: Generate the existing installer badge from the same totals
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          release_ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .id')"
-          counts="$(mktemp)"
-          trap 'rm -f "$counts"' EXIT
-          while IFS= read -r release_id; do
-            [[ -z "$release_id" ]] && continue
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
-              --jq '.[] | select(.name | test("\\.(exe|msi)$"; "i")) | .download_count' >> "$counts"
-          done <<< "$release_ids"
-          total="$(jq -s 'add // 0' "$counts")"
-          mkdir -p assets
-          jq -n --arg total "$total" '{schemaVersion: 1, label:"installer downloads", message:$total, color:"2ecc71"}' > assets/installer-downloads.json
-          echo "Installer download count: $total" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -B promotion/stats.py --badge assets/installer-downloads.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit only badge data if changed
         shell: bash
@@ -58,8 +75,3 @@ jobs:
           git push origin "HEAD:refs/heads/$BRANCH"
         env:
           BRANCH: ${{ github.event.repository.default_branch }}
-
-      - name: Show EXE and MSI totals by release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B promotion/stats.py >> "$GITHUB_STEP_SUMMARY"

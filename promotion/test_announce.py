@@ -1,0 +1,154 @@
+import unittest
+import base64
+import json
+import io
+from contextlib import redirect_stdout
+import stats
+from unittest.mock import patch
+import announce as a
+
+
+def release(n):
+    return dict(id=n, tag_name="v1.2.3", published_at=(a.BASELINE_PUBLISHED if n <= a.BASELINE else "2026-12-26T00:00:00Z"), body="<b> & @everyone " * 500,
+                draft=False, prerelease=False, assets=[dict(name="X.MSI", size=12, state="uploaded")])
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.r = release(a.BASELINE + 1)
+
+    def test_selection(self):
+        self.assertEqual(a.select([release(a.BASELINE), self.r], False, ""), [self.r])
+        self.assertEqual(a.select([self.r], True, "v1.2.3"), [self.r])
+        self.r["assets"][0]["state"] = "new"
+        self.assertFalse(a.select([self.r], False, ""))
+        with self.assertRaises(ValueError):
+            a.select([self.r], True, "unknown")
+
+    def test_pagination(self):
+        with patch.object(a, "request", side_effect=[[dict(self.r, draft=True)] * 100,
+                                                     [dict(self.r, prerelease=True), self.r]]):
+            self.assertEqual(list(a.releases()), [self.r])
+
+    def test_format(self):
+        t = a.compose(self.r, "telegram", "ru")["text"]
+        self.assertIn("&lt;b&gt;", t)
+        self.assertIn("utm_source=telegram", t)
+        self.assertIn("https://github.com/" + a.REPO + "/releases/download/v1.2.3/X.MSI", t)
+        self.assertLess(len(t), 4096)
+        d = a.compose(self.r, "discord", "en")
+        self.assertEqual(d["allowed_mentions"]["parse"], [])
+        self.assertIn("/en/?utm_source=discord", d["embeds"][0]["description"])
+        self.assertIn("/releases/download/v1.2.3/X.MSI", d["embeds"][0]["description"])
+
+    def test_duplicate_and_uncertain_send(self):
+        state = dict(sha="first", records={})
+        ack = {"content": {"sha": "abc"}}
+        with patch("builtins.print"), patch.object(a, "request", side_effect=[ack, {"id": "1"}, ack, ack, TimeoutError()]) as req:
+            self.assertTrue(a.deliver(state, self.r, "discord", {}, "test"))
+            self.assertTrue(a.deliver(state, self.r, "discord", {}, "test"))
+            self.assertEqual(req.call_count, 3)
+            with patch.dict(a.ENV, TELEGRAM_CHAT_ID="fixture"):
+                with self.assertRaises(TimeoutError):
+                    a.deliver(state, self.r, "telegram", {}, "test")
+                self.assertFalse(a.deliver(state, self.r, "telegram", {}, "test"))
+            self.assertEqual(req.call_count, 5)
+
+    def test_no_publication_in_preview(self):
+        with patch.dict(a.ENV, {"MODE": "workflow_dispatch", "PREVIEW": "true", "TAG": ""}, clear=True), \
+                patch.object(a, "releases", return_value=[self.r]), patch.object(a, "request") as req, \
+                patch("builtins.print"):
+            a.main()
+            req.assert_not_called()
+
+    def test_invalid_webhook(self):
+        with patch.dict(a.ENV, DISCORD_WEBHOOK_URL="https://invalid.example/api/webhooks/1/test"):
+            with self.assertRaises(ValueError):
+                a.destination("discord")
+
+    def test_baseline_and_exact_manual(self):
+        older = dict(self.r, published_at=a.BASELINE_PUBLISHED)
+        self.assertEqual(a.select([older], False, ""), [])
+        self.assertEqual(a.select([older], True, "", preview=True), [older])
+        for r, tag in [(older, older["tag_name"]), (self.r, "")]:
+            with self.assertRaises(ValueError):
+                a.select([r], True, tag)
+        self.assertEqual(a.select([self.r], True, self.r["tag_name"]), [self.r])
+
+    def test_ledger_fail_closed_and_preserve_existing(self):
+        old = {"490368146-telegram": "sent", "490368146-discord": "sent"}
+        def envelope(data):
+            return {"sha": "abc", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        duplicate = {"sha":"abc","content":base64.b64encode(b'{"1-discord":"sent","1-discord":"rejected"}').decode()}
+        for data in [None, duplicate, envelope({"invalid": "sent"}), envelope({"1-discord": ["sent"]})]:
+            with patch.object(a, "request", return_value=data):
+                with self.assertRaises(a.LedgerError):
+                    a.ledger()
+        with patch.object(a, "request", side_effect=[envelope(old), {"content":{"sha":"def"}}]) as req:
+            state = a.ledger()
+            a.save(state, "999-discord", "pending")
+            body = req.call_args.args[1]
+            self.assertEqual(body["sha"], "abc")
+            self.assertEqual(json.loads(base64.b64decode(body["content"])), dict(old, **{"999-discord":"pending"}))
+
+    def test_retry_rejection_but_not_ambiguous(self):
+        state = dict(sha="abc", records={})
+        ack = {"content": {"sha":"new"}}
+        with patch("builtins.print"), patch.object(a, "request", side_effect=[
+                ack, a.RequestError(403), ack, ack, {"id":"posted"}, ack]) as req:
+            with self.assertRaises(a.RequestError):
+                a.deliver(state,self.r,"discord",{},"mock")
+            key = f"{self.r['id']}-discord"
+            self.assertEqual(state["records"][key], "rejected")
+            self.assertTrue(a.deliver(state,self.r,"discord",{},"mock"))
+            self.assertEqual(req.call_count, 6)
+
+    def test_reservation_conflict_never_send(self):
+        with patch.object(a, "request", side_effect=a.RequestError(409)) as req:
+            with self.assertRaises(a.RequestError):
+                a.deliver(dict(sha="abc", records={}), self.r, "discord", {}, "mock")
+            self.assertEqual(req.call_count, 1)
+
+    def test_readonly_checks_and_synthetic_test_confirmation(self):
+        env = {"MODE":"workflow_dispatch","OPERATION":"check","CHANNEL":"both",
+               "TELEGRAM_BOT_TOKEN":"123:fixture","TELEGRAM_CHAT_ID":"@fixture",
+               "DISCORD_WEBHOOK_URL":"https://discord.com/api/webhooks/123/fixture"}
+        with patch.dict(a.ENV,env,clear=True), patch("builtins.print"), patch.object(a,"request",side_effect=[
+            {"ok":True,"result":{"id":1}}, {"ok":True,"result":{"type":"channel"}},
+            {"ok":True,"result":{"status":"administrator","can_post_messages":True}},
+            {"id":"1","channel_id":"2","type":1}]) as req:
+            a.main()
+            endpoints = [c.args[0] for c in req.call_args_list]
+            self.assertTrue(all("/sendMessage" not in url and "deliveries.json" not in url for url in endpoints))
+        with patch.dict(a.ENV,dict(env,OPERATION="test",PREVIEW="true"),clear=True), patch("builtins.print"), patch.object(a,"request") as req:
+            a.main()
+            req.assert_not_called()
+        for options in [dict(CONFIRM_TEST="false",RUN_ATTEMPT="1"),dict(CONFIRM_TEST="true",RUN_ATTEMPT="2")]:
+            with patch.dict(a.ENV,dict(env,OPERATION="test",PREVIEW="false",**options),clear=True), patch.object(a,"request") as req:
+                with self.assertRaises(ValueError):
+                    a.main()
+                req.assert_not_called()
+        with patch.dict(a.ENV,dict(env,OPERATION="test",PREVIEW="false",CONFIRM_TEST="true",RUN_ATTEMPT="1"),clear=True), patch("builtins.print"), patch.object(a,"request",side_effect=[
+            {"ok":True,"result":{"message_id":1}},{"id":"2"}]) as req:
+            a.main()
+            self.assertEqual(req.call_count,2)
+            self.assertEqual(req.call_args_list[0].args[1]["text"],a.TEST_TEXT)
+            self.assertEqual(req.call_args_list[1].args[1]["content"],a.TEST_TEXT)
+
+    def test_auto_disabled_missing_ledger_and_stats(self):
+        for env in [{"MODE":"schedule","PREVIEW":"false"},{"MODE":"schedule","PREVIEW":"false","PROMO_ENABLED":"true"}]:
+            with patch.dict(a.ENV,env,clear=True),patch.object(a,"releases",return_value=[self.r]),patch.object(a,"request",return_value=None) as req:
+                if "PROMO_ENABLED" in env:
+                    with self.assertRaises(a.LedgerError):
+                        a.main()
+                    self.assertEqual(req.call_count,1)
+                else:
+                    with self.assertRaises(ValueError):
+                        a.main()
+                    req.assert_not_called()
+        # Stats count all published installers incl. prerelease, never drafts.
+        items = [dict(self.r, prerelease=True),dict(self.r,draft=True)]
+        assets = [{"name":"x.EXE","download_count":7},{"name":"x.msi","download_count":2},{"name":"x.zip","download_count":99}]
+        with patch.object(a,"request",side_effect=[items,assets]),redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(stats.report(),9)
+            self.assertIn("Total | 7 | 2",out.getvalue())

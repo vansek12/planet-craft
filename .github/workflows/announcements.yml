@@ -9,39 +9,50 @@ on:
     - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
+      operation:
+        description: Preview/deliver release, check credentials, or synthetic test
+        type: choice
+        options: [release, check, test]
+        default: release
       dry_run:
-        description: Preview only
+        description: Preview only (never publish)
         type: boolean
         default: true
       tag:
-        description: Exact stable release tag (empty = latest)
+        description: Exact stable release tag (required for live release delivery)
         required: false
         type: string
       channel:
         type: choice
         description: Destination
         options: [both, telegram, discord]
+        default: both
       language:
         type: choice
         description: Message language
         options: [ru, en]
+        default: ru
+      confirm_test:
+        description: Explicitly authorize one synthetic test message per selected channel
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: planet-craft-announcements
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: >-
-      github.repository == 'vansek12/planet-craft' &&
-      (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.conclusion == 'success' &&
-         github.event.workflow_run.head_repository.full_name == github.repository &&
-         github.event.workflow_run.event == 'push')) &&
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
-      (github.event_name == 'workflow_dispatch' || vars.PROMO_ENABLED == 'true')
+  invalid_manual_request:
+    if: github.repository == 'vansek12/planet-craft' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.dry_run && ((inputs.operation == 'release' && inputs.tag == '') || (inputs.operation == 'test' && !inputs.confirm_test))
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "Live release requires an exact tag; synthetic test requires explicit confirmation."
+          exit 1
+  preview:
+    if: github.repository == 'vansek12/planet-craft' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run && inputs.operation != 'check'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -50,15 +61,90 @@ jobs:
           ref: main
           persist-credentials: false
       - run: python3 -B -m unittest discover -s promotion
-      - name: Preview or deliver
+      - name: Preview without channel credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: workflow_dispatch
+          OPERATION: ${{ inputs.operation }}
+          TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
+          LANGUAGE: ${{ inputs.language }}
+          PREVIEW: "true"
+        run: python3 -B promotion/announce.py
+  check:
+    if: github.repository == 'vansek12/planet-craft' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s promotion
+      - name: Check credentials and destination without posting
+        env:
+          MODE: workflow_dispatch
+          OPERATION: check
+          CHANNEL: ${{ inputs.channel }}
+          PREVIEW: "true"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -B promotion/announce.py
+  test:
+    if: github.repository == 'vansek12/planet-craft' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'test' && !inputs.dry_run && inputs.confirm_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s promotion
+      - name: Deliver explicitly requested synthetic test
+        env:
+          MODE: workflow_dispatch
+          OPERATION: test
+          CHANNEL: ${{ inputs.channel }}
+          PREVIEW: "false"
+          CONFIRM_TEST: ${{ inputs.confirm_test }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 -B promotion/announce.py
+  publish:
+    if: >-
+      github.repository == 'vansek12/planet-craft' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.event == 'push')) &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' && inputs.operation == 'release' &&
+        !inputs.dry_run && inputs.tag != '') ||
+       (github.event_name != 'workflow_dispatch' && vars.PROMO_ENABLED == 'true'))
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s promotion
+      - name: Deliver releases with guarded journal
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ github.event_name }}
+          OPERATION: release
           TAG: ${{ inputs.tag }}
           CHANNEL: ${{ inputs.channel || vars.PROMO_CHANNEL || 'both' }}
           LANGUAGE: ${{ inputs.language || vars.PROMO_LANGUAGE || 'ru' }}
-          PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-          TELEGRAM_BOT_TOKEN: ${{ (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && secrets.TELEGRAM_BOT_TOKEN || '' }}
-          TELEGRAM_CHAT_ID: ${{ (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && secrets.TELEGRAM_CHAT_ID || '' }}
-          DISCORD_WEBHOOK_URL: ${{ (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && secrets.DISCORD_WEBHOOK_URL || '' }}
+          PREVIEW: "false"
+          PROMO_ENABLED: ${{ vars.PROMO_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python3 -B promotion/announce.py
