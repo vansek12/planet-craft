@@ -137,14 +137,14 @@
       "legalDataBody": "GitHub Pages hosts the site and GitHub Releases serves installers. The launcher contacts the respective services for updates, catalogue access and sign-in. Ely.by is used when you select that sign-in option. A Planet Craft account and a game profile serve different purposes.",
       "legalShare": "Shared packs exchange mods, resource packs and shaders, including disabled files, between members. Personal worlds and settings aren’t part of this exchange. Share invitations and codes only with the intended members.",
       "legalSupport": "Support receives your Telegram chat ID, ticket messages and references to submitted files. The service keeps ticket data for up to 30 days from creation. Erase tickets in the bot menu or with /forget and confirmation. Delete Telegram’s own message copies separately. Don’t send passwords, keys or unredacted logs.",
-      "legalContact": "Contact Planet Craft support about account data or a deletion request. Erasing tickets does not delete your account or files on your computer.",
+      "legalContact": "For account data or deletion requests, contact Planet Craft support or use the project email at the bottom of this page. Erasing tickets does not delete your account or files on your computer.",
       "legalGame": "Minecraft EULA",
       "legalGithub": "GitHub privacy notice",
       "legalTelegram": "Telegram privacy notice",
       "legalEly": "Ely.by",
       "legalPrivacyHead": "Website and launcher data",
       "legalSupportHead": "Support and deletion",
-      "legalOfficial": "Planet Craft is an independent project. The project repository is maintained by vansek12.",
+      "legalOfficial": "Planet Craft is an independent project. The repository is maintained by vansek12. Project email:",
       "interfaceNote": "These are real Planet Craft screens. Individual controls may differ in the published release."
     },
     "ru": {
@@ -283,14 +283,14 @@
       "legalDataBody": "Сайт размещён на GitHub Pages; установщики скачиваются с GitHub Releases. Для загрузки обновлений, каталога и входа лаунчер обращается к соответствующим сервисам. Ely.by применяется только при выборе этого способа входа. У аккаунта Planet Craft и игровых профилей разное назначение.",
       "legalShare": "При совместном доступе участники обмениваются составом сборки: модами, ресурспаками и шейдерами, в том числе отключёнными. Личные миры и настройки не входят в этот обмен. Отправляй приглашения и коды только нужным участникам.",
       "legalSupport": "Поддержка получает ID чата Telegram, текст обращения и ссылки на отправленные файлы. Сервис хранит данные обращения до 30 дней от его создания. Удалить обращения можно в меню бота или командой /forget с подтверждением. Копии сообщений в Telegram удаляются отдельно. Пароли, ключи и неочищенные логи отправлять не нужно.",
-      "legalContact": "По вопросам данных аккаунта и запросам на удаление обратись в поддержку Planet Craft. Удаление обращений не удаляет аккаунт или файлы на компьютере.",
+      "legalContact": "По вопросам данных аккаунта и запросам на удаление напиши в поддержку Planet Craft или на почту проекта, указанную внизу страницы. Удаление обращений не удаляет аккаунт или файлы на компьютере.",
       "legalGame": "Условия Minecraft",
       "legalGithub": "Политика GitHub",
       "legalTelegram": "Политика Telegram",
       "legalEly": "Ely.by",
       "legalPrivacyHead": "Данные сайта и лаунчера",
       "legalSupportHead": "Обращения и удаление",
-      "legalOfficial": "Независимый проект Planet Craft. Репозиторий ведёт vansek12.",
+      "legalOfficial": "Независимый проект Planet Craft. Репозиторий ведёт vansek12. Электронная почта проекта:",
       "interfaceNote": "На снимках показан интерфейс Planet Craft. Отдельные элементы в опубликованной версии могут отличаться."
     }
   },

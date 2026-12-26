@@ -41,6 +41,7 @@
 
 - [Системные требования](https://vansek12.github.io/planet-craft/#requirements) · [Частые вопросы](https://vansek12.github.io/planet-craft/#faq) · [Демонстрация тем](https://vansek12.github.io/planet-craft/#themes).
 - [История версий и файлы для скачивания](https://github.com/vansek12/planet-craft/releases).
+- [Электронная почта проекта](https://vansek12.github.io/planet-craft/#project-contact) для прямой связи без Telegram и GitHub.
 - [Сообщить об ошибке](https://github.com/vansek12/planet-craft/issues): укажите версии лаунчера и Minecraft, загрузчик и шаги для повторения. Не прикладывайте токены, пароли и личные данные.
 
 [![Скачивания установщиков Windows](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvansek12%2Fplanet-craft%2Fmain%2Fassets%2Finstaller-downloads.json&style=flat-square&color=454545&labelColor=242424)](assets/installer-downloads.json)
@@ -70,5 +71,7 @@ npm --prefix frontend run build
 3. To collaborate, sign in to Planet Craft under **Friends** and invite a friend to the pack. The owner chooses who can publish updates. Only mods, resource packs and shaders are shared; saves and personal settings stay local.
 
 [English website](https://vansek12.github.io/planet-craft/en/) · [System requirements](https://vansek12.github.io/planet-craft/en/#requirements) · [FAQ](https://vansek12.github.io/planet-craft/en/#faq) · [Release history](https://github.com/vansek12/planet-craft/releases)
+
+[Project email](https://vansek12.github.io/planet-craft/en/#project-contact) for direct contact without Telegram or GitHub.
 
 Planet Craft is an independent project. It is not affiliated with Mojang Studios or Microsoft.

@@ -26,6 +26,15 @@ def attr(doc,key):
     return html.unescape(m[1])
 def media(path):
     return re.fullmatch(r'media/(?:[\w-]+/)*[\w-][\w.-]*\.(?:webp|png|jpe?g|avif|ico)',path,re.ASCII) and ".." not in path
+def valid_email(value):
+    # Public contact only; disallow headers, URI parameters and HTML markup.
+    if not isinstance(value, str) or len(value) > 254 or value.count("@") != 1:
+        return False
+    local, domain = value.split("@")
+    labels = domain.split(".")
+    return bool(1 <= len(local) <= 64 and re.fullmatch(r"[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*", local)
+                and len(labels)>1 and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x) for x in labels)
+                and re.fullmatch(r"[A-Za-z]{2,63}", labels[-1]))
 def read_cfg():
     cfg=load("brand.json")
     for k in ("name","site","repository","support","logo","favicon"):
@@ -35,6 +44,8 @@ def read_cfg():
             and valid_url(cfg["site"],root=True) and valid_url(cfg["support"])
             and all(media(cfg[k]) and (ROOT/cfg[k]).is_file() for k in ("logo","favicon"))):
         raise ValueError("Use a plain name, HTTPS site/support, GitHub owner/repo and actual local image files.")
+    if not valid_email(cfg.get("projectEmail")):
+        raise ValueError("Set projectEmail to a plain public project mailbox (no mailto: or parameters).")
     return cfg
 def apply(args):
     brand=read_cfg()
@@ -64,6 +75,10 @@ def apply(args):
         # Only the owner's brand-controlled locations, not arbitrary confirmation files.
         archived_news=re.search(r'<!-- APANEL:NEWS:START -->.*?<!-- APANEL:NEWS:END -->',s,re.S)
         s=links(s)
+        mailbox=escaped(brand["projectEmail"])
+        s,count=re.subn(r'<a data-project-email href="mailto:[^"]*">[^<]*</a>',
+                        lambda _:f'<a data-project-email href="mailto:{mailbox}">{mailbox}</a>',s)
+        if count!=2: raise ValueError("Missing or duplicate public contact slot in "+fn)
         if previous["name"]!=brand["name"]: s=s.replace(escaped(previous["name"]),escaped(brand["name"]))
         for key in ("name","site","repository","support","logo","favicon"):
             attrkey={"name":"brand"}.get(key,key)
