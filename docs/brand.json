@@ -1,0 +1,14 @@
+{
+  "name": "Planet Craft",
+  "site": "https://vansek12.github.io/planet-craft/",
+  "repository": "vansek12/planet-craft",
+  "support": "https://planet-craft.onrender.com/api/support/link",
+  "logo": "media/mark.webp",
+  "favicon": "media/mark.webp",
+  "metadataSource": {
+    "file": "site-content.json",
+    "title": "locales.{ru,en}.seoTitle",
+    "description": "locales.{ru,en}.seoDescription",
+    "socialImage": "images.hero"
+  }
+}
