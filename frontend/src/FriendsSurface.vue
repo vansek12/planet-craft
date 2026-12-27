@@ -9,8 +9,8 @@ import './friendsSurface.css'
 import {reconcileMotionRows,disposeMotionContainer} from './interactionMotion.js'
 
 const p=defineProps({state:{type:Object,required:true},status:{type:String,required:true},t:{type:Function,required:true},lang:String,
-  draft:{type:String,default:''},username:String,handle:String,profileOpen:Boolean,serverOnline:Number,shareBusy:Boolean,displayName:Function,avatar:Function,elySkin:Function,relative:Function,loaderName:Function})
-const emit=defineEmits(['update:draft','back','profile','copy','settings','account','request','add','import','dismissShare'])
+  sentRequest:String,draft:{type:String,default:''},username:String,handle:String,profileOpen:Boolean,serverOnline:Number,shareBusy:Boolean,requestsEnabled:{type:Boolean,default:true},sharesEnabled:{type:Boolean,default:true},displayName:Function,avatar:Function,elySkin:Function,relative:Function,loaderName:Function})
+const emit=defineEmits(['update:draft','back','profile','copy','settings','account','request','add','import','dismissShare','refreshFeatures'])
 const txt=(ru,en)=>p.lang==='ru'?ru:en
 const bindings=inject(hotkeyContext,ref(null))
 const listEl=ref(null);
@@ -48,6 +48,7 @@ function move(step,origin){
   if(el){el.focus({preventScroll:true});el.scrollIntoView({block:'nearest'})}
 }
 function toggleAdd(){
+ if(!p.requestsEnabled)return;
   if(!connected.value)return
   adding.value=!adding.value;menuRow.value=''
   if(adding.value){if(!p.draft && query.value.trim())emit('update:draft',query.value.trim());nextTick(()=>addField.value?.focus())}
@@ -89,24 +90,29 @@ onMounted(()=>{if(!document.querySelector('.modal-back,[aria-modal=true]'))field
   <section ref="root" class="friends-stage" :data-friends-status="status" :inert="profileOpen" :aria-label="t('friendsTitle')" @keydown="key">
     <header class="friends-head" data-tauri-drag-region>
       <button type="button" class="friends-icon friends-back" :aria-label="txt('Назад','Back')" :title="txt('Назад','Back')" @click="emit('back')"><ArrowLeft :size="17"/></button>
-      <input ref="field" v-model="query" type="search" class="friends-search" autocomplete="off" spellcheck="false" :aria-label="txt('Поиск друзей','Search friends')" :placeholder="txt('Найти друга…','Search friends…')">
-      <button v-if="connected" ref="addButton" type="button" class="friends-button friends-add" :aria-label="txt('Добавить друга','Add friend')" :aria-expanded="adding" @click="toggleAdd"><UserPlus :size="15"/><span>{{ txt('Добавить друга','Add friend') }}</span></button>
+      <div class="friends-field">
+        <span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>
+        <input ref="field" v-model="query" type="search" class="friends-search" autocomplete="off" spellcheck="false" :aria-label="txt('Поиск друзей','Search friends')" :placeholder="txt('Найти друга…','Search friends…')">
+      </div>
+      <button v-if="connected" ref="addButton" type="button" class="friends-button friends-add" :disabled="!requestsEnabled" :title="!requestsEnabled?t('remoteFeatureUnavailable'):''" :aria-label="txt('Добавить друга','Add friend')" :aria-expanded="adding" @click="toggleAdd"><UserPlus :size="15"/><span>{{ txt('Добавить друга','Add friend') }}</span></button>
     </header>
-    <form v-if="adding && connected" class="friends-add-form" @submit.prevent="draft.trim()&&emit('add')">
-      <label for="friends-add-handle">{{ txt('Логин друга','Friend’s login') }}</label>
+    <form v-if="adding && connected && requestsEnabled" class="friends-add-form" @submit.prevent="draft.trim()&&emit('add')">
+      <label for="friends-add-handle">{{ txt('Логин Planet Craft','Planet Craft login') }}</label>
       <input ref="addField" id="friends-add-handle" :value="draft" :placeholder="t('friendAddPh')" autocomplete="off" spellcheck="false" @input="emit('update:draft',$event.target.value)">
       <button class="friends-button" type="submit" :disabled="!login(draft)">{{ txt('Отправить заявку','Send request') }}</button>
       <button class="friends-icon" type="button" :aria-label="t('cancel')" @click="closeAdd"><X :size="15"/></button>
     </form>
     <div ref="listEl" class="friends-list">
+      <div v-if="sentRequest&&connected" role="status" class="friends-notice">{{txt('Запрос отправлен','Request sent')}} · @{{sentRequest}}</div>
       <div v-if="info && (!empty || (status!=='auth_required' && status!=='off'))" class="friends-notice" role="status">
         <span>{{ info[0] }}</span><span v-if="info[1]">{{ info[1] }}</span>
       </div>
+      <div v-if="!requestsEnabled||!sharesEnabled" class="friends-notice" role="status"><span>{{t('remoteFeatureUnavailable')}}</span><button type="button" class="friends-button" @click="emit('refreshFeatures')">{{t('remoteFeatureRefresh')}}</button></div>
       <section v-if="requests.length" class="friends-section">
         <h2>{{ txt('Заявки в друзья','Friend requests') }}</h2>
         <div v-for="r in requests" :key="r" :data-motion-key="'request:'+r" class="friends-item friends-incoming">
           <UserPlus class="friends-small-mark" :size="17"/><div class="friends-name"><strong>{{ displayName(r) }}</strong><small>{{ r }}</small></div>
-          <button type="button" class="friends-button" :aria-label="txt('Принять заявку от ','Accept request from ')+r" @click="emit('request','accept',r)"><Check :size="14"/>{{ txt('Принять','Accept') }}</button>
+          <button type="button" class="friends-button" :disabled="!requestsEnabled" :title="!requestsEnabled?t('remoteFeatureUnavailable'):''" :aria-label="txt('Принять заявку от ','Accept request from ')+r" @click="emit('request','accept',r)"><Check :size="14"/>{{ txt('Принять','Accept') }}</button>
           <button type="button" class="friends-icon" :aria-label="txt('Отклонить заявку от ','Decline request from ')+r" @click="emit('request','decline',r)"><X :size="14"/></button>
         </div>
       </section>
@@ -136,7 +142,7 @@ onMounted(()=>{if(!document.querySelector('.modal-back,[aria-modal=true]'))field
       </section>
       <div v-if="empty" class="friends-empty">
         <Users :size="24" aria-hidden="true"/>
-        <h2>{{ (status==='auth_required'||status==='off') ? info[0] : query.trim() ? txt('Совпадений нет','No matches') : connected ? txt('Пока нет друзей','No friends yet') : txt('Список друзей недоступен','Friends list unavailable') }}</h2>
+        <h2>{{ (status==='auth_required'||status==='off') ? info[0] : query.trim() ? txt('Совпадений нет','No matches') : connected ? txt('Пока нет друзей','No friends yet') : txt('Нет связи с сервисом','Service unavailable') }}</h2>
         <p v-if="status==='auth_required'||status==='off'">{{ info[1] }}</p>
         <p v-else-if="connected&&!query.trim()">{{ txt('Добавьте друга по логину Planet Craft.','Add a friend by their Planet Craft login.') }}</p>
         <button v-if="status==='auth_required'||status==='off'" type="button" class="friends-button" @click="emit('settings')">{{ status==='auth_required'?t('pcAuthOpenBtn'):t('settingsTitle') }}</button>

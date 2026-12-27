@@ -57,45 +57,62 @@ export const effectScalar=value=>Number.isFinite(Number(value))&&Number(value)>0
 export const ditherAmplitude=(intensity=1)=>.3*Math.sqrt(effectScalar(intensity))
 export const cardIntensity=(light,intensity=1)=>clamp(mix(.46,.28,clamp(light))*effectScalar(intensity),0,.69)
 
-export function halftonePolicy({enabled=true,visible=true,intersecting=true,hidden=false,paused=false,effectsPaused=false,motion='full',reduced=false,forced=false,staticOnly=false,level='normal'}={}){
+export function halftonePolicy({enabled=true,visible=true,intersecting=true,hidden=false,paused=false,effectsPaused=false,motion='full',reduced=false,forced=false,staticOnly=false}={}){
  const paint=enabled&&visible&&intersecting&&!hidden&&!paused&&!forced
- return {paint,animate:paint&&!effectsPaused&&motion==='full'&&!reduced&&!staticOnly,fps:level==='max'?30:24}
+ return {paint,animate:paint&&!effectsPaused&&motion==='full'&&!reduced&&!staticOnly,fps:60}
 }
 // A single coalesced frame scheduler. setPolicy() cancels pending frame work
 // on invisibility and pauses the clock; static mode draws only when invalidated.
 export function createHalftoneLoop({request,cancel,draw,now,wait,clearWait}){
- let id=null,wake=null,policy={paint:false,animate:false,fps:24},dirty=true,last=null,dead=false
+ let id=null,wake=null,policy={paint:false,animate:false,fps:60},dirty=true,last=null,deadline=null,dead=false
+ // A phase-locked deadline produces 60 real frames even at 75Hz (not one
+ // frame every other vblank). Monitor the actual display interval rather
+ // than relying on an OS timer close to the next 60/75Hz presentation.
+ let callbackStamp=null,refreshMs=16.667,probeFrames=0,timedFrame=false,paintCount=0
  const timed=typeof now==='function'&&typeof wait==='function'&&typeof clearWait==='function'
  const active=()=>!dead&&policy.paint&&(policy.animate||dirty)
  function stopPending(){
   if(id!==null)cancel(id);id=null
   if(wake!==null&&timed)clearWait(wake);wake=null
  }
- function queueFrame(){if(active()&&id===null)id=request(frame)}
+ function queueFrame(fromTimer=false){if(active()&&id===null){timedFrame=fromTimer;id=request(frame)}}
  function schedule(){
   if(!active()||id!==null||wake!==null)return
-  // The card paints at its established 24/30 FPS. Do not wake JS at every
-  // 60/120/240 Hz vertical blank just to skip a frame. A short lead keeps
-  // the *same* RAF-based presentation deadline; timers never paint.
-  const gap=timed&&policy.animate&&last!==null?last+1000/policy.fps-now()-8:0
-  if(gap>3)wake=wait(()=>{wake=null;queueFrame()},gap)
+  // At 60/75/120Hz, RAF is the presentation clock, not a coarse native
+  // timer. At higher refreshes wake shortly before the next deadline, with
+  // periodic direct probes for displays whose refresh rate has changed.
+  const gap=timed&&policy.animate&&deadline!==null&&probeFrames>=4&&refreshMs<8&&paintCount%20!==0
+   ?deadline-now()-refreshMs-2:0
+  if(gap>3)wake=wait(()=>{wake=null;queueFrame(true)},gap)
   else queueFrame()
  }
  function frame(stamp){
   id=null
   if(dead||!policy.paint)return
-  const gap=last===null?Infinity:stamp-last
-  if(last===null||!policy.animate&&dirty||policy.animate&&gap>=1000/policy.fps-.7){
+  if(!timedFrame&&callbackStamp!==null){
+   const interval=stamp-callbackStamp
+   if(interval>=2&&interval<=35){
+    refreshMs=probeFrames===0?interval:refreshMs+(interval-refreshMs)*.4
+    probeFrames=Math.min(8,probeFrames+1)
+   }
+  }
+  callbackStamp=stamp
+  const gap=last===null?Infinity:stamp-last,period=1000/policy.fps
+  if(last===null||!policy.animate&&dirty||policy.animate&&(deadline===null||stamp>=deadline-.7)){
    const elapsed=policy.animate&&Number.isFinite(gap)?clamp(gap/1000,0,.1):0
-   last=stamp;dirty=false;draw(elapsed,policy.animate)
+   // Advance the deadline on its original phase, not on the delayed actual
+   // presentation. Missed intervals are discarded; never catch up by
+   // submitting multiple GPU frames or exaggerating measured FPS.
+   deadline=deadline===null?stamp+period:deadline+Math.max(1,Math.floor((stamp-deadline+.7)/period)+1)*period
+   last=stamp;dirty=false;paintCount++;draw(elapsed,policy.animate)
   }
   schedule()
  }
  return {
   setPolicy(next){
    const previous=policy;policy=next
-   if(previous.paint!==next.paint||previous.animate!==next.animate){stopPending();last=null;dirty=true}
-   else if(previous.fps!==next.fps)stopPending()
+   if(previous.paint!==next.paint||previous.animate!==next.animate){stopPending();last=deadline=callbackStamp=null;probeFrames=0;paintCount=0;dirty=true}
+   else if(previous.fps!==next.fps){stopPending();deadline=null}
    if(!next.paint||!next.animate&&!dirty)stopPending()
    schedule()
   },

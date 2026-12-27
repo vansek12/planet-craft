@@ -39,7 +39,7 @@ function esc(el=d.activeElement){el.dispatchEvent(new KeyboardEvent('keydown',{k
 const modal=()=>all('.modal-back:not(.modal-leave-active)').filter(shown).at(-1);
 const seeded=[{id:'fixture-a',name:'Fixture Alpine',loader:'fabric',version:'1.20.1',created:1,lastPlayed:120,installedFiles:{'initial-fixture':'initial.jar'},installedTypes:{'initial-fixture':'mod'}},{id:'fixture-b',name:'Fixture Birch',loader:'forge',version:'1.20.1',created:2,lastPlayed:null,installedFiles:{},installedTypes:{}}];
 const initial={settings:{onboarded:true,lang:'en',theme:'dark',motion:'off',discordRpc:false,pcAccountV2:true,warnThirdParty:true,skipMinorConfirm:false,lastSeenAppVersion:'1.0.0',glassReduceTransparency:true},instances:seeded,selectedId:'fixture-a',servers:[]};
-if(homeProbe)initial.settings.homeActionMenuMode='classic';
+if(homeProbe||compactProbe)initial.settings.homeActionMenuMode='classic';
 if(compactProbe||homeProbe)Object.assign(initial.settings,{lang:params.get('lang')||'en',uiScale:Number(params.get('scale'))||100,glassReduceTransparency:false}); let snapshot=structuredClone(initial),saved=[],calls=[],unknown=[],blockedNet=[],listeners=new Map(),files=new Map(),catalogFiles=new Map(),imports=new Map();
 const key=(id,kind='mods')=>'instances/'+id+'/'+kind;
 files.set(key('fixture-a'),[{file_name:'initial.jar',enabled:true,size:12}]);catalogFiles.set('fixture-a',{'initial-fixture':'initial.jar'});
@@ -97,16 +97,22 @@ async function invoke(command,arg={},opts){
  const a=record(command,arg,opts);
  if(perfFixture&&Object.hasOwn(perfFixture,command))return perfFixture[command](a);
  switch(command){
+ case 'open_url':need(homeProbe&&Object.keys(a).length===1&&a.url==='https://planet-craft.onrender.com/api/support/link','only the fixed support URL may be requested; never open a real browser');return null;
  case 'load_launcher_data':return JSON.stringify(snapshot);
  case 'inspect_live_pack_source':if(livePackBackend)return livePackBackend.inspect(a);throw Error('Fixture refuses live pack source');
  case 'publish_live_pack':if(livePackBackend)return livePackBackend.publish(a);throw Error('Fixture refuses live publication');
  case 'apply_live_pack':if(livePackBackend)return livePackBackend.apply(a);throw Error('Fixture refuses live apply');
  case 'save_launcher_data':snapshot=JSON.parse(a.json);saved.push(structuredClone(snapshot));state.saveCount++;return null;
- case 'get_mc_versions':return [{id:'1.20.1',kind:'release'},{id:'1.19.4',kind:'release'}];
+ case 'get_mc_versions':if(params.has('ux')){
+   if(state.noVersions)throw Error('offline: https://fixture.invalid/token');
+   return {versions:[{id:'1.20.1',kind:'release'}],manifest_cached_at:1735689600,loader_cached_at:null};
+ }return [{id:'1.20.1',kind:'release'},{id:'1.19.4',kind:'release'}];
  case 'get_tags':return a.kind==='game_version'?[{version:'1.20.1',version_type:'release'},{version:'1.19.4',version_type:'release'}]:a.kind==='loader'?[{name:'fabric'},{name:'forge'}]:[];
  case 'physical_memory_mb':return 16384; case 'get_storage_stats':return {base_dir:'Fixture',instances_bytes:4294967296,saves_bytes:524288,versions_bytes:31457280,assets_bytes:419430400,libraries_bytes:52428800,runtime_bytes:100000000,cache_bytes:1000000,logs_bytes:80000,other_bytes:20000,total_bytes:4900000000,downloaded_versions:[{id:'1.20.1',size_bytes:31457280,modified_ms:0}],instance_folders:snapshot.instances.map(i=>({id:i.id,name:i.name,size_bytes:128000000,orphaned:false}))};
  case 'get_launch_on_boot':return false;
  case 'set_download_bandwidth':return null;
+ case 'get_remote_features':return {available:true,revisions:{social:1,packs:1},flags:{socialRegistrations:true,friendRequests:true,legacyShares:true,packCreation:true,packJoin:true,packWrites:true}};
+ case 'report_launcher_start':return snapshot.settings.telemetryLauncherStarts===true;
  case 'get_main_window_activity':return {visible:true,minimized:false,maximized:false,focused:true,presented:true,eventDriven:true};
  case 'check_java':return 'Java 17';
  case 'check_app_update':return params.has('launcherUpdate')?structuredClone(state.updateCheck||{revision:1,update:null}):null;
@@ -114,7 +120,8 @@ async function invoke(command,arg={},opts){
  case 'install_app_update':if(!params.has('launcherUpdate'))throw Error('Real install forbidden');state.installPendingMarker=JSON.parse(localStorage.getItem('mcl.pendingChangelog')||'null');if(state.installFail)throw Error('fixture installer failed');return null;
  case 'set_window_material':return 'opaque';
  case 'set_window_icon':case 'set_main_window_mode':case 'set_command_content_height':case 'clear_discord_presence':case 'set_discord_presence':return null;
- case 'list_worlds':return [{folder:'Fixture World',size_bytes:64,modified_ms:0,icon_url:''}];
+ case 'launch_instance':if(params.has('ux'))return new Promise(resolve=>state.pendingSession={resolve,...a});throw Error('Real Minecraft forbidden');
+ case 'list_worlds':if(state.worldLink)throw Error('Linked path: C:\\Users\\Fixture\\saves');return [{folder:'Fixture World',size_bytes:64,modified_ms:0,icon_url:''}];
  case 'list_screenshots':return [{name:'fixture.png',data_url:'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2236%22%3E%3Crect width=%2264%22 height=%2236%22 fill=%22teal%22/%3E%3C/svg%3E'}];
  case 'list_content':if(state.listDelay)await delay(state.listDelay);if(state.listOffline)throw Error('fixture read offline');return structuredClone(files.get(a.folder)||[]);
  case 'scan_installed_content':{const detected=catalogFiles.get(a.instanceId)||{};const existing_files=[...files.entries()].filter(([f])=>f.startsWith('instances/'+a.instanceId+'/')).flatMap(([,r])=>r.map(x=>x.file_name));return {detected:structuredClone(detected),existing_files}}
@@ -138,6 +145,7 @@ async function invoke(command,arg={},opts){
  case 'delete_instance_dir':need(/^i[a-z0-9]+$/.test(a.instanceId),'only created fixture deletion');for(const f of files.keys())if(f.startsWith('instances/'+a.instanceId+'/'))files.delete(f);catalogFiles.delete(a.instanceId);return null;
  case 'begin_local_input':imports.set(a.id,{meta:a.meta,received:0});return null;
  case 'append_local_input':{const item=imports.get(a.id);need(item&&Number(a.offset)===item.received,'stream chunk owner and offset');item.received+=a.size;return null}
+ case 'preview_local_pack':return {name:'Fixture Local Pack',version:'1.20.1',loader:'fabric',files:1,existing:[]};
  case 'finish_local_input':{const item=imports.get(a.id);need(item&&item.received===item.meta.size,'stream complete exact bytes');imports.delete(a.id);return {name:'Fixture Local Pack',version:'1.20.1',loader:'fabric',files_count:1,overrides_count:0}}
  case 'cancel_local_input':imports.delete(a.id);return true;
  case 'install_modpack':return new Promise((resolve,reject)=>{state.packPending={resolve,reject,args:a};setTimeout(()=>send('mc-progress',{task_id:a.taskId,stage:'modpack',done:1,total:4,bytes_done:12,bytes_total:48}),30)});
@@ -172,6 +180,58 @@ try{
  app=createApp(App);app.config.errorHandler=(e,_,info)=>errors.push(info+': '+String(e));app.mount('#app');
  await wait(()=>visible('.cmd-row.home-quick'),'App hydrated');
  check(unknown.length===0,'startup used only allowlisted fixture IPC');
+ if(params.has('ux')){
+  stage='Session outcomes';state.depMissing=false;
+  await click(await wait(()=>visible('.resume-play'),'resume play'));
+  const first=await wait(()=>state.pendingSession,'launch request');
+  const op={id:first.instanceId,operation:first.operation};
+  send('mc-state',{...op,phase:'running'});
+  send('mc-log',{...op,line:'[main/WARN] java.lang.NoClassDefFoundError: example/Absent'});
+  await click(await wait(()=>visible('.ux-details'),'session details'));
+  await wait(()=>visible('.instance-log-viewer'),'log screen');
+  first.resolve({phase:'exited',started:Date.now(),elapsed:4000});
+  await wait(()=>text(q('.ux-status')).includes('Game finished'),'successful exit');
+  check(!q('.crash-banner')&&text(q('.ux-status')).includes('Warnings · 1'),'successful exit with diagnostics stays successful');
+  check(text(q('.instance-log-viewer')).includes('NoClassDefFoundError'),'log retained');
+  state.pendingSession=null;
+  await click(q('.inst-header .pc-chromatic-play'));
+  const second=await wait(()=>state.pendingSession,'second session');
+  send('mc-state',{...op,phase:'failed'});send('mc-log',{...op,line:'ERROR: delayed event'});
+  send('mc-state',{id:second.instanceId,operation:second.operation,phase:'running'});
+  await delay(110);
+  check(!text(q('.instance-log-viewer')).includes('delayed event')&&!q('.crash-banner'),'stale operation ignored');
+  second.resolve({phase:'failed',error:'JAVA_EXIT:1',started:Date.now(),elapsed:15});
+  await wait(()=>text(q('.ux-status')).includes('Game exited with an error'),'real failed session');
+  stage='Session history';
+  await click(await wait(()=>visible('[data-open-tasks]'),'tasks button'));
+  const success=await wait(()=>all('[data-task-history]').find(row=>text(row).includes('Game finished')),'previous successful session');
+  await click(success.querySelector('.ts-button'));
+  await wait(()=>text(q('.ux-status')).includes('Game finished'),'previous outcome');
+  check(text(q('.instance-log-viewer')).includes('NoClassDefFoundError')&&!q('.crash-banner'),'history uses the matching log');
+  await click(button('.tabs button','Content'));
+  await click(button('.tabs button','Logs'));
+  await wait(()=>text(q('.ux-status')).includes('Game exited with an error'),'current session after switching tabs');
+  check(!text(q('.instance-log-viewer')).includes('NoClassDefFoundError'),'current log is independent of historical session');
+  stage='Independent world and screenshot reads';state.worldLink=true;
+  await click(button('.tabs button','Worlds'));
+  await wait(()=>visible('.instance-read-error'),'link diagnosis');
+  check(text(q('.instance-read-error')).includes('link')&&!text(q('.toasts')).includes('Fixture'),'local error only');
+  check(!!q('.instance-media img'),'screenshots survive worlds error');
+  state.worldLink=false;
+  await click(q('.instance-read-error button'));await wait(()=>visible('.world-card'),'world retry');
+  stage='Version sources';state.noVersions=true;
+  await createMenu();await click(button('.create-opt','Standard Minecraft'));
+  await wait(()=>visible('.pc-create-panel .ux-status button'),'offline retry');
+  const name=q('.pc-create-panel .field input');input(name,'Keep this name');
+  check(q('.ux-pinned .brand').disabled,'no unverified version');
+  state.noVersions=false;await click(q('.pc-create-panel .ux-status button'));
+  await wait(()=>text(q('.pc-create-panel .ux-status')).includes('Saved list'),'saved versions');
+  check(name.value==='Keep this name'&&!q('.ux-pinned .brand').disabled,'retry retains input and uses cache');
+  const box=q('.ux-pinned .brand').getBoundingClientRect();
+  check(box.top>=0&&box.bottom<=innerHeight&&box.right<=innerWidth,'Create stays visible at '+innerWidth+' × '+innerHeight);
+  check(!unknown.length&&!errors.length&&!blockedNet.length,'no unexpected IPC, external network or render errors');
+  d.body.dataset.result=failures.length?'fail':'pass';summary.textContent=JSON.stringify({assertions:count,failures,unknown,errors,size:[innerWidth,innerHeight]});throw Error('__STARTUP_PERF_DONE__');
+ }
  if(livePackBackend){
   stage='Shared pack controls';const remount=async()=>{app.unmount();await nextTick();app=createApp(App);app.config.errorHandler=(e,_,info)=>errors.push(info+': '+String(e));app.mount('#app');await wait(()=>visible('.cmd-row.home-quick'),'App restored from fixture snapshot')};const result=await verifyLivePack({q,all,visible,button,check,wait,delay,click,manage,options,esc,countOf,getSnapshot:()=>snapshot,backend:livePackBackend,errors,unknown,blockedNet,remount,modeOnly:params.has('liveModeProbe')});d.body.dataset.result=failures.length?'fail':'pass';summary.textContent=JSON.stringify({...result,assertions:count,failures});throw Error('__STARTUP_PERF_DONE__');
  }
@@ -360,8 +420,8 @@ try{
  state.nextExport='success';await click(button('.instance-page button','Export .mrpack'));await wait(()=>toast('Saved "fixture-export.mrpack"'),'export receipt success');check(last('export_mrpack').instanceId===created.id&&last('export_mrpack').name===created.name,'export bound exact created instance');
  const del=countOf('delete_instance_dir');await click(button('.instance-page button','Delete instance'));await wait(()=>modal(),'delete confirm');await click(button('.modal button','Cancel',modal()));await wait(()=>!modal(),'delete cancelled');check(countOf('delete_instance_dir')===del,'cancel delete no write');await click(button('.instance-page button','Delete instance'));await wait(()=>modal(),'delete confirm');await click(button('.modal button','Delete',modal()));await wait(()=>visible('.lib-frame'),'delete recovery library');await delay(240);check(last('delete_instance_dir').instanceId===created.id&&!snapshot.instances.some(i=>i.id===created.id)&&snapshot.instances.some(i=>i.id==='fixture-a'),'only created target deleted, other fixture preserved');
  stage='Import folder and local mrpack';
- await createMenu();await click(button('.create-opt','Import instance'));await wait(()=>modal()?.querySelectorAll('input.input').length>=2,'folder import form');const inputs=all('.pc-create-panel input.input');input(inputs[0],'C:\\Fixture\\ImportedSource');input(inputs[1],'Fixture Imported');await click(button('.pc-create-panel button','Import'));await wait(()=>text(q('.inst-header h1'))==='Fixture Imported','folder imported');await delay(240);const imported=snapshot.instances.find(i=>i.name==='Fixture Imported');check(last('import_instance_from_dir').sourcePath==='C:\\Fixture\\ImportedSource'&&last('import_instance_from_dir').instanceId===imported?.id,'folder import exact source and new ID');
- await createMenu();const begin=countOf('begin_local_input');await writeFileInput('fixture-denied.mrpack');await wait(()=>visible('.safety-layer'),'third-party warning');await click(button('.safety-layer button','Cancel'));await wait(()=>!visible('.safety-layer'),'warning canceled');check(countOf('begin_local_input')===begin,'warning cancel no native file transfer');await writeFileInput('fixture-local.mrpack');await wait(()=>visible('.safety-layer'),'warning reopened');await click(button('.safety-layer button','Import'));await wait(()=>text(q('.inst-header h1'))==='Fixture Local Pack','local pack imported');check(countOf('begin_local_input')===begin+1&&last('begin_local_input').meta.size===32&&last('append_local_input').size===32&&imports.size===0,'stream import exact byte count and cleaned transfer');
+ await createMenu();await click(button('.create-opt','Import instance'));await wait(()=>modal()?.querySelectorAll('input.input').length>=2,'folder import form');const inputs=all('.pc-create-panel input.input');input(inputs[0],'C:\\Fixture\\ImportedSource');input(inputs[1],'Fixture Imported');await click(button('.pc-create-panel button','Import'));await wait(()=>text(q('.safety-layer')).includes('Fixture Imported'),'folder preview');await click(button('.safety-layer button','Import'));await wait(()=>text(q('.inst-header h1'))==='Fixture Imported','folder imported');await delay(240);const imported=snapshot.instances.find(i=>i.name==='Fixture Imported');check(last('import_instance_from_dir').sourcePath==='C:\\Fixture\\ImportedSource'&&last('import_instance_from_dir').instanceId===imported?.id,'folder import exact source and new ID');
+ await createMenu();const begin=countOf('begin_local_input');await writeFileInput('fixture-denied.mrpack');await wait(()=>visible('.safety-layer'),'third-party warning');await click(button('.safety-layer button','Cancel'));await wait(()=>!visible('.safety-layer'),'warning canceled');check(countOf('begin_local_input')===begin,'warning cancel no native file transfer');await writeFileInput('fixture-local.mrpack');await wait(()=>visible('.safety-layer'),'warning reopened');await click(button('.safety-layer button','Import'));await wait(()=>text(q('.safety-layer')).includes('Fixture Local Pack'),'local pack preview');check(countOf('finish_local_input')===0&&text(q('.safety-layer')).includes('1.20.1'),'review before applying files');await click(button('.safety-layer button','Import'));await wait(()=>text(q('.inst-header h1'))==='Fixture Local Pack','local pack imported');check(countOf('begin_local_input')===begin+1&&last('begin_local_input').meta.size===32&&last('append_local_input').size===32&&imports.size===0,'stream import exact byte count and cleaned transfer');
  stage='Modpack install cancellation';
  await createMenu();await click(button('.create-opt','Start from a mod or modpack'));await wait(()=>visible('.cat-stage:not(.project-stage)'),'pack catalog');await selectHit('Pack Fixture');await click(q('.ws-install-action'));await wait(()=>modal()?.querySelector('.mp-dest-opt'),'modpack destination modal');await click(button('.mp-dest-opt','Create new instance',modal()));await click(await wait(()=>{const b=button('.modal button','Add to instance',modal());return b&&!b.disabled?b:null},'version selected'));await wait(()=>state.packPending,'pending real install');const packId=state.packPending.args.instanceId,taskId=state.packPending.args.taskId;await delay(100);
  check(snapshot.instances.some(i=>i.id===packId&&i.installing)||text(q('.inst-header h1'))==='Pack Fixture','actual pending placeholder');await click(visible('[data-open-tasks]'));await wait(()=>visible('[data-task-operation]'),'task active');await click(need(all('[data-task-operation] button').find(b=>/Cancel/.test(b.getAttribute('aria-label')||b.title||b.textContent)),'cancel transfer button'));await wait(()=>state.packPending===null,'transfer cancellation settlement');await delay(260);

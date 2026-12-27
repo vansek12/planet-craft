@@ -14,7 +14,7 @@ const sections=computed(()=>[
 ])
 </script>
 <template>
-  <SettingsGroup v-for="section in sections" :key="section.key" :label="section.label" :reset-keys="[section.key+'ViewMode',section.key+'CardSize',section.key+'PaneWidth',section.key+'PaneVisible',section.key+'PanePinned']" show-label>
+  <SettingsGroup v-for="section in sections" :key="section.key" :label="section.label" :reset-keys="[section.key+'ViewMode',section.key+'CardSize',section.key+'PaneWidth',section.key+'PaneVisible',section.key+'PanePinned',...(section.key==='library'?['showPlaytime']:['hideSidebar'])]" show-label>
     <div class="pc-settings-subgroup cw-visual-options" :data-setting-key="section.key+'ViewMode'">
       <h3 class="settings-sec-title">{{txt('Отображение','View mode')}}</h3>
       <div class="cw-preview-grid" role="radiogroup" :aria-label="section.label+' · '+txt('Отображение','View mode')">
@@ -36,6 +36,13 @@ const sections=computed(()=>[
         </label>
       </div>
     </div>
+    <div class="settings-toggle-row" v-if="section.key==='library'" data-setting-key="showPlaytimeTitle">
+    <div class="grow">
+      <div class="bold contrast small">{{ t('showPlaytimeTitle') }}</div>
+      <div class="secondary xs">{{ t('showPlaytimeDesc') }}</div>
+    </div>
+    <button role="switch" :aria-label="t('showPlaytimeTitle')" :aria-checked="!!settings.showPlaytime" class="toggle" :class="{ on: !!settings.showPlaytime }" @click="settings.showPlaytime = !settings.showPlaytime"><ControlSwitchThumb :active="!!(!!settings.showPlaytime)"/></button>
+  </div>
     <details class="pc-settings-subgroup cc-option">
       <summary class="settings-sec-title">{{txt('Информационная панель','Information pane')}}</summary>
       <p class="cc-help" v-if="section.key==='catalog'">{{txt('Панель доступна в режиме «Две панели».','Available in Two panels mode.') }}</p>
@@ -54,6 +61,13 @@ const sections=computed(()=>[
           <span class="cc-blur-number" aria-hidden="true">{{settings[section.key+'PaneWidth']??section.width}} px</span>
         </div>
       </div>
+      <div class="settings-toggle-row" v-if="section.key==='catalog'" data-setting-key="hideSidebarTitle">
+    <div class="grow">
+      <div class="bold contrast small">{{ t('hideSidebarTitle') }}</div>
+      <div class="secondary xs">{{ t('hideSidebarDesc') }}</div>
+    </div>
+    <button role="switch" :aria-label="t('hideSidebarTitle')" :aria-checked="!!settings.hideSidebar" class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"><ControlSwitchThumb :active="!!(!!settings.hideSidebar)"/></button>
+  </div>
     </details>
   </SettingsGroup>
   <SettingsGroup :label="txt('Управление сборкой','Instance management')" :reset-keys="['installedContentGroup']" show-label>
@@ -61,6 +75,14 @@ const sections=computed(()=>[
       <div class="cc-caption-stack"><label class="cc-caption bold" for="cc-installed-group">{{txt('Группировка установленного контента','Installed content grouping')}}</label><p class="cc-help">{{txt('Группы можно свернуть прямо в списке файлов.','Groups can be collapsed directly in the file list.') }}</p></div>
       <div class="cc-field"><ControlSelect id="cc-installed-group" setting-key="installedContentGroup" :label="txt('Группировка установленного контента','Installed content grouping')" :model-value="settings.installedContentGroup||'none'" :options="[{value:'none',label:txt('Без групп','No grouping')},{value:'type',label:txt('По типу файла','By file type')},{value:'state',label:txt('По состоянию','By state')},{value:'updates',label:txt('По обновлениям','By updates')}]" @update:model-value="settings.installedContentGroup=$event"/></div>
     </div>
+  </SettingsGroup>
+  <SettingsGroup :label="txt('Окно лаунчера','Launcher window')" :reset-keys="['rememberWindowGeometry']" show-label>
+  <div class="settings-toggle-row cc-form-row" data-setting-key="rememberWindowGeometry">
+   <div class="cc-caption-stack"><label class="cc-caption bold" for="pc-remember-window">{{txt('Запоминать положение и размер окна','Remember window position and size')}}</label><p class="cc-hint cc-help">{{txt('Сохраняет геометрию для последующих запусков.','Restores window geometry on subsequent launches.')}}</p></div>
+   <button id="pc-remember-window" type="button" class="toggle" role="switch" :class="{on:settings.rememberWindowGeometry!==false}" :aria-checked="settings.rememberWindowGeometry!==false" :aria-label="txt('Запоминать положение и размер окна','Remember window position and size')" @click="settings.rememberWindowGeometry=settings.rememberWindowGeometry===false">
+    <ControlSwitchThumb :active="settings.rememberWindowGeometry!==false"/>
+   </button>
+  </div>
   </SettingsGroup>
 </template>
 

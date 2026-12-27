@@ -108,3 +108,24 @@
     box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--pc-focus-visible) 58%,transparent);
   }
 }
+
+/* An opaque local canvas for the lenses when Windows withholds Acrylic.
+   Retain custom wallpaper, forced colors and the user's opaque mode. */
+@media (forced-colors:none) and (prefers-contrast:no-preference) {
+ html[data-theme=liquid-glass][data-pc-internal-glass=true] {
+  --pc-glass-surface:color-mix(in srgb,var(--pc-solid-panel) 54%,transparent);
+  --pc-glass-liquid:color-mix(in srgb,var(--pc-solid-control) 43%,transparent);
+  --pc-glass-floating:color-mix(in srgb,var(--pc-solid-popover) 91%,transparent);
+  --pc-glass-surface-edge:rgb(255 255 255 / .12);
+  --pc-glass-rim:rgb(255 255 255 / .16);
+  --pc-glass-glint:rgb(255 255 255 / .30);
+  --pc-glass-canvas:radial-gradient(ellipse at 9% -16%,color-mix(in srgb,var(--color-brand) 35%,transparent),transparent 61%),
+    radial-gradient(ellipse at 97% 110%,color-mix(in srgb,var(--color-brand) 19%,transparent),transparent 56%);
+ }
+ html[data-theme=liquid-glass][data-pc-internal-glass=true] .pc-shell.shell:not(:has(>.pc-saved-wallpaper)) {
+  background-image:var(--pc-glass-canvas);
+  &.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview), &.in-control .cc-frame {
+   background-image:var(--pc-glass-canvas);
+  }
+ }
+}

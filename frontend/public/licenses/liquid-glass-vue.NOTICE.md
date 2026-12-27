@@ -10,4 +10,7 @@ sha512-uCGz2GIxhjMY6OshbYUmu+mNKhwiaLb5tdeeM7fdCXhrSrIqxPAirvZ15BtGfTi0yYKmodU6s
 The Vue project acknowledges the original https://github.com/rdev/liquid-glass-react
 by Max Rovensky. Their original MIT license is reproduced in
 liquid-glass-react.LICENSE.txt. Planet Craft uses the published Vue GlassFilter
-component in prominent mode, independently of native Windows Acrylic.
+component and its original bundled displacement maps, independently of native
+Windows Acrylic. A local adapter fits the published map to the control bounds
+and selects the channels encoded by each texture: R/G for the prominent PNG
+(blue is zero), R/B for the standard JPEG. Foreground UI is not filtered.

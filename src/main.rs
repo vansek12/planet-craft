@@ -8,6 +8,8 @@ mod window_shape;
 mod window_lifecycle;
 mod window_activity;
 mod storage;
+mod credential_store;
+mod artifact_trust;
 mod activity;
 mod catalog;
 mod discord;
@@ -21,6 +23,8 @@ mod runner;
 mod benchmark;
 mod versions;
 mod download_rate;
+mod remote_policy;
+mod content_cache;
 
 use anyhow::Context;
 use directories::BaseDirs;
@@ -66,6 +70,7 @@ struct LaunchOutcome {
     started: Option<u64>,
     elapsed: u64,
     error: Option<String>,
+    cleanup_error: Option<String>,
     performance:Option<performance::EffectivePerformance>,
 }
 
@@ -134,7 +139,8 @@ async fn load_launcher_data(state: State<'_, AppState>) -> Result<String, String
     let revision = state.settings_revision.clone();
     tokio::task::spawn_blocking(move || {
         let mut current = revision.lock().map_err(|e| e.to_string())?;
-        let raw = storage::read(&base).map_err(|e| e.to_string())?;
+        let _writer = activity::lock(&base, "settings", false)?;
+        let raw = storage::read_migrating(&base).map_err(|e| e.to_string())?;
         *current = Some(storage::revision(&raw));
         Ok(raw)
     }).await.map_err(|e| e.to_string())?
@@ -149,7 +155,10 @@ async fn save_launcher_data(state: State<'_, AppState>, json: String) -> Result<
         let _writer = activity::lock(&base, "settings", false)?;
         let expected = current.ok_or("Launcher data has not been loaded")?;
         storage::save_checked(&base, &json, Some(expected)).map_err(|e| e.to_string())?;
-        *current = Some(storage::revision(&json));
+        #[cfg(windows)] { *current=Some(storage::revision(&json)); }
+        #[cfg(not(windows))] {
+            *current=Some(storage::revision(&storage::read(&base).map_err(|e|e.to_string())?));
+        }
         Ok(())
     }).await.map_err(|e| e.to_string())?
 }
@@ -266,7 +275,7 @@ async fn launch_instance(
     drop(preparation);
     progress_fn("done", 0, 0);
     let mut session = None;let mut effective=None;
-    let mut result = match prep_result {
+    let result = match prep_result {
         Ok(Some((prepared,runtime,plan,auth_cfg))) => {
             emit("starting");effective=Some(performance::effective(&runtime,&plan,&prepared.jvm_templates));
             let exe=PathBuf::from(&runtime.path);
@@ -285,11 +294,12 @@ async fn launch_instance(
         Err(e) => Err(e),
     };
     let elapsed = session.map(|(_,clock)| clock.elapsed().as_millis() as u64).unwrap_or(0);
+    let mut cleanup_error = None;
     if session.is_some() {
         if shared {
             if let Err(e) = storage::finish_shared(&base_dir, &game_dir) {
-                log_fn(format!("Shared data: {e:#}"));
-                if result.is_ok() { result = Err(e); }
+                log_fn(format!("WARN: Shared data: {e:#}"));
+                cleanup_error = Some(e.to_string());
             }
         }
     }
@@ -300,7 +310,7 @@ async fn launch_instance(
     // Clean sustained exit is evidence of a usable JVM configuration; mere
     // process spawn is not game-ready and must not overwrite recovery state.
     if let Some(ref mut p)=effective{p.working=matches!(result,Ok(false))&&elapsed>=30_000;}
-    Ok(LaunchOutcome { phase, started: session.map(|(ts,_)|ts), elapsed, error: result.err().map(|e| format!("{e:#}")),performance:effective })
+    Ok(LaunchOutcome { phase, cleanup_error, started: session.map(|(ts,_)|ts), elapsed, error: result.err().map(|e| format!("{e:#}")),performance:effective })
 }
 
 #[tauri::command]
@@ -388,7 +398,7 @@ async fn install_modpack(
 }
 
 
-#[tauri::command]
+// Fed only by the validated chunked local-input flow; not a whole-file IPC.
 async fn install_modpack_bytes(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -447,23 +457,6 @@ async fn install_mod_file(
 }
 
 #[tauri::command]
-fn save_dropped_file(
-    state: State<'_, AppState>,
-    folder: String,
-    file_name: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
-    let (_guard, target_dir) = state.content(&folder)?;
-    let name = safe_file_name(&file_name)?;
-    std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-    let path = target_dir.join(name);
-    storage::local(&state.base_dir, &path)?;
-    if path.exists() { return Err("File already exists".into()); }
-    storage::atomic(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
 async fn get_tags(
     state: State<'_, AppState>,
     kind: String,
@@ -477,8 +470,8 @@ async fn get_tags(
 async fn get_mc_versions(
     state: State<'_, AppState>,
     loader: String,
-) -> Result<Vec<versions::McVersion>, String> {
-    versions::list_versions(&state.client, &loader)
+) -> Result<versions::VersionList, String> {
+    versions::list_versions(&state.client, &state.base_dir, &loader)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -706,6 +699,7 @@ fn open_folder(state: State<'_, AppState>, folder: String) -> Result<(), String>
     } else {
         safe_join(&state.base_dir, &folder)?
     };
+    storage::local(&state.base_dir,&dir)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "windows")]
@@ -985,24 +979,10 @@ struct ElybyAuthResult {
     client_token: String,
 }
 
-async fn ensure_authlib_injector(client: &reqwest::Client, base_dir: &Path) -> anyhow::Result<PathBuf> {
-    let dest = base_dir.join("cache").join("authlib-injector.jar");
-    if dest.exists() {
-        return Ok(dest);
-    }
-    #[derive(serde::Deserialize)]
-    struct LatestArtifact {
-        download_url: String,
-    }
-    let meta: LatestArtifact = client
-        .get("https://authlib-injector.yushi.moe/artifact/latest.json")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    versions::download_checked(client, &meta.download_url, &dest, None).await?;
-    Ok(dest)
+async fn ensure_authlib_injector(_client: &reqwest::Client, base_dir: &Path) -> anyhow::Result<PathBuf> {
+    let path=base_dir.join("cache").join("authlib-injector.jar");
+    artifact_trust::authlib(base_dir,&path).await?;
+    Ok(path)
 }
 
 #[tauri::command]
@@ -1029,8 +1009,10 @@ async fn elyby_login(
         "clientToken": client_token,
         "requestUser": true,
     });
-    let resp = state
-        .client
+    // Never replay passwords, second factors or POST bodies across redirects.
+    let _=state;
+    let resp = artifact_trust::client(artifact_trust::Origin::Elyby)
+        .map_err(|_|"Authentication service unavailable")?
         .post("https://authserver.ely.by/auth/authenticate")
         .json(&body)
         .send()
@@ -1127,6 +1109,21 @@ struct ScreenshotEntry {
 }
 
 #[tauri::command]
+async fn copy_shared_worlds(
+    state: State<'_, AppState>,
+    instance_id: String,
+    expected: Option<storage::world_copy::CopyPlan>,
+) -> Result<storage::world_copy::CopyPlan, String> {
+    let gate = state.maintenance()?;
+    let base = state.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = gate;
+        storage::world_copy::convert(&base,&instance_id,expected,volume_storage_bytes(&base).0)
+            .map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 async fn list_worlds(
     state: State<'_, AppState>,
     instance_id: String,
@@ -1141,11 +1138,10 @@ async fn list_worlds(
     storage::local(&state.base_dir, &saves_dir)?;
     tokio::task::spawn_blocking(move || -> Result<Vec<WorldEntry>, String> {
         let mut out = Vec::new();
-        if !saves_dir.is_dir() {
-            return Ok(out);
-        }
+        if !saves_dir.try_exists().map_err(|e|e.to_string())? { return Ok(out); }
         let rd = std::fs::read_dir(&saves_dir).map_err(|e| e.to_string())?;
-        for entry in rd.flatten() {
+        for entry in rd {
+            let entry=entry.map_err(|e|e.to_string())?;
             let path = entry.path();
             if is_reparse_or_symlink(&path) || !path.is_dir() {
                 continue;
@@ -1484,11 +1480,6 @@ async fn cleanup_storage(state: State<'_, AppState>, targets: Vec<String>) -> Re
 }
 
 #[tauri::command]
-async fn clear_cache(state: State<'_, AppState>) -> Result<storage::Removal, String> {
-    cleanup_storage(state, vec!["cache".to_string()]).await
-}
-
-#[tauri::command]
 async fn pick_app_dir() -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -1735,33 +1726,10 @@ fn java_version_line(text:&str)->Option<&str>{
 }
 #[tauri::command]
 async fn check_java(path:String)->Result<String,String>{
-    use tokio::io::AsyncReadExt;
-    use std::process::Stdio;
-    let chosen=if path.trim().is_empty(){"java".to_owned()}else{path.trim().to_owned()};
-    let probe=PathBuf::from(&chosen);
-    // javaw is a valid user choice on Windows, but the adjacent console
-    // launcher is the reliable way of obtaining that runtime's version string.
-    #[cfg(windows)]
-    let probe=if probe.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("javaw.exe"))&&probe.with_file_name("java.exe").is_file(){
-        probe.with_file_name("java.exe")
-    }else{probe};
-    let mut cmd=tokio::process::Command::new(&probe);
-    cmd.arg("-version").stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(windows)] cmd.creation_flags(0x0800_0000);
-    let mut child=cmd.spawn().map_err(|e|format!("Java не найдена: {e}"))?;
-    const CAP:u64=64*1024;
-    let mut stdout=child.stdout.take().ok_or("Java stdout unavailable")?.take(CAP+1);
-    let mut stderr=child.stderr.take().ok_or("Java stderr unavailable")?.take(CAP+1);
-    let mut out=Vec::new();let mut err=Vec::new();
-    let result=tokio::time::timeout(std::time::Duration::from_secs(10),async{
-        let (status,_,_)=tokio::try_join!(child.wait(),stdout.read_to_end(&mut out),stderr.read_to_end(&mut err))?;
-        Ok::<_,std::io::Error>(status)
-    }).await.map_err(|_|"Java timeout")?.map_err(|e|e.to_string())?;
-    if !result.success(){return Err(format!("Java: {result}"));}
-    if out.len() as u64>CAP||err.len() as u64>CAP{return Err("Java version output too large".into());}
-    let stderr=String::from_utf8_lossy(&err);let stdout=String::from_utf8_lossy(&out);
-    java_version_line(&stderr).or_else(||java_version_line(&stdout)).map(str::to_owned)
-        .ok_or_else(||"Java version unavailable".into())
+    let chosen=if path.trim().is_empty(){"java"}else{path.trim()};
+    let binary=java::console_path(Path::new(chosen)).map_err(|e|e.to_string())?;
+    let text=java::run_probe(&binary,&["-version".into()]).await.map_err(|e|e.to_string())?;
+    java_version_line(&text).map(str::to_owned).ok_or_else(||"JAVA_VERSION_UNAVAILABLE".into())
 }
 
 #[tauri::command]
@@ -1995,9 +1963,9 @@ fn main() -> anyhow::Result<()> {
             get_project_versions,
             install_modpack,
             activity::control_pack,
-            install_modpack_bytes,
             local_input::begin_local_input,
             local_input::append_local_input,
+            local_input::preview_local_pack,
             local_input::finish_local_input,
             local_input::cancel_local_input,
             install_mod_file,
@@ -2024,6 +1992,7 @@ fn main() -> anyhow::Result<()> {
             get_default_mc_dir,
             elyby_login,
             list_worlds,
+            copy_shared_worlds,
             backup_instance_worlds,
             backup_world,
             list_screenshots,
@@ -2032,13 +2001,11 @@ fn main() -> anyhow::Result<()> {
             delete_downloaded_version,
             delete_orphaned_instances,
             cleanup_storage,
-            clear_cache,
             pick_app_dir,
             set_app_dir,
             check_app_update,
             download_app_update,
             install_app_update,
-            save_dropped_file,
             physical_memory_mb,
             benchmark::benchmark_status,
             benchmark::benchmark_tool_check,
@@ -2049,6 +2016,8 @@ fn main() -> anyhow::Result<()> {
             benchmark::benchmark_cancel,
             benchmark::benchmark_diagnostics,
             download_rate::set_download_bandwidth,
+            remote_policy::get_remote_features,
+            remote_policy::report_launcher_start,
             hardware::get_hardware_info,
             hardware::open_gpu_preferences,
             pick_java,

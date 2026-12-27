@@ -11,7 +11,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const browsers=[process.env.CHROME_PATH,process.env.PROGRAMFILES&&path.join(process.env.PROGRAMFILES,'Google','Chrome','Application','chrome.exe'),process.env['ProgramFiles(x86)']&&path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Application','msedge.exe'),'/usr/bin/chromium','/usr/bin/google-chrome'].filter(Boolean);
 let chrome;for(const exe of browsers){try{await fs.access(exe);chrome=exe;break}catch{}}
 if(!chrome)throw Error('Set CHROME_PATH for the isolated integration test.');
-const built=await build({root,logLevel:'error',define:{'process.env.NODE_ENV':JSON.stringify('production')},build:{write:false,lib:{entry:path.join(root,'tests',process.argv.includes('--glass-base')?'liquid-glass-base-entry.js':process.argv.includes('--visual')?'quick-aperture-visual-entry.js':process.argv.includes('--home-chrome')?'home-chrome-app-entry.js':(process.argv.includes('--profile-dialog')||process.argv.includes('--notifications'))?'profile-dialog-entry.js':process.argv.includes('--start-screen')?'start-screen-entry.js':'quick-aperture-entry.js'),formats:['es'],fileName:'app-flow'}}});
+const built=await build({root,logLevel:'error',define:{'process.env.NODE_ENV':JSON.stringify('production')},build:{write:false,lib:{entry:path.join(root,'tests',process.argv.includes('--caption-only')?'home-caption-entry.js':process.argv.includes('--glass-local')?'local-glass-entry.js':process.argv.includes('--glass-base')?'liquid-glass-base-entry.js':process.argv.includes('--visual')?'quick-aperture-visual-entry.js':process.argv.includes('--home-chrome')?'home-chrome-app-entry.js':(process.argv.includes('--profile-dialog')||process.argv.includes('--notifications'))?'profile-dialog-entry.js':process.argv.includes('--start-screen')?'start-screen-entry.js':'quick-aperture-entry.js'),formats:['es'],fileName:'app-flow'}}});
 const contents=[].concat(built).flatMap(x=>x.output);
 const entry=contents.find(x=>x.type==='chunk'&&x.isEntry)?.fileName;
 if(!entry)throw Error('No integration entry');
@@ -47,13 +47,45 @@ try{
  let seq=0;const pending=new Map();
  socket.onmessage=e=>{const x=JSON.parse(e.data);if(x.id&&pending.has(x.id)){pending.get(x.id)(x);pending.delete(x.id)}};
  const cdp=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method))},6000);pending.set(id,x=>{clearTimeout(timer);x.error?reject(Error(JSON.stringify(x.error))):resolve(x.result)});socket.send(JSON.stringify({id,method,params}))});
+ if(process.argv.includes('--glass-local')){
+  await cdp('Emulation.setDeviceMetricsOverride',{width:920,height:580,deviceScaleFactor:1,mobile:false})
+  await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'none'},{name:'prefers-contrast',value:'no-preference'},{name:'prefers-reduced-motion',value:'no-preference'},{name:'prefers-reduced-transparency',value:'reduce'}]})
+  await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?glass-local'})
+ }
  if(process.argv.includes('--glass-base')){await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'none'},{name:'prefers-contrast',value:'no-preference'},{name:'prefers-reduced-transparency',value:'no-preference'}]});await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?glass-base=ready'})}
+ if(process.argv.includes('--caption-only')){
+  await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'none'},{name:'prefers-contrast',value:'no-preference'},{name:'prefers-reduced-transparency',value:'no-preference'},{name:'prefers-reduced-motion',value:'no-preference'}]});
+  await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?caption-ready'})
+ }
+ if(process.argv.includes('--home-visual')){
+  await cdp('Emulation.setDeviceMetricsOverride',{width:process.argv.includes('--home-small')?460:920,height:process.argv.includes('--home-small')?300:580,deviceScaleFactor:1,mobile:false})
+  await cdp('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'no-preference'}]})
+  await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/?home-visual'+(process.argv.includes('--home-ru')?'&home-ru':'')})
+ }
  let result,summary;const captured=new Set();
+ if(process.argv.includes('--caption-only')){
+  for(let i=0;i<500;i++){
+   const out=await cdp('Runtime.evaluate',{expression:"(()=>{const e=document.getElementById('summary');return {result:e?.dataset.result,summary:e?.textContent,resize:window.__pcCaptionResize,input:window.__pcCaptionInput}})()",returnByValue:true});
+   const state=out.result.value;if(state?.result){if(state.result!=='pass')throw Error(state.summary);console.log(state.summary);await cdp('Browser.close').catch(()=>{});process.exitCode=0;break}
+   if(typeof state?.resize==='number'){
+    await cdp('Emulation.setDeviceMetricsOverride',{width:state.resize,height:530,deviceScaleFactor:1,mobile:false});
+    await cdp('Runtime.evaluate',{expression:"window.__pcCaptionResize='done'"})
+   }
+   if(state?.input?.action){
+    const v=state.input;
+    if(v.action==='click'){await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:v.x,y:v.y,button:'left',clickCount:1});await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:v.x,y:v.y,button:'left',clickCount:1})}
+    else {const key=v.action==='tab'?'Tab':'Enter',code=key,windowsVirtualKeyCode=key==='Tab'?9:13;const data={key,code,windowsVirtualKeyCode,nativeVirtualKeyCode:windowsVirtualKeyCode};await cdp('Input.dispatchKeyEvent',{type:'keyDown',...data,...(key==='Enter'?{text:'\r',unmodifiedText:'\r'}:{})});await cdp('Input.dispatchKeyEvent',{type:'keyUp',...data})}
+    await cdp('Runtime.evaluate',{expression:"window.__pcCaptionInput='done'"})
+   }
+   if(i===499)throw Error('Home caption fixture did not finish');await delay(100)
+  }
+ }else{
  // Use real compositor time: virtual time does not dispatch native rAF.
- for(let i=0;i<900;i++){const out=await cdp('Runtime.evaluate',{expression:"(()=>{const e=document.getElementById('summary');return {result:e?.dataset.result,summary:e?.textContent,visual:window.__pcVisual}})()",returnByValue:true});result=out.result.value?.result;summary=out.result.value?.summary;const v=out.result.value?.visual;if(process.argv.includes('--visual')&&v&&v!=='continue'&&!captured.has(v)){captured.add(v);const shot=await cdp('Page.captureScreenshot',{format:'png'});const name=path.join(os.tmpdir(),'pc-aperture-visual-'+v+'.png');await fs.writeFile(name,Buffer.from(shot.data,'base64'));console.log(name);await cdp('Runtime.evaluate',{expression:'window.__pcVisual="continue"'})}if(result)break;await delay(100)}
+ for(let i=0;i<900;i++){const out=await cdp('Runtime.evaluate',{expression:"(()=>{const e=document.getElementById('summary');return {result:e?.dataset.result,summary:e?.textContent,visual:window.__pcVisual}})()",returnByValue:true});result=out.result.value?.result;summary=out.result.value?.summary;const v=out.result.value?.visual;if((process.argv.includes('--visual')||process.argv.includes('--home-visual')||process.argv.includes('--glass-local'))&&v&&v!=='continue'&&!captured.has(v)){captured.add(v);const shot=await cdp('Page.captureScreenshot',{format:'png'});const name=path.join(os.tmpdir(),'pc-aperture-visual-'+v+'.png');await fs.writeFile(name,Buffer.from(shot.data,'base64'));console.log(name);await cdp('Runtime.evaluate',{expression:'window.__pcVisual="continue"'})}if(result)break;await delay(100)}
  if(result!=='pass')throw Error(summary||'Quick morph fixture did not finish');
  console.log(summary);
  await cdp('Browser.close').catch(()=>{});
+ }
 }finally{
  socket?.close();if(child.exitCode===null){child.kill();await new Promise(r=>{const timer=setTimeout(r,1500);child.once('exit',()=>{clearTimeout(timer);r()})})}
  server.close();

@@ -94,16 +94,3 @@ export function surfaceShape(from,to,p){
  else s.paint=(e<.5?a:b)||a||b||null
  return s
 }
-export function apertureFrames(anchor,reverse=false,target={...full},current=null){
- if(!validAperture(anchor)||!validShape(target))return []
- const from=validShape(current)?current:(reverse?target:anchor),to=reverse?anchor:target
- const frames=[]
- for(let i=0;i<=24;i++){
-  const p=i/24,shape=surfaceShape(from,to,p)
-  // Pure shape samples for tests; actual live masks never paint a fill.
-  const opacity=p<.90?1:clamp((1-p)/.10,0,1)
-  const frame={offset:p,d:'path("'+surfacePath(shape)+'")',opacity}
-  frames.push(frame)
- }
- return frames
-}

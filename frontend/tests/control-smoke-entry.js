@@ -77,8 +77,12 @@ try{
   const root=document.documentElement,field=k=>find('[data-setting-key="'+k+'"]'),slider=(k,v)=>type(field(k),String(v)),css=n=>getComputedStyle(root).getPropertyValue('--pc-glass-'+n).trim()
   const paintAlpha=()=>{const probe=document.createElement('span');probe.style.backgroundColor='var(--pc-glass-base)';root.append(probe);const color=getComputedStyle(probe).backgroundColor;probe.remove();const canvas=document.createElement('canvas');canvas.width=1;canvas.height=1;const g=canvas.getContext('2d');g.fillStyle=color;g.fillRect(0,0,1,1);return g.getImageData(0,0,1,1).data[3]}
   check(field('glassMatte').value==='88'&&!field('glassMatte').disabled,'legacy matte represented as tint transparency without changing its stored value')
-  check(field('glassRefraction').value==='65','new preferences get calibrated refraction')
-  const defaultAlpha=paintAlpha();slider('glassMatte',27);await tick();const tintedAlpha=paintAlpha();check(settings.glassMatte===73&&tintedAlpha>defaultAlpha,'opacity maps back to persisted matte and visibly changes native paint token')
+  check(field('glassRefraction').value==='35','new preferences get calibrated refraction')
+  const defaultAlpha=paintAlpha();slider('glassMatte',27);await tick();const tintedAlpha=paintAlpha();check(settings.glassMatte===73,'opacity maps back to persisted matte')
+  // CSS follows Windows even in the fixture, whose native material is simulated.
+  if(matchMedia('(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active)').matches)
+   check(tintedAlpha===255&&defaultAlpha===255,'OS transparency restrictions keep both tint settings opaque')
+  else check(tintedAlpha>defaultAlpha,'tint visibly changes native paint')
   materialFixture.value='opaque';await tick();check(field('glassMatte').disabled&&settings.glassMatte===73&&paintAlpha()===255,'unavailable Acrylic exposes a genuine opaque fallback and retains the chosen tint');
   materialFixture.value='acrylic';await tick();check(!field('glassMatte').disabled&&paintAlpha()===tintedAlpha,'native acknowledgement enables the slider and restores its actual paint')
   for(const [key,name,value] of [['glassIntensity','intensity',76],['glassRefraction','refraction',42],['glassHighlights','highlights',19]]){
@@ -90,14 +94,17 @@ try{
   settings.glassGlintsEnabled=false;await tick();check(css('highlights')==='0'&&field('glassHighlights').disabled&&settings.glassHighlights===19,'global highlights preserve stored intensity')
   settings.glassGlintsEnabled=true;settings.glassReduceTransparency=true;await tick();check(field('glassMatte').disabled&&field('glassRefraction').disabled,'reduce transparency respected');settings.glassReduceTransparency=false;await tick()
   const color=settings.accentColor;field('glassMatte').closest('.cc-band').previousElementSibling.querySelector('.cc-group-reset').click();await tick()
-  check(settings.theme==='liquid-glass'&&settings.accentColor===color&&settings.glassMatte===12&&css('intensity')==='0.55'&&css('refraction')==='0.65'&&css('highlights')==='0.35'&&root.dataset.pcGlassAnimations==='true','theme reset leaves theme/accent intact')
-  horizontal('glass settings');settings.theme='dark';await tick();check(!field('glassMatte')&&!field('glassRefraction')&&!searchSettings('refraction',settings).length,'other themes unchanged')
+  check(settings.theme==='liquid-glass'&&settings.accentColor===color&&settings.glassMatte===12&&css('intensity')==='0.55'&&css('refraction')==='0.35'&&css('highlights')==='0.35'&&root.dataset.pcGlassAnimations==='true','theme reset leaves theme/accent intact')
+  const thumb=key=>field(key).querySelector('.cc-switch-thumb').getBoundingClientRect(),master=field('liquidGlassEnabled');
+  for(const key of ['liquidGlassEnabled','glassAnimationsEnabled','glassGlintsEnabled']){const r=thumb(key);check(r.width>r.height*1.17,'capsule geometry '+key)}
+  const radius=find('#pc-window-radius');check(radius.disabled,'native corners locked');master.click();await tick();check(master.getAttribute('aria-checked')==='false'&&field('glassMatte').disabled&&field('glassRefraction').disabled&&!radius.disabled,'master off locks optical inputs, enables custom radius');check(![...find('.cc-flow').querySelectorAll('[role=status]')].some(x=>x.textContent.trim()===t('glassNativeUnavailable')),'disabled by preference is not an unavailable native error');master.click();await tick();check(master.getAttribute('aria-checked')==='true'&&radius.disabled,'master restored');
+  horizontal('glass settings');settings.theme='dark';await tick();check(Math.abs(thumb('liquidGlassEnabled').width-thumb('liquidGlassEnabled').height)<1,'other theme keeps original round knob');check(!field('glassMatte')&&!field('glassRefraction')&&!searchSettings('refraction',settings).length,'other themes unchanged')
   window.parent.postMessage({id:caseId,pass:true,count,viewport:[innerWidth,innerHeight],dpr:devicePixelRatio},location.origin);throw Error('__POLISH_DONE__')
  }
  if(c.refinement){
   const pages=['appearance','behavior','language','profile','home','workspace','navigation','effects','hotkeys','profiles','resources'];
   for(const id of pages){await choose(id);horizontal(id);check(find('.cc-flow .cc-band')||id==='language','shared settings group on '+id)}
-  await choose('behavior');check(find('[data-setting-key=hiddenInstancesTitle].cc-band .pc-flat-settings-row'),'hidden instances use flat shared rows');const hidden=find('[data-setting-key=hiddenInstancesTitle] .pc-flat-settings-row button');hidden.click();check(records.includes('unhide'),'original unhide handler remains connected');
+  await choose('workspace');check(find('[data-setting-key=hiddenInstancesTitle].cc-band .pc-flat-settings-row'),'hidden instances use flat shared rows');const hidden=find('[data-setting-key=hiddenInstancesTitle] .pc-flat-settings-row button');hidden.click();check(records.includes('unhide'),'original unhide handler remains connected');
   await choose('language');const initialLang=settings.lang;find('.lang-row[aria-pressed=false]').click();await tick();check(settings.lang!==initialLang&&find('.cc-language-copy'),'real language selection and readable stacked copy');settings.lang=initialLang;await tick();
   await choose('profile');check(find('[data-setting-key=profileAvatarTitle].cc-band')&&find('[data-setting-key=pcAccountTitle].cc-band')&&find('[data-setting-key=profileBioTitle].cc-band'),'profile sections share group materials');const beforeShare=settings.sharePlaying;find('[data-setting-key=pcAccountTitle] [role=switch]').click();check(settings.sharePlaying!==beforeShare,'existing privacy switch works');
   const bio=find('.pc-profile-bio');bio.value='Fixture biography';bio.dispatchEvent(new Event('input',{bubbles:true}));bio.dispatchEvent(new Event('change',{bubbles:true}));check(settings.friendBio==='Fixture biography'&&records.includes('bio'),'bio preserved and original save handler');
@@ -110,10 +117,19 @@ try{
   check(find('.cc-group-head [data-help-topic=storage]')&&find('.cc-group-head [data-help-topic=cache]'),'group help anchored in visible headings');
   find('button[aria-label*="Refresh storage"],button[aria-label*="Обновить сведения"]').click();await tick();check(records.includes('storage-refresh'),'refresh remains connected');
   find('.storage-cleanup-row button').click();check(records.includes('cleanup'),'original isolated cleanup action');find('.storage-ver-row button').click();check(records.includes('delete-version'),'original isolated version action');
-  find('[data-setting-key=recoveryFolder]').click();find('[data-setting-key=appChangelogBtn]').click();find('[data-setting-key=appUpdateCheckBtn]').click();check(['folder','changelog','update'].every(x=>records.includes(x)),'recovery/update/changelog actions preserved');
+  find('[data-setting-key=recoveryFolder]').click();await choose('behavior');find('[data-setting-key=appChangelogBtn]').click();find('[data-setting-key=appUpdateCheckBtn]').click();check(['folder','changelog','update'].every(x=>records.includes(x)),'recovery/update/changelog actions preserved');
+  await choose('java');await new Promise(r=>setTimeout(r,140));await tick();
   const limit=find('[data-setting-key=maxDlTitle] input[type=number]');limit.value='6';limit.dispatchEvent(new Event('change',{bubbles:true}));await tick();check(settings.maxConcurrentDownloads===6,'numeric downloads control preserved');
-  check(focusSetting('resources','maxDlTitle',t)&&document.activeElement.type==='range','download settings search focuses actual range');
-  horizontal('resources final');window.parent.postMessage({id:caseId,pass:true,count,viewport:[innerWidth,innerHeight],dpr:devicePixelRatio},location.origin);throw Error('__POLISH_DONE__')
+  check(focusSetting('java','maxDlTitle',t)&&document.activeElement.type==='range','download settings search focuses actual range');
+  horizontal('downloads');
+  for(const [key,dest] of Object.entries({liquidGlassEnabled:'appearance',showPlaytimeTitle:'workspace',hideSidebarTitle:'workspace',rememberWindowGeometry:'workspace',sharedDataTitle:'resources',discordRpcTitle:'profile',appUpdateCheckBtn:'behavior',maxDlTitle:'java'})){
+   for(const language of ['ru','en']){const title=MESSAGES[language][key];check(title&&searchSettings(title,settings).some(r=>r.key===key&&r.tab===dest),'search '+key+' '+language)}
+   await choose(dest);if(dest==='java')await new Promise(r=>setTimeout(r,30));await tick();
+   check(focusSetting(dest,key,t),'real focus '+key);check(!!document.activeElement?.getClientRects().length,'visible focus '+key)
+  }
+  await choose('appearance');const glass=find('[data-setting-key=liquidGlassEnabled]');check(!!glass&&!find('[data-setting-key=glassMatte]'),'master switch reachable in non-glass themes');glass.click();await tick();check(settings.liquidGlassEnabled===false&&settings.effectsPreset==='custom','master keeps canonical preset state');settings.windowCornerRadius=38;settings.theme='liquid-glass';await tick();const radius=find('#pc-window-radius');check(!radius.disabled&&+radius.value===38,'glass off preserves custom radius');glass.click();await tick();check(radius.disabled&&+radius.value===38,'active glass locks, never rewrites radius');
+  for(const [key,value] of Object.entries({liquidGlassEnabled:true,windowCornerRadius:38,maxConcurrentDownloads:6}))check(parseSnapshot(JSON.stringify({settings,instances:[],servers:[]}),defaults).settings[key]===value,'snapshot '+key);
+  window.parent.postMessage({id:caseId,pass:true,count,viewport:[innerWidth,innerHeight],dpr:devicePixelRatio},location.origin);throw Error('__POLISH_DONE__')
  }
  if(c.polish){
   const search=find('.cc-search'),header=find('.cc-page-head'),frame=find('.cc-frame'),split=find('.cc-sidebar-divider'),sidebar=find('.cc-sidebar')
@@ -162,17 +178,17 @@ try{
   check(matchMedia('(prefers-reduced-motion: reduce)').matches,'actual browser reduced motion emulation')
   check(document.documentElement.dataset.transparency==='off','forced colors resolves actual opaque policy')
   const active=find('.cc-tab[data-tab=appearance]');active.focus();event(active,'ArrowDown');await tick()
-  const behavior=find('.cc-tab[data-tab=behavior]')
-  check(tab.value==='behavior'&&document.activeElement===behavior&&behavior.getAttribute('aria-selected')==='true','native category arrows preserve roving focus')
+  const nextTab=find('.cc-tab[data-tab=home]')
+  check(tab.value==='home'&&document.activeElement===nextTab&&nextTab.getAttribute('aria-selected')==='true','native category arrows preserve roving focus')
   const probe=document.createElement('span');probe.style.cssText='color:HighlightText;background-color:Highlight;forced-color-adjust:none';document.body.appendChild(probe)
-  check(getComputedStyle(behavior).color===getComputedStyle(probe).color&&getComputedStyle(behavior).backgroundColor===getComputedStyle(probe).backgroundColor,'selected category uses actual system Highlight pair')
+  check(getComputedStyle(nextTab).color===getComputedStyle(probe).color&&getComputedStyle(nextTab).backgroundColor===getComputedStyle(probe).backgroundColor,'selected category uses actual system Highlight pair')
   probe.remove()
-  event(behavior,'f',{ctrlKey:true});await tick();const search=find('.cc-search input')
+  event(nextTab,'f',{ctrlKey:true});await tick();const search=find('.cc-search input')
   check(document.activeElement===search&&parseFloat(getComputedStyle(search.parentElement).outlineWidth)>=2,'Ctrl+F visible high-contrast field focus')
   type(search,'Discord Application ID');await tick();check(query.value==='Discord Application ID'&&!!search.getAttribute('aria-activedescendant'),'real combobox results activedescendant')
   event(search,'Enter',{isComposing:true});await tick();check(query.value==='Discord Application ID','actual IME composition preserves query')
   event(search,'Enter');await tick();const rpc=find('[data-setting-key=discordClientIdPh]')
-  check(query.value===''&&tab.value==='behavior'&&rpc.closest('details').open&&document.activeElement===rpc,'search Enter expands and focuses actual nesting')
+  check(query.value===''&&tab.value==='profile'&&rpc.closest('details').open&&document.activeElement===rpc,'search Enter expands and focuses actual nesting')
  }
 
  for(const id of ['appearance','behavior','language','profile','java','resources']){await choose(id);horizontal(id)}
@@ -189,7 +205,7 @@ try{
  applyBtn.focus();const cycle=event(applyBtn,'Tab');check(cycle.defaultPrevented&&document.activeElement===hue,'picker Tab from last cycles')
  const back=event(hue,'Tab',{shiftKey:true});check(back.defaultPrevented&&document.activeElement===applyBtn,'picker Shift+Tab cycles')
  event(applyBtn,'Escape');await tick();check(!document.querySelector('.cc-color-pop')&&document.activeElement===opener,'reduced popup Esc removes and restores focus')
- await choose('behavior');check(focusSetting('behavior','discordClientIdPh',t),'nested search reveal')
+ await choose('profile');check(focusSetting('profile','discordClientIdPh',t),'nested search reveal')
  const rpcId=find('[data-setting-key=discordClientIdPh]');check(rpcId.closest('details').open&&document.activeElement===rpcId,'nested actual focal input')
  const select=find('#cc-rpc-mode');select.focus();event(select,'Enter');await tick();check(!!document.querySelector('.cc-select-menu:not([inert])'),'select opens keyboard')
  event(select,'ArrowDown');event(select,'Enter');await tick();check(ctx.rpcMode==='library','select real string model')
@@ -198,9 +214,11 @@ try{
  check([...host.querySelectorAll('.auth-seg-btn,input[autocomplete=username],input[type=password]')].every(e=>e.disabled),'auth pending disables controls')
  find('.auth-seg-btn:nth-child(2)').click();check(auth.mode==='login','pending registration cannot replace active login request');check(find('.avatar-editable').getAttribute('aria-busy')==='true','avatar pending state');auth.loading=false;work.value=false;auth.error='Fixture authentication unavailable';await tick()
  check(find('[role=alert]')?.textContent.includes('Fixture'),'profile errors announced');const login=find('input[autocomplete=username]');const authCount=records.filter(x=>x==='auth').length;event(login,'Enter',{isComposing:true});check(records.filter(x=>x==='auth').length===authCount,'IME does not submit auth');event(login,'Enter');check(records.filter(x=>x==='auth').length===authCount+1,'plain Enter submits explicit auth action')
- await choose('java');check(focusSetting('java','allocatedMemoryTitle',t),'RAM search')
+ await choose('java')
+ for(let i=0;i<80&&!find('.ram-native-input');i++)await new Promise(r=>setTimeout(r,20))
+ check(focusSetting('java','allocatedMemoryTitle',t),'RAM search')
  check(document.activeElement?.type==='range','actual RAM focused range')
- const num=find('input[type=number]');num.value='4097';num.dispatchEvent(new Event('change',{bubbles:true}));await tick()
+ const num=find('.perf-mb');num.value='4097';num.dispatchEvent(new Event('change',{bubbles:true}));await tick()
  check(settings.memoryMb===4097&&find('.ram-native-input').value==='4097','numeric MB and range agree exactly')
  await choose('resources');storageStats.value={base_dir:'',loading:true};storageError.value='';await tick();check(!find('.storage-bar')&&!!find('[role=status]'),'loading not fake byte chart')
  storageStats.value={base_dir:'',loading:false};storageError.value='Fixture read unavailable';await tick()

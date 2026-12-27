@@ -68,11 +68,16 @@ export function installImmersiveFrames(root,{signal}={}){
   if(r.origin!==el){r.origin=el;r.distance=0}
   const dy=now-previous
   if(!dy)return
-  if((doc.documentElement.dataset.pcNavigationMode||'auto')!=='auto'||now<12||r.near||guard(r)){show(r);return}
+  const mode=doc.documentElement.dataset.pcNavigationMode||'auto'
+  if((mode!=='auto'&&mode!=='floating')||now<12||r.near||guard(r)){show(r);return}
   if(Math.sign(dy)!==Math.sign(r.distance))r.distance=0
   r.distance+=dy
   const level=doc.documentElement.dataset.pcNavigationHideSensitivity
-  const [down,minY,up]=level==='low'?[64,84,12]:level==='high'?[20,32,5]:[36,48,8]
+  // Floating keeps secondary controls present longer than Automatic, and
+  // reveals them sooner on reversal. Primary actions never leave the bar.
+  const [down,minY,up]=mode==='floating'
+   ? level==='low'?[96,112,6]:level==='high'?[32,44,2]:[56,64,4]
+   : level==='low'?[64,84,12]:level==='high'?[20,32,5]:[36,48,8]
   if(r.distance>=down&&now>=minY)compact(r,true)
   else if(r.distance<=-up)show(r)
  }

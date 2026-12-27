@@ -208,7 +208,7 @@ pub fn effective(runtime:&RuntimeInfo,plan:&JvmPlan,templates:&[String])->Effect
 pub async fn preview(client:&reqwest::Client,base:&Path,spec:&str,java_path:&str,memory:u32,opts:LaunchOptions)->Result<PerformancePreview>{
     let (req,templates)=crate::versions::inspect_java_requirement(client,base,spec).await?;let p=options(&opts,java_path)?;required_matches(&req,&p)?;
     let ram=crate::hardware::memory_mb();let mut errors=Vec::new();
-    let runtime=if p.java_mode=="manual"{match manual_runtime(&req,&p,java_path).await{Ok(r)=>Some(r),Err(e)=>{errors.push(e.to_string());None}}}else{java::select_installed(&java::discover(base).await,req.major,&p.java_distribution)};
+    let runtime=if p.java_mode=="manual"{match manual_runtime(&req,&p,java_path).await{Ok(r)=>Some(r),Err(e)=>{errors.push(e.to_string());None}}}else{java::select_preview_runtime(base,&java::discover(base).await,&req.component,req.major,&p.java_distribution)};
     let pending=runtime.is_none()&&p.java_mode=="auto"&&["auto","mojang"].contains(&p.java_distribution.as_str())&&!req.component.is_empty();
     if runtime.is_none()&&!pending&&errors.is_empty(){errors.push("JAVA_COMPATIBLE_RUNTIME_REQUIRED".into());}
     let base_plan=make_plan(&req,&p,&opts,memory,&templates,ram)?;

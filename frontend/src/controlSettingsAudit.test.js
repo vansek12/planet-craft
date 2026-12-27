@@ -5,7 +5,7 @@ import {compileScript,compileTemplate,parse} from '@vue/compiler-sfc'
 import {createSSRApp,h,reactive} from 'vue'
 import {renderToString} from 'vue/server-renderer'
 import {commitNumericPreference} from './controlFieldUtils.js'
-import {focusSetting} from './controlSchema.js'
+import {focusSetting,searchSettings} from './controlSchema.js'
 import {memory,downloadLimit,normalizeSettings,parseSnapshot,rpcDefaults,themes,motions,scales,visualPreferences,readVisualPreferences,DEFAULT_ACCENT} from './preferences.js'
 import {resolveAppearance} from './appearancePolicy.js'
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8')
@@ -43,7 +43,7 @@ test('mounted language/theme/RAM search focuses the selected or exact real input
 
 test('actual compiled numeric selector preserves value type and applies only on selection',async()=>{
  const {script}=compile('ControlSelect')
- const source=script.content.replace(/from (['"])(vue|lucide-vue-next|\.\/controlFieldUtils\.js|\.\/ControlPopupTransition\.vue)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec.endsWith('.vue')?'data:text/javascript,export default {}':import.meta.resolve(spec)))
+ const source=script.content.replace(/from (['"])(vue|lucide-vue-next|\.\/controlFieldUtils\.js|\.\/(?:ControlPopupTransition|FloatingGlassPlane)\.vue)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec.endsWith('.vue')?'data:text/javascript,export default {}':import.meta.resolve(spec)))
  const {default:cmp}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
  const msg=[],props=reactive({id:'scale',modelValue:100,label:'Scale',options:scales.map(n=>({value:n,label:n+'%'}))});let api
  await renderToString(createSSRApp({setup(){api=cmp.setup(props,{emit:(...args)=>msg.push(args),expose(){}});return ()=>h('div')}}))
@@ -63,7 +63,7 @@ test('synthetic profile round-trips the actual UI-owned preferences; imports/OS 
   ...Object.fromEntries(Object.entries(rpcDefaults).map(([k,v])=>[k,!v]))}
  const restore=values=>parseSnapshot(JSON.stringify({settings:normalizeSettings(defaults,values),instances:[],servers:[]}),defaults).settings
  const restored=restore(fixture);for(const [k,v] of Object.entries(fixture))assert.deepEqual(restored[k],v,k)
- for(const theme of themes){const saved=restore({...fixture,theme});for(const light of [false,true]){const policy=resolveAppearance(saved,{light});assert.equal(policy.selectedTheme,theme);assert.equal(policy.theme,theme==='system'?(light?'light':'dark'):theme);assert.equal(saved.theme,theme)}}
+ for(const theme of themes){const saved=restore({...fixture,theme});for(const light of [false,true]){const policy=resolveAppearance(saved,{light});assert.equal(policy.selectedTheme,theme);assert.equal(policy.theme,theme==='system'?(light?'light':'dark'):theme==='seasonal'?saved.seasonalBaseTheme:theme);assert.equal(saved.theme,theme)}}
  for(const motion of motions){const saved=restore({...fixture,motion});assert.equal(saved.motion,motion);assert.equal(resolveAppearance(saved,{reducedMotion:true}).motionMode,motion==='off'?'off':'reduced')}
  assert.equal(restore({...fixture,glassReduceTransparency:true}).glassReduceTransparency,true)
  const exported=visualPreferences(restored);assert.deepEqual(readVisualPreferences(JSON.stringify({...exported,compactMode:false})),exported)
@@ -71,10 +71,15 @@ test('synthetic profile round-trips the actual UI-owned preferences; imports/OS 
 })
 
 test('all Control templates compile and theme/chart styles use actual shared tokens',()=>{
- for(const n of ['ControlCenter','ControlFields','ControlWindow','ControlSelect','ControlColorPicker','ControlPopupTransition','ControlSwitchThumb','ControlThemePreview'])compile(n)
+ for(const n of ['ControlCenter','ControlFields','ControlSelect','ControlColorPicker','ControlPopupTransition','ControlSwitchThumb','ControlThemePreview'])compile(n)
  const fields=read('ControlFields.vue'),css=read('controlForm.css'),center=read('ControlCenter.css')
  for(const field of ['instances_bytes','saves_bytes','versions_bytes','assets_bytes','libraries_bytes','runtime_bytes','cache_bytes','logs_bytes','other_bytes'])assert.ok(fields.includes(field),field)
  assert.ok(css.includes('.storage-bar .sb-inst{background:var(--cc-chart-instances)}'));assert.ok(css.includes('.storage-bar .sb-cache{background:var(--cc-chart-cache)}'))
  assert.ok(center.includes('--pc-solid-settings'));assert.ok(read('controlColorPicker.css').includes('--pc-solid-popover'));assert.doesNotMatch(fields,/var\(--color-danger\)/)
 })
 
+
+test('Settings search only exposes hide sensitivity for panels that actually auto-hide',()=>{
+ const has=mode=>searchSettings('чувствительность скрытия',{navigationMode:mode}).some(r=>r.tab==='navigation'&&r.key==='navigationHideSensitivity')
+ assert.ok(has('auto'));assert.ok(has('floating'));assert.equal(has('fixed'),false)
+})

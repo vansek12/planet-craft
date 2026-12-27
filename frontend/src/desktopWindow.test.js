@@ -14,13 +14,13 @@ test('an unsupported or failed compositor is not presented as glass',async()=>{
  assert.deepEqual(modes,['opaque','opaque','opaque'])
 })
 
-test('latest native radius and placement retention preference are not lost while compositor is busy',async()=>{
+test('latest native radius, placement retention and custom-corner preference are not lost while compositor is busy',async()=>{
  const applied=[],finish=[],published=[]
  const queue=materialQueue((...args)=>{applied.push(args);return new Promise(resolve=>finish.push(resolve))},v=>published.push(v))
- const drained=queue(false,true,'dark',20,true);queue(false,true,'dark',24,true);queue(false,true,'dark',32,false)
- assert.deepEqual(applied,[[false,true,'dark',20,true]])
+ const drained=queue(false,true,'dark',20,true,true);queue(false,true,'dark',24,true,true);queue(true,true,'liquid-glass',32,false,false)
+ assert.deepEqual(applied,[[false,true,'dark',20,true,true]])
  finish.shift()('opaque');await Promise.resolve()
- assert.deepEqual(applied,[[false,true,'dark',20,true],[false,true,'dark',32,false]])
+ assert.deepEqual(applied,[[false,true,'dark',20,true,true],[true,true,'liquid-glass',32,false,false]])
  finish.shift()('opaque');await drained
  assert.equal(published.at(-1),'opaque')
 })

@@ -1,0 +1,36 @@
+/* Layered focus wins over legacy !important outlines, including teleported
+   menus. High contrast and forced colors retain their own visible outlines. */
+@layer pcKeyboardFocus {
+ @media (forced-colors:none) and (prefers-contrast:no-preference) {
+  :root {
+   --pc-caret:color-mix(in srgb,var(--color-brand) 76%,var(--pc-ink));
+   --pc-focus-halo:color-mix(in srgb,var(--color-brand) 17%,transparent);
+  }
+  :focus-visible {
+   outline:none!important;
+   box-shadow:0 0 0 2px var(--pc-caret),0 0 0 5px var(--pc-focus-halo)!important;
+  }
+  :is(input:not([type=range],[type=radio],[type=checkbox],[type=button],[type=submit],[type=color],[type=file]),textarea,[contenteditable=true]):focus {
+   outline:none!important;
+   caret-color:var(--pc-caret);
+   border-radius:var(--pc-radius-row,8px)!important;
+   border-color:color-mix(in srgb,var(--pc-caret) 62%,transparent)!important;
+   box-shadow:0 0 0 3px var(--pc-focus-halo)!important;
+  }
+  /* Compound fields already indicate focus on their containing surface. */
+  :is(.cmd-head,.cc-search,.friends-field) input:focus {
+   outline:none!important;
+   box-shadow:none!important;
+   border-color:transparent!important;
+  }
+  .friends-field:focus-within {
+   background:color-mix(in srgb,var(--color-brand) 9%,transparent);
+   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-brand) 23%,transparent);
+  }
+  /* A focus target for opening a dialog is not an interactive control. */
+  :is([role=dialog],dialog,main,section)[tabindex="-1"]:focus-visible {
+   outline:none!important;
+   box-shadow:none!important;
+  }
+ }
+}

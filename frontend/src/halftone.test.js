@@ -21,41 +21,46 @@ test('actual Bayer ordering/four levels and changing, coherent wave field',()=>{
  assert.deepEqual([...levels].sort(),[0,1/3,2/3,1].sort());assert.ok(shifted>100&&local<shifted/10)
  const bounds=[[10,20,110,70]];assert.equal(attenuation(20,40,bounds),.08);assert.equal(attenuation(200,40,bounds),1)
 })
-test('hidden/offscreen/contrast no work; reduced/game one static frame; max caps to 30 FPS',()=>{
+test('hidden/offscreen/contrast no work; reduced/game one static frame; full motion targets 60 actual FPS',()=>{
  for(const s of [{visible:false},{intersecting:false},{hidden:true},{paused:true},{forced:true},{enabled:false}])assert.equal(halftonePolicy(s).paint,false)
- for(const s of [{effectsPaused:true},{motion:'off'},{motion:'reduced'},{reduced:true},{staticOnly:true}])assert.deepEqual(halftonePolicy(s),{animate:false,paint:true,fps:24})
+ for(const s of [{effectsPaused:true},{motion:'off'},{motion:'reduced'},{reduced:true},{staticOnly:true}])assert.deepEqual(halftonePolicy(s),{animate:false,paint:true,fps:60})
  const pending=new Map(),frames=[];let id=0
  const loop=createHalftoneLoop({request:cb=>(pending.set(++id,cb),id),cancel:i=>pending.delete(i),draw:(dt,active)=>frames.push([dt,active])})
  const tick=t=>{for(const [i,cb]of [...pending]){pending.delete(i);cb(t)}}
  loop.setPolicy(halftonePolicy({level:'max'}));for(let i=0;i<60;i++)tick(i*1000/60)
- assert.ok(frames.length>=28&&frames.length<=31)
+ assert.ok(frames.length===60)
  loop.setPolicy(halftonePolicy({effectsPaused:true}));tick(1500);assert.equal(pending.size,0);assert.deepEqual(frames.at(-1),[0,false])
  loop.setPolicy(halftonePolicy({}));loop.setPolicy(halftonePolicy({hidden:true}));assert.equal(pending.size,0)
  loop.dispose();loop.invalidate();assert.equal(pending.size,0)
 })
 
-test('deadline wake keeps the established paint cadence without polling every refresh; pause cancels both queues',()=>{
- function run(timed){
-  let now=0,id=0,callbacks=0,paints=0
+test('60fps phase survives 60/75/120/144/240Hz and real slower displays; no catch-up burst',()=>{
+ function run(refresh,timed){
+  let now=0,id=0,callbacks=0,paints=0,elapsed=0
   const frames=new Map(),timers=new Map()
   const loop=createHalftoneLoop({
-   request:cb=>(frames.set(++id,cb),id),cancel:i=>frames.delete(i),draw:()=>paints++,
+   request:cb=>(frames.set(++id,cb),id),cancel:i=>frames.delete(i),draw:dt=>{paints++;elapsed+=dt},
    ...(timed?{now:()=>now,wait:(cb,ms)=>(timers.set(++id,{cb,at:now+ms}),id),clearWait:i=>timers.delete(i)}:{})
   })
   loop.setPolicy(halftonePolicy())
-  for(let i=0;i<240;i++){
-   now=i*1000/120
+  for(let i=0;i<refresh*3;i++){
+   now=i*1000/refresh
    for(const [key,t] of [...timers])if(t.at<=now){timers.delete(key);t.cb()}
+   const before=paints
    for(const [key,cb] of [...frames]){frames.delete(key);callbacks++;cb(now)}
+   assert.ok(paints-before<=1,'one draw at most per actual display frame')
   }
+  assert.ok(Math.abs(paints-Math.min(refresh,60)*3)<=1,refresh+' Hz produced '+paints+' frames')
+  assert.ok(elapsed>2.9&&elapsed<=3)
   loop.setPolicy(halftonePolicy({paused:true}))
   assert.equal(timers.size,0);assert.equal(frames.size,0)
   loop.dispose();loop.invalidate();assert.equal(frames.size,0);assert.equal(timers.size,0)
   return {callbacks,paints}
  }
- const before=run(false),after=run(true)
+ for(const refresh of [30,60,75,120,144,240]){run(refresh,false);run(refresh,true)}
+ const before=run(240,false),after=run(240,true)
  assert.equal(after.paints,before.paints)
- assert.ok(after.callbacks<=after.paints*1.35&&after.callbacks<before.callbacks*.5)
+ assert.ok(after.callbacks<before.callbacks*.8,JSON.stringify({before,after}))
 })
 test('real static renderer omits identical paints, reuses ImageData, and invalidates actual palette/mutable shields',()=>{
  let allocations=0,writes=0,latest

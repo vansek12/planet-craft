@@ -61,11 +61,13 @@ try{
  await request('Emulation.setDeviceMetricsOverride',{width:840,height:530,mobile:false,deviceScaleFactor:1});
  await request('Emulation.setFocusEmulationEnabled',{enabled:true});
  await request('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'},{name:'forced-colors',value:'none'},{name:'prefers-reduced-motion',value:'no-preference'}]});
- const cases=process.argv.includes('--ru-only')?[['ru',130]]:process.argv.includes('--en-only')?[['en',100]]:[['en',100],['ru',130]];
+ const ux=process.argv.includes('--ux');
+ const cases=ux?[[460,300],[840,530],[1280,800]]:process.argv.includes('--ru-only')?[['ru',130]]:process.argv.includes('--en-only')?[['en',100]]:[['en',100],['ru',130]];
  let failures=0;
  for(const [lang,scale] of cases){
-  await request('Page.navigate',{url:origin+'/?'+(process.argv.includes('--home-only')?'homeProbe':'compact')+'&lang='+lang+'&scale='+scale+(process.argv.includes('--effects-only')?'&effectsOnly':'')+(process.argv.includes('--effects-preview')?'&effectsPreview':'')});let result=null;
-  for(let i=0;i<500;i++){result=await evaluate("JSON.stringify({result:document.body?.dataset.result,summary:document.getElementById('summary')?.textContent})");result=JSON.parse(result||'{}');if(result.result)break;await sleep(70)}
+  if(ux)await request('Emulation.setDeviceMetricsOverride',{width:lang,height:scale,mobile:false,deviceScaleFactor:1});
+  await request('Page.navigate',{url:origin+'/?'+(ux?'ux':process.argv.includes('--home-only')?'homeProbe':'compact')+'&lang='+lang+'&scale='+scale+(process.argv.includes('--effects-only')?'&effectsOnly':'')+(process.argv.includes('--effects-preview')?'&effectsPreview':'')});let result=null;
+  for(let i=0;i<500;i++){result=await evaluate("JSON.stringify({result:document.body?.dataset.result,summary:document.getElementById('summary')?.textContent})");result=JSON.parse(result||'{}');if(result.result&&(!ux||result.summary.includes('"size":['+lang+','+scale+']')||result.result==='fail'))break;await sleep(70)}
   console.log(lang+'/'+scale+': '+JSON.stringify(result));if(result.result!=='pass')failures++;
  }
  if(failures)throw Error(failures+' compact app scenario(s) failed');

@@ -12,6 +12,8 @@ export const integer = (value, low, high, fallback) =>
   Number.isFinite(value) ? Math.min(high, Math.max(low, Math.round(value))) : fallback
 export const memory = mb => integer(mb, 512, 65536, 4096)
 export const downloadLimit = n => integer(n, 1, 10, 10)
+export const writeLimit = n => integer(n, 1, 50, 50)
+export const cacheLimit = n => integer(n, 0, 100, 5)
 export const immersiveBlurDefaults = Object.freeze({ immersiveBlurDepth:80, immersiveBlurStrength:28 })
 export const immersiveBlurDepth = value => integer(value,64,100,immersiveBlurDefaults.immersiveBlurDepth)
 export const immersiveBlurStrength = value => integer(value,24,32,immersiveBlurDefaults.immersiveBlurStrength)
@@ -24,7 +26,7 @@ export const recommendedMemory = total => total >= 2048
 // again. The marker is persisted with the app, never in the visual export.
 const HOME_ARC_LAYOUT_REVISION = 2
 export function normalizeSettings(defaults, source) {
-  const values = { ...immersiveBlurDefaults, ...defaults, homeArcLayoutRevision: HOME_ARC_LAYOUT_REVISION }
+  const values = { ...immersiveBlurDefaults, ...defaults, telemetryLauncherStarts: defaults.telemetryLauncherStarts===true, homeArcLayoutRevision: HOME_ARC_LAYOUT_REVISION }
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     Object.assign(values,normalizedPersonalization(values))
     values.hotkeys=normalizeHotkeys(values.hotkeys)
@@ -42,6 +44,7 @@ export function normalizeSettings(defaults, source) {
     if (source.homeArcRadius === 132) values.homeArcRadius = personalizationDefaults.homeArcRadius
   }
   values.homeArcLayoutRevision = HOME_ARC_LAYOUT_REVISION
+  values.telemetryLauncherStarts = values.telemetryLauncherStarts===true
   values.lang = values.lang === 'en' ? 'en' : 'ru'
   if (!themes.includes(values.theme)) values.theme = 'dark'
   if (!motions.includes(values.motion)) values.motion = 'system'
@@ -56,6 +59,8 @@ export function normalizeSettings(defaults, source) {
   if (!/^#[a-f0-9]{6}$/i.test(values.accentColor)) values.accentColor = DEFAULT_ACCENT
   values.memoryMb = memory(values.memoryMb)
   values.maxConcurrentDownloads = downloadLimit(values.maxConcurrentDownloads)
+  values.maxConcurrentWrites = writeLimit(values.maxConcurrentWrites)
+  values.cacheLimitGb = cacheLimit(values.cacheLimitGb)
   values.friendsServer = values.friendsServer?.trim() || defaults.friendsServer
   if(values.pcLogin&&values.pcToken)values.pcAccountEndpoint=accountEndpointBinding(values)
   return normalizePerformanceState(values,source)
@@ -196,14 +201,16 @@ export function validAppearanceProfiles(value){
 export function appearanceCategoryPatch(category,defaults={}){
  const all=visualPreferences({theme:'dark',motion:'system',uiScale:100,accentColor:DEFAULT_ACCENT,glassMatte:12,glassReduceTransparency:false,...defaults})
  const groups={
-  appearance:['theme','uiScale','accentColor',...glassThemeResetKeys,'glassReduceTransparency','interfaceDensity','textSize','windowCornerRadius','customSchemeEnabled','customSurfaceColor','customPanelColor','customInkColor','customMutedColor','glassGlintsEnabled','customBgBlur','customBgDim'],
+  appearance:['theme','seasonalBaseTheme','garlandColor','winterEffect','uiScale','accentColor','liquidGlassEnabled',...glassThemeResetKeys,'glassReduceTransparency','interfaceDensity','textSize','windowCornerRadius','customSchemeEnabled','customSurfaceColor','customPanelColor','customInkColor','customMutedColor','glassGlintsEnabled','customBgBlur','customBgDim'],
   home:Object.keys(personalizationDefaults).filter(k=>k.startsWith('home')||k==='startScreen'),
-  workspace:Object.keys(personalizationDefaults).filter(k=>k.startsWith('library')||k.startsWith('catalog')||k==='installedContentGroup'),
-  navigation:['navigationMode','navigationHideSensitivity','rememberWindowGeometry','controlSidebarWidth','controlSidebarCompact'],
-  effects:['motion','effectsPreset','effectSpeed','effectIntensity','immersiveBlurDepth','immersiveBlurStrength','immersiveBlurSidebarStrength','immersiveBlurSettingsStrength',...Object.keys(personalizationDefaults).filter(k=>k.endsWith('Enabled')&&!['glassGlintsEnabled','glassAnimationsEnabled','customSchemeEnabled'].includes(k))],
+  workspace:['rememberWindowGeometry',...Object.keys(personalizationDefaults).filter(k=>k.startsWith('library')||k.startsWith('catalog')||k==='installedContentGroup')],
+  navigation:['navigationMode','navigationHideSensitivity','controlSidebarWidth','controlSidebarCompact'],
+  effects:['motion','effectsPreset','effectSpeed','effectIntensity','immersiveBlurDepth','immersiveBlurStrength','immersiveBlurSidebarStrength','immersiveBlurSettingsStrength',...Object.keys(personalizationDefaults).filter(k=>k.endsWith('Enabled')&&!['glassGlintsEnabled','glassAnimationsEnabled','customSchemeEnabled','liquidGlassEnabled'].includes(k))],
   hotkeys:['hotkeys']
  }
- return Object.fromEntries((groups[category]||[]).map(k=>[k,all[k]]))
+ const patch=Object.fromEntries((groups[category]||[]).map(k=>[k,all[k]]))
+ if(category==='workspace')Object.assign(patch,{hideSidebar:defaults.hideSidebar??false,showPlaytime:defaults.showPlaytime??false})
+ return patch
 }
 export function accentPalette(hex, light, backdrop) {
   const color = /^#[\da-f]{6}$/i.test(hex) ? hex : DEFAULT_ACCENT

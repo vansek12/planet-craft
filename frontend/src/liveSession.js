@@ -81,7 +81,7 @@ export function normalizeInstanceSharing(inst){
  return inst;
 }
 
-const TERMINAL_SYNC=new Set(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID','LIVE_FORBIDDEN','LIVE_REVISION_REGRESSED','LIVE_CONFLICT','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT']);
+const TERMINAL_SYNC=new Set(['LIVE_PACK_MISSING','LIVE_SNAPSHOT_MISSING','LIVE_INVALID_ID','LIVE_FORBIDDEN','LIVE_REVISION_REGRESSED','LIVE_CONFLICT','LIVE_STORAGE_UNAVAILABLE','LIVE_SERVER_LIMIT','LIVE_FEATURE_DISABLED']);
 export function liveFailureCode(error){
  const value=String(error?.message||error||'');
  if(value==='Shared pack not found')return 'LIVE_PACK_MISSING';
@@ -102,7 +102,7 @@ export function liveCanResume(failure,link,pack){
  // A writable status does not establish that the same archive fits the
  // per-file, aggregate or provider quota. Manual sync may retry; only its
  // successful completion (or an explicit recovery) clears this diagnosis.
- if(failure.code==='LIVE_INVALID_ID'||liveQuotaPaused(failure,link))return false;
+ if(failure.code==='LIVE_INVALID_ID'||failure.code==='LIVE_FEATURE_DISABLED'||liveQuotaPaused(failure,link))return false;
  if(failure.code==='LIVE_STORAGE_UNAVAILABLE'&&pack.storageWritable!==true)return false;
  if(failure.code==='LIVE_SNAPSHOT_MISSING'&&pack.revision>0&&pack.snapshotAvailable!==true)return false;
  if(link.dirty&&(!['owner','editor'].includes(pack.role)||pack.revision!==link.revision))return false;

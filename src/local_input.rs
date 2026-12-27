@@ -174,6 +174,26 @@ pub async fn cancel_local_input(
 }
 
 #[tauri::command]
+pub async fn preview_local_pack(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    inputs: State<'_, LocalInputs>,
+    id: String,
+) -> Result<catalog::PackPreview, String> {
+    main_only(&window)?;
+    let slot = inputs.slot.clone();
+    let base = state.base_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = slot.lock().map_err(worker_error)?;
+        let upload = guard.as_mut().filter(|s| s.id == id && s.meta.folder.is_none()
+            && s.filled == s.meta.size).ok_or("Incomplete pack")?;
+        upload.file.rewind().map_err(worker_error)?;
+        upload.touched = Instant::now();
+        catalog::preview_pack(&mut upload.file, &base, &upload.meta.instance_id).map_err(worker_error)
+    }).await.map_err(worker_error)?
+}
+
+#[tauri::command]
 pub async fn finish_local_input(
     app: AppHandle,
     window: WebviewWindow,

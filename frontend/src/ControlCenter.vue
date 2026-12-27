@@ -107,7 +107,11 @@ function onFieldRow(e){
 function remember(id){if(pane.value&&sections.some(s=>s.id===id))scrollPositions.set(id,pane.value.scrollTop)}
 function restore(id){const p=pane.value;if(p&&(!p.contains(document.activeElement)||document.activeElement===p))p.scrollTop=scrollPositions.get(id)||0}
 function clear(focus=false){emit('update:query','');if(focus)focusSearch();else searchExpanded.value=false}
-function choose(id){clear();if(id!==props.active)emit('update:active',id)}
+function choose(id){
+ clear()
+ if(id!==props.active)emit('update:active',id)
+ else if(pane.value){scrollPositions.delete(id);pane.value.scrollTop=0}
+}
 function visit(step){const n=cursor.value+step;if(n<0){if(props.embeddedWindow)emit('close');return}if(n>=visits.value.length)return;cursor.value=n;ignoredVisit=visits.value[n];choose(ignoredVisit)}
 function moveTab(e,d){const tabs=Array.from(categoryNav.value?.querySelectorAll('[role=tab]')||[]);if(!tabs.length)return;const i=tabs.indexOf(e.currentTarget)
  const target=d==='first'?tabs[0]:d==='last'?tabs.at(-1):tabs[(i+d+tabs.length)%tabs.length];choose(target.dataset.tab);target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'})}
@@ -171,6 +175,7 @@ onBeforeUnmount(()=>{stopFeedback();stopRanges();sideObserver?.disconnect();side
     <div class="cc-brand-slot" aria-hidden="true"><img v-if="!embeddedWindow" :src="logo||'/logo.png'" alt=""/></div>
     <button v-if="compactLayout" type="button" class="cc-search-icon cc-icon" :title="t('searchPreferences')" :aria-label="t('searchPreferences')" @click="focusSearch(true)"><Search :size="15"/></button>
     <div v-else class="cc-search" @focusout="searchBlur">
+    <span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>
     <Search :size="15" aria-hidden="true"/>
     <input ref="searchBox" id="cc-find" type="search" role="combobox" autocomplete="off" spellcheck="false" :aria-label="t('searchPreferences')" :placeholder="ru?'Поиск':'Search'"
       aria-autocomplete="list" aria-controls="cc-results" :aria-expanded="!browsing" :aria-activedescendant="!browsing&&results.length?'cc-match-'+selected:undefined" v-model="searchText" @keydown="queryKey"/>

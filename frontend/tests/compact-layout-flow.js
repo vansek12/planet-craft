@@ -53,7 +53,7 @@ export async function verifyCompactLayout({d,q,all,shown,visible,check,need,clic
  await choosePreset(1)
  check(doc.dataset.pcGradualBlurEnabled==='true'&&doc.dataset.pcImmersiveBlurDepth==='80'&&doc.dataset.pcEffectSpeed==='1','Balanced restores baseline effect defaults')
  // The rest of the geometry fixture intentionally uses static motion.
- q('#cc-motion',frame).scrollIntoView({block:'center',behavior:'instant'});await delay(60);await click(q('#cc-motion',frame));const offMotion=await wait(()=>visible('#cc-motion-menu [role=option]:last-child'),'motion mode options');await click(offMotion);await delay(90)
+ q('#cc-motion',frame).scrollIntoView({block:'center',behavior:'instant'});await delay(60);await click(q('#cc-motion',frame));const offMotion=await wait(()=>visible('#cc-motion-menu [role=option]:not(:has(~ [role=option]))'),'motion mode options');await click(offMotion);await delay(90)
  check(box(frame).right<=innerWidth+2&&box(frame).bottom<=innerHeight+2,'embedded settings stays within window')
  esc();await wait(()=>!visible('.cc-frame'),'settings closed');if(new URLSearchParams(location.search).has('effectsOnly'))return metrics()
  setStage('Friends')

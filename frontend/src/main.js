@@ -4,10 +4,13 @@ import './style.css'
 import './designTokens.css'
 import {installScrollEdges} from './scrollEdges.js'
 import './scrollEdges.css'
-// Select the root before importing App.vue: the preferences WebView must never
-// initialize the launcher writer, game listeners, friends socket or Discord RPC.
-const isControl = window.__TAURI__?.window?.getCurrentWindow?.().label === 'control'
-const App = defineAsyncComponent({loader:isControl ? () => import('./ControlWindow.vue') : () => import('./App.vue'),timeout:30000})
+// Settings now lives in App. Never initialize persistence, game listeners or
+// network sessions if a stale native client opens a secondary WebView.
+const App = defineAsyncComponent({loader:async()=>{
+  const label=window.__TAURI__?.window?.getCurrentWindow?.()?.label
+  if (label && label !== 'main') throw new Error('Unsupported launcher window')
+  return import('./App.vue')
+},timeout:30000})
 
 const app = createApp(App)
 const root = document.getElementById('app')
@@ -19,7 +22,7 @@ function reportFailure(source,error,operation){
   const reference=diagnosticReference(record)
   if(reference!==lastShown){
     lastShown=reference
-    if(root?.querySelector('.pc-shell,.pc-control-window,.cc-frame'))
+    if(root?.querySelector('.pc-shell,.cc-frame'))
       window.dispatchEvent(new CustomEvent('planetcraft-error',{detail:reference}))
   }
   return record
@@ -27,7 +30,7 @@ function reportFailure(source,error,operation){
 function showStartupFailure(record,initialLifecycle=false){
   const splash=document.getElementById('splash')
   if(startupFailed||!splash||splash.classList.contains('hide')||splash.inert||
-    (!initialLifecycle&&root?.querySelector('.pc-shell,.pc-control-window,.cc-frame')))return
+    (!initialLifecycle&&root?.querySelector('.pc-shell,.cc-frame')))return
   startupFailed=true
   splash.inert=false
   splash.classList.remove('hide')

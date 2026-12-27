@@ -7,6 +7,7 @@ import {normalizeHomeLayout} from '../src/homeLayout.js'
 import '../src/designTokens.css'
 import '../src/commandRefinement.css'
 import '../src/chromaticPlay.css'
+import '../src/ux.css'
 const checks=[],ok=(name,yes)=>{if(!yes)throw Error(name);checks.push(name)}
 const q=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const box=el=>el.getBoundingClientRect(),same=(a,b)=>['left','top','width','height'].every(k=>Math.abs(a[k]-b[k])<.2)
@@ -35,6 +36,11 @@ const luminance=color=>{
 }
 async function run(){
  app.mount(host);await settle()
+ const friends=()=>q('#app .pc-friend-count')
+ account.value={...account.value,friendCount:17,friendsHere:3};await nextTick()
+ ok('personal presence shows online and total',friends().textContent.trim()==='3/17')
+ account.value={...account.value,friendsHere:null};await nextTick()
+ ok('offline presence never invents zero online',friends().textContent.trim()==='17'&&!friends().querySelector('i'))
  const relativeBox=el=>{const r=box(el),frame=box(host);return {left:r.left-frame.left,top:r.top-frame.top,width:r.width,height:r.height}}
  const initialGroup=relativeBox(group()),initialFoot=relativeBox(q('#app .cmd-footer'))
  const actualBrand=box(brand().querySelector('img')),actualSearch=box(q('#app .cmd-head input'))
@@ -95,7 +101,7 @@ async function run(){
  settings.homeHiddenFooter=[];preview.mount(previewHost);await settle()
  const p=q('#preview-host .cmd-preview'),pf=p.querySelector('.cmd-footer'),pp=p.querySelector('.home-update-pill')
  for(const e of p.querySelectorAll('.cmd-logo-trigger,.home-account-trigger,.home-update-pill'))e.click()
- ok('real Home preview stays inert and shows chrome without emitting actions',p.inert&&previewEvents.length===0&&!!pp&&pf.scrollWidth<=pf.clientWidth+1&&box(pp).right<=box(p.querySelector('.cmd-footer-right')).left+1)
+ ok('real Home preview stays inert and shows chrome without emitting actions '+JSON.stringify([pf.scrollWidth,pf.clientWidth,box(pp).right,box(p.querySelector('.cmd-footer-right')).left]),p.inert&&previewEvents.length===0&&!!pp&&pf.scrollWidth<=pf.clientWidth+1&&box(pp).right<=box(p.querySelector('.cmd-footer-right')).left+1)
  preview.unmount();previewHost.remove()
  app.unmount()
  const overlay=createApp({render:()=>h(CommandSurface,{...base(),overlay:true})});overlay.mount(host);await settle()

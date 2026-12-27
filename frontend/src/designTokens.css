@@ -165,8 +165,8 @@
   --color-bg:var(--pc-solid-base); --surface-card:var(--pc-solid-panel); --pc-footer:#00000005;
 }
 :root[data-theme="oled"] {
-  --pc-solid-base:#000; --pc-solid-stage:#000; --pc-solid-work-base:#050505; --pc-solid-settings:#050505;
-  --pc-solid-sidebar:#080808; --pc-solid-panel:#141414; --pc-solid-control:#242424;
+  --pc-solid-base:#000; --pc-solid-stage:#000; --pc-solid-work-base:#000; --pc-solid-settings:#000;
+  --pc-solid-sidebar:#000; --pc-solid-panel:#101012; --pc-solid-control:#222226;
   --pc-solid-selected:#303032; --pc-solid-highlight:#333; --pc-solid-popover:#151516; --pc-solid-work-popup:#151516;
   --pc-depth-1:#060606; --pc-depth-15:#000; --pc-depth-2:#0c0c0c; --pc-depth-25:#121212;
   --pc-depth-3:#000; --pc-depth-35:#161616; --pc-depth-4:#171717; --pc-depth-5:#242424;
@@ -175,7 +175,7 @@
   --pc-ink-work:#eeeeef; --pc-ink-work-muted:#b4b4ba; --pc-ink-chrome:#b5b5b5;
   --pc-divider-strong:#404040; --pc-button-border:#262626;
   --pc-window-solid:#000; --pc-window-native:#000;
-  --pc-fill-sidebar:#080808; --pc-fill-group:#121212; --pc-fill-control:#171717;
+  --pc-fill-sidebar:#000; --pc-fill-group:#101012; --pc-fill-control:#1c1c20;
   --pc-fill-hover:#1b1b1b; --pc-fill-selected:#27272a; --pc-fill-keycap:#151515;
   --pc-stroke-subtle:#252525; --pc-stroke-edge:#363636; --pc-stroke-keycap:#3b3b3b;
   --color-bg:#000; --surface-card:#0c0c0c; --color-button-bg:#151515;
@@ -228,8 +228,8 @@
   --pc-glass-surface-edge:color-mix(in srgb,var(--pc-ink) 10%,transparent);
   --pc-glass-rim:color-mix(in srgb,var(--pc-ink) 12%,transparent);
   --pc-glass-glint:rgb(255 255 255 / calc(.36 * var(--pc-glass-highlights,.35)));
-  --pc-glass-surface-shadow:inset 0 2px 6px -4px rgb(255 255 255 / calc(.20 * var(--pc-glass-highlights,.35)));
-  --pc-glass-float-shadow:inset 0 2px 6px -4px var(--pc-glass-glint),inset 0 -3px 8px -6px #0007,0 2px 6px #0004,0 12px 30px #0005;
+  --pc-glass-surface-shadow:inset 0 1px 0 rgb(255 255 255 / calc(.06 * var(--pc-glass-highlights,.35)));
+  --pc-glass-float-shadow:0 4px 12px #0003,0 12px 26px #0003;
   --pc-window-solid:var(--pc-solid-base); --pc-window-native:var(--pc-glass-base);
   --pc-native-stage:var(--pc-glass-base); --pc-native-material:var(--pc-glass-base);
   --pc-native-work:var(--pc-glass-base); --pc-native-panel:var(--pc-glass-surface); --pc-native-settings:var(--pc-glass-base);
@@ -337,9 +337,9 @@
   }
 }
 
-/* Make the local family the actual default in the asynchronously loaded roots,
+/* Make the local family the actual default in the launcher,
    not only a fallback in components. Technical log/code faces stay monospace. */
-html body, body .pc-shell.shell, body .pc-shell.pc-control-window, body .pc-shell .cmd-surface,
+html body, body .pc-shell.shell, body .pc-shell .cmd-surface,
 body .pc-shell .page.instance-page {
   font-family: var(--pc-font-ui);
   font-optical-sizing: auto;
@@ -360,8 +360,7 @@ body .pc-shell .page.instance-page {
 :where(.pc-type-shortcut) { font:var(--pc-type-shortcut); letter-spacing:var(--pc-track-shortcut); }
 
 .pc-shortcut { display:inline-flex; align-items:center; gap:.1875rem; flex:none; white-space:nowrap; vertical-align:middle; }
-kbd.pc-keycap, .pc-shell.shell .pc-shortcut > kbd.pc-keycap,
-.pc-shell.pc-control-window .pc-shortcut > kbd.pc-keycap {
+kbd.pc-keycap, .pc-shell.shell .pc-shortcut > kbd.pc-keycap {
   display:inline-grid; place-items:center; min-inline-size:1.25rem; min-block-size:1.25rem;
   padding:0 .25rem; border:1px solid var(--pc-stroke-keycap); border-radius:var(--pc-radius-keycap);
   background:var(--pc-fill-keycap); color:var(--pc-ink-muted);

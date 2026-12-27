@@ -1,0 +1,35 @@
+/* Static edge crystals. One tiled layer moves behind the home content. */
+.pc-frost {display:none}
+@media (forced-colors:none) and (prefers-contrast:no-preference) {
+ .pc-shell>.pc-frost {
+  display:block;position:absolute;inset:0;z-index:23;pointer-events:none;user-select:none;
+  border-radius:inherit;overflow:hidden;
+  box-shadow:inset 0 0 4px #b1e6ff47,inset 0 0 22px #75bfff38,inset 0 0 58px #62baff18;
+ }
+ .pc-frost::before,.pc-frost::after,.pc-frost>i::before,.pc-frost>i::after {
+  content:"";position:absolute;top:0;left:0;width:min(30%,290px);aspect-ratio:4/3;opacity:.64;
+  background-image:url(./winter-frost.svg);
+  background-repeat:no-repeat;
+  background-position:top left;
+  background-size:contain;
+  mask-image:linear-gradient(to right,#000 0,transparent 35px),linear-gradient(to bottom,#000 0,transparent 32px);
+ }
+ .pc-frost::after,.pc-frost>i::after {inset:auto 0 0 auto;transform:rotate(180deg)}
+ .pc-frost>i {position:absolute;inset:0;transform:scaleX(-1);opacity:.68}
+ .pc-frost>i::before,.pc-frost>i::after {width:min(19%,175px)}
+
+ .pc-shell.in-command[data-winter=snow] .cmd-surface:not(.cmd-preview,.cmd-overlay)::before {
+  content:"";position:absolute;inset:-320px 0 0;z-index:-1;pointer-events:none;
+  background:url(./winter-snow.svg) repeat;opacity:.32;
+ }
+ @media (prefers-reduced-motion:no-preference) and (min-height:380px) {
+  html[data-motion=full]:not([data-paused=true],[data-pc-inactive=true],[data-effects-paused=true],[data-pc-game-active=true])
+  .pc-shell.in-command[data-winter=snow] .cmd-surface.launcher-idle:not(.cmd-overlay,.cmd-preview)::before {
+   animation:pc-snowfall 24s linear infinite;
+  }
+ }
+}
+@keyframes pc-snowfall {
+ from {transform:translateY(0)}
+ to {transform:translateY(320px)}
+}

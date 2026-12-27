@@ -32,7 +32,8 @@ impl ResolvedTheme {
         self != Self::Light
     }
     fn supports_material(self) -> bool {
-        !matches!(self, Self::Oled | Self::Seasonal)
+        // Native Acrylic paints past the custom region. Only the dedicated glass theme retains it.
+        self == Self::LiquidGlass
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +118,7 @@ mod palette_tests {
                 (16, 16, 18),
                 (24, 24, 27),
                 (24, 24, 27),
-                true,
+                false,
             ),
             (
                 Light,
@@ -125,7 +126,7 @@ mod palette_tests {
                 (250, 251, 252),
                 (250, 251, 252),
                 (250, 251, 252),
-                true,
+                false,
             ),
             (Oled, (0, 0, 0), (0, 0, 0), (0, 0, 0), (5, 5, 5), false),
             (
@@ -184,6 +185,7 @@ pub async fn set_window_material(
     theme: Option<String>,
     corner_radius: Option<u32>,
     remember_geometry: Option<bool>,
+    custom_corners: Option<bool>,
 ) -> Result<String, String> {
     if !matches!(window.label(), "main" | "control") {
         return Err("Window material is unavailable for this window".into());
@@ -192,11 +194,11 @@ pub async fn set_window_material(
     crate::window_lifecycle::set_remember_geometry(&window, remember_geometry);
     #[cfg(windows)]
     {
-        windows_material::set(window, enabled, profile, corner_radius).await
+        windows_material::set(window, enabled, profile, corner_radius, custom_corners).await
     }
     #[cfg(not(windows))]
     {
-        let _ = (enabled, profile, corner_radius);
+        let _ = (enabled, profile, corner_radius, custom_corners);
         Ok("opaque".into())
     }
 }
@@ -302,7 +304,8 @@ mod windows_material {
                     .is_some_and(|controller| display_color(&controller, opaque_backing(profile, forced), false));
                 // Establish the actual clipping path WHILE hidden. Maximized
                 // restores keep native square/full-workarea treatment.
-                let compatible = painted && forced == Some(false);
+                let custom = crate::window_lifecycle::main_custom_corners(&owner, None, !profile.theme.supports_material());
+                let compatible = painted && forced == Some(false) && custom;
                 let radius = crate::window_lifecycle::main_corner_radius(&owner, corner_radius);
                 if compatible && crate::window_lifecycle::startup_maximized(&owner) {
                     crate::window_shape::defer_until_restore(&owner, radius, edges(profile));
@@ -374,7 +377,8 @@ mod windows_material {
             let hwnd = HWND(raw.0);
             let forced = forced_colors();
             apply_chrome(hwnd, profile, owner.is_focused().unwrap_or(false), forced);
-            let must_be_opaque = forced != Some(false) || !profile.theme.supports_material();
+            let custom = crate::window_lifecycle::main_custom_corners(&owner, None, !profile.theme.supports_material());
+            let must_be_opaque = forced != Some(false) || !profile.theme.supports_material() || custom;
             // Query the STA controller once. An already matching backing needs
             // no setter (which invalidates WebView composition), and an actual
             // material backdrop remains transparent on a compatible route.
@@ -393,7 +397,7 @@ mod windows_material {
             // Only confirmed opaque content can use the experimental native
             // region. A real DWM backdrop keeps the proven system frame.
             let radius = crate::window_lifecycle::main_corner_radius(&owner, None);
-            crate::window_shape::set(&owner, opaque && forced==Some(false)
+            crate::window_shape::set(&owner, opaque && custom && forced==Some(false)
                 && owner.label()=="main",radius,edges(profile));
             apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
         });
@@ -493,23 +497,21 @@ mod windows_material {
         display_color_from(controller, backing, transparent, background_color(controller))
     }
 
+    // A real backdrop can never be requested with the custom corner mask.
+    fn custom_corner_policy(theme: ResolvedTheme, material: bool, requested: Option<bool>) -> bool {
+        !theme.supports_material() || (!material && requested == Some(true))
+    }
+
     fn choose_material(
         allowed: bool,
         theme: ResolvedTheme,
         mut try_mode: impl FnMut(DWM_SYSTEMBACKDROP_TYPE) -> bool,
     ) -> Option<&'static str> {
-        if !allowed {
+        if !allowed || !theme.supports_material() {
             return None;
         }
-        if try_mode(DWMSBT_TRANSIENTWINDOW) {
-            return Some("acrylic");
-        }
-        // Mica samples the wallpaper once, not the windows behind the launcher.
-        // Never announce it as a successful live desktop material in Liquid Glass.
-        if theme != ResolvedTheme::LiquidGlass && try_mode(DWMSBT_MAINWINDOW) {
-            return Some("mica");
-        }
-        None
+        // Liquid Glass requires actual live Acrylic, not wallpaper-only Mica.
+        try_mode(DWMSBT_TRANSIENTWINDOW).then_some("acrylic")
     }
 
     #[cfg(test)]
@@ -561,21 +563,21 @@ mod windows_material {
         }
 
         #[test]
+        fn glass_toggle_selects_region_only_when_material_disabled() {
+            assert!(custom_corner_policy(ResolvedTheme::Dark, false, None));
+            assert!(custom_corner_policy(ResolvedTheme::Light, true, Some(false)));
+            assert!(!custom_corner_policy(ResolvedTheme::LiquidGlass, true, Some(true)));
+            assert!(!custom_corner_policy(ResolvedTheme::LiquidGlass, false, Some(false)));
+            assert!(!custom_corner_policy(ResolvedTheme::LiquidGlass, false, None));
+            assert!(custom_corner_policy(ResolvedTheme::LiquidGlass, false, Some(true)));
+        }
+        #[test]
         fn actual_native_results_select_material_or_opaque() {
             let mut tried = Vec::new();
-            assert_eq!(
-                choose_material(true, ResolvedTheme::Dark, |v| {
-                    tried.push(v);
-                    v == DWMSBT_MAINWINDOW
-                }),
-                Some("mica")
-            );
-            assert_eq!(tried, [DWMSBT_TRANSIENTWINDOW, DWMSBT_MAINWINDOW]);
-            assert_eq!(
-                choose_material(true, ResolvedTheme::Dark, |v| v == DWMSBT_TRANSIENTWINDOW),
-                Some("acrylic")
-            );
-            assert_eq!(choose_material(true, ResolvedTheme::Dark, |_| false), None);
+            for theme in [ResolvedTheme::Dark, ResolvedTheme::Light, ResolvedTheme::Oled, ResolvedTheme::Seasonal] {
+                assert_eq!(choose_material(true, theme, |v| { tried.push(v); true }), None);
+            }
+            assert!(tried.is_empty(), "ordinary themes never request a backdrop");
             let mut attempted = Vec::new();
             assert_eq!(choose_material(true, ResolvedTheme::LiquidGlass, |mode| {
                 attempted.push(mode); mode == DWMSBT_MAINWINDOW
@@ -590,6 +592,7 @@ mod windows_material {
         enabled: bool,
         theme: ResolvedTheme,
         corner_radius: Option<u32>,
+        custom_corners: Option<bool>,
     ) -> Result<String, String> {
         let owner = window.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -621,7 +624,9 @@ mod windows_material {
                         }
                     };
                     let radius = crate::window_lifecycle::main_corner_radius(&owner, corner_radius);
-                    let allowed = enabled
+                    let custom = custom_corner_policy(theme, enabled, custom_corners);
+                    crate::window_lifecycle::main_custom_corners(&owner, Some(custom), custom);
+                    let allowed = enabled && !custom
                         && !crate::window_lifecycle::startup_pending(&owner)
                         && theme.supports_material()
                         // Inactive Desktop Acrylic can read back successfully while
@@ -630,15 +635,14 @@ mod windows_material {
                         && (theme != ResolvedTheme::LiquidGlass || unsafe { GetForegroundWindow() } == hwnd)
                         && effects_allowed(forced)
                         && theme_applied;
-                    // Preserve true Acrylic/Mica when available; the custom
-                    // shape is an explicitly opaque-only experiment until the
-                    // OS compositor's material can be verified with it.
-                    if allowed || forced!=Some(false) {
+                    // The dedicated glass theme keeps standard Windows corners even
+                    // when inactive; ordinary themes retain their custom region.
+                    if !custom || forced!=Some(false) {
                         crate::window_shape::deactivate(&owner);
                         apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                     }
-                    // Public DWM Acrylic/Mica only. OLED and Seasonal are always
-                    // opaque to keep black/seasonal surfaces truthful.
+                    // Native Acrylic only for Liquid Glass. Other themes use the
+                    // existing DPI-scaled HWND region, retaining the chosen radius.
                     if let Some(name) = choose_material(allowed, theme, |mode| {
                         // WebView2 can rebuild its compositor surface when switching
                         // from the opaque splash. Expose the frame *after* its alpha
@@ -656,7 +660,7 @@ mod windows_material {
                         apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                         return Err("WebView background unavailable; use opaque CSS".into());
                     }
-                    crate::window_shape::set(&owner, forced==Some(false)
+                    crate::window_shape::set(&owner, custom && forced==Some(false)
                         && owner.label()=="main",radius,edges(profile));
                     apply_chrome(hwnd,profile,owner.is_focused().unwrap_or(false),forced);
                     Ok("opaque")

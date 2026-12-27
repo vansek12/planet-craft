@@ -5,7 +5,8 @@ use std::sync::{
 };
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use crate::versions::{download_with_sha1_progress, parse_version_spec, LoaderKind};
+use crate::versions::{parse_version_spec, LoaderKind};
+use crate::content_cache::catalog_file;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -96,6 +97,7 @@ pub struct ModFile {
 #[derive(Deserialize, Serialize)]
 pub struct ModHashes {
     pub sha1: String,
+    #[serde(default)] pub sha512: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -215,6 +217,7 @@ pub struct ContentEntry {
 pub struct ScanResult {
     pub detected: HashMap<String, String>,
     pub existing_files: Vec<String>,
+    pub disabled_files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -486,7 +489,7 @@ pub async fn install_mod(
         if is_root || !dest.exists() {
             let emit_key = task_key.unwrap_or(slug).to_string();
             let emit_name = file.filename.clone();
-            download_with_sha1_progress(client, &file.url, &dest, &file.hashes.sha1, |done, total| {
+            catalog_file(app, client, &file.url, &dest, &file.hashes.sha1, u64::MAX, |done, total| {
                 let _ = app.emit(
                     "mc-mod-progress",
                     serde_json::json!({ "key": emit_key, "filename": emit_name, "done": done, "total": total }),
@@ -559,7 +562,7 @@ pub async fn install_mod_file(
     let dest = target_dir.join(filename);
     let emit_key = task_key.unwrap_or(filename).to_string();
     let emit_name = filename.to_string();
-    download_with_sha1_progress(client, url, &dest, sha1, |done, total| {
+    catalog_file(app, client, url, &dest, sha1, u64::MAX, |done, total| {
         let _ = app.emit(
             "mc-mod-progress",
             serde_json::json!({ "key": emit_key, "filename": emit_name, "done": done, "total": total }),
@@ -634,9 +637,10 @@ fn sha1_file(path: &Path) -> Result<String> {
 // Keep the SHA and filename semantics identical for the scan command.
 // Running this filesystem pass off the async executor lets UI IPC and
 // unrelated downloads continue while large mod files are hashed.
-fn scan_installed_hashes(instance_dir: &Path) -> Result<(HashMap<String, String>, Vec<String>)> {
+fn scan_installed_hashes(instance_dir: &Path) -> Result<(HashMap<String, String>, Vec<String>, Vec<String>)> {
     let mut hash_to_file: HashMap<String, String> = HashMap::new();
     let mut existing_files: Vec<String> = Vec::new();
+    let mut disabled_files = Vec::new();
 
     for sub in ["mods", "resourcepacks", "shaderpacks"] {
         let dir = instance_dir.join(sub);
@@ -655,13 +659,14 @@ fn scan_installed_hashes(instance_dir: &Path) -> Result<(HashMap<String, String>
             if !(lower.ends_with(".jar") || lower.ends_with(".zip")) {
                 continue;
             }
+            if name.ends_with(".disabled") { disabled_files.push(base.clone()); }
             existing_files.push(base.clone());
             if let Ok(h) = sha1_file(&entry.path()) {
                 hash_to_file.insert(h, base);
             }
         }
     }
-    Ok((hash_to_file, existing_files))
+    Ok((hash_to_file, existing_files, disabled_files))
 }
 
 /// Сканирует папки mods / resourcepacks / shaderpacks сборки,
@@ -679,12 +684,12 @@ async fn scan_installed_content_at(
     api: &str,
 ) -> Result<ScanResult> {
     let owned = instance_dir.to_owned();
-    let (hash_to_file, existing_files) =
+    let (hash_to_file, existing_files, disabled_files) =
         tokio::task::spawn_blocking(move || scan_installed_hashes(&owned)).await??;
 
     let mut detected: HashMap<String, String> = HashMap::new();
     if hash_to_file.is_empty() {
-        return Ok(ScanResult { detected, existing_files });
+        return Ok(ScanResult { detected, existing_files, disabled_files });
     }
 
     let hashes: Vec<String> = hash_to_file.keys().cloned().collect();
@@ -743,7 +748,7 @@ async fn scan_installed_content_at(
         }
     }
 
-    Ok(ScanResult { detected, existing_files })
+    Ok(ScanResult { detected, existing_files, disabled_files })
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1170,7 +1175,7 @@ pub async fn apply_content_update(
     let dest = temp.path().join("download");
     let emit_key = update.old_file.clone();
     let emit_name = target_name.clone();
-    download_with_sha1_progress(client, &update.url, &dest, &update.sha1, |done, total| {
+    catalog_file(app, client, &update.url, &dest, &update.sha1, u64::MAX, |done, total| {
         let _ = app.emit(
             "mc-mod-progress",
             serde_json::json!({ "key": emit_key, "filename": emit_name, "done": done, "total": total }),
@@ -1214,6 +1219,80 @@ struct MrpackIndex {
     files: Vec<MrpackFile>,
 }
 
+fn pack_profile(index: &MrpackIndex) -> Result<(String, String)> {
+    let mc_version = index
+        .dependencies
+        .get("minecraft")
+        .cloned()
+        .context("В модпаке не указана версия Minecraft")?;
+
+    let loader = if index.dependencies.contains_key("fabric-loader") {
+        "fabric".to_string()
+    } else if index.dependencies.contains_key("quilt-loader") {
+        "quilt".to_string()
+    } else if index.dependencies.contains_key("neoforge") {
+        "neoforge".to_string()
+    } else if index.dependencies.contains_key("forge") {
+        "forge".to_string()
+    } else {
+        "vanilla".to_string()
+    };
+
+    Ok((mc_version, loader))
+}
+
+#[derive(Serialize)]
+pub struct PackPreview {
+    name: String,
+    version: String,
+    loader: String,
+    files: usize,
+    existing: Vec<String>,
+}
+
+pub fn preview_pack(file: &mut std::fs::File, base: &Path, id: &str) -> Result<PackPreview> {
+    let dir = base.join("instances").join(id);
+    crate::storage::local(base, &dir).map_err(anyhow::Error::msg)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    anyhow::ensure!(archive.len() <= 20000, "Too many entries");
+    let index: MrpackIndex = {
+        let entry = archive.by_name("modrinth.index.json")?;
+        let mut bytes = vec![];
+        entry.take(8_388_609).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 8_388_608, "Oversized pack index");
+        serde_json::from_slice(&bytes)?
+    };
+    let (version, loader) = pack_profile(&index)?;
+    anyhow::ensure!(index.files.len() <= 10000, "Too many pack downloads");
+    let mut names = HashSet::new();
+    let mut existing = Vec::new();
+    let mut inspect = |name: &str| -> Result<()> {
+        let relative = safe_rel_path(name)?;
+        anyhow::ensure!(names.insert(relative.to_string_lossy().to_lowercase()), "Duplicate file");
+        let target = dir.join(&relative);
+        crate::storage::local(base, &target).map_err(anyhow::Error::msg)?;
+        if target.try_exists()? {
+            existing.push(relative.to_string_lossy().into_owned());
+        }
+        Ok(())
+    };
+    for item in &index.files {
+        if item.env.as_ref().and_then(|e|e.client.as_deref()) != Some("unsupported") {
+            inspect(&item.path)?;
+        }
+    }
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if entry.is_dir() { continue; }
+        let name = entry.name()?.replace('\\', "/");
+        if let Some(rel) = name.strip_prefix("overrides/").or_else(|| name.strip_prefix("client-overrides/")) {
+            anyhow::ensure!(entry.is_file(), "Invalid override");
+            inspect(rel)?;
+        }
+    }
+    Ok(PackPreview { name:index.name, version, loader, files:names.len(), existing })
+}
+
 #[derive(Serialize)]
 pub struct ModpackInstallResult {
     pub name: String,
@@ -1224,6 +1303,18 @@ pub struct ModpackInstallResult {
     pub skipped_count: usize,
 }
 
+fn valid_sha512(value:&str)->bool{value.len()==128 && value.bytes().all(|c|c.is_ascii_hexdigit())}
+fn verify_pack_sha512(path:&Path,expected:&str)->Result<()> {
+    use sha2::{Digest,Sha512};
+    anyhow::ensure!(valid_sha512(expected),"Missing pack file SHA-512");
+    let mut hash=Sha512::new(); let mut source=std::fs::File::open(path)?;
+    let mut buf=[0u8;65536]; loop{let n=source.read(&mut buf)?; if n==0{break} hash.update(&buf[..n]);}
+    anyhow::ensure!(hex::encode(hash.finalize()).eq_ignore_ascii_case(expected),"Pack file SHA-512 mismatch"); Ok(())
+}
+fn personal_pack_config(rel:&Path)->bool{
+    rel.components().next().is_some_and(|c|c.as_os_str().eq_ignore_ascii_case("config"))
+        || rel.as_os_str().eq_ignore_ascii_case("options.txt")
+}
 fn safe_rel_path(raw: &str) -> Result<std::path::PathBuf> {
     let norm = raw.replace('\\', "/");
     if norm.len() > 512 || norm.split('/').count() > 32 || !norm.split('/').all(crate::storage::valid_name) {
@@ -1259,9 +1350,7 @@ fn already_present(
     crate::storage::local(root, &path).map_err(anyhow::Error::msg)?;
     if !path.try_exists()? { return Ok(false); }
     if path.is_file() {
-        let config = rel.components().next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("config"))
-            || rel.as_os_str().eq_ignore_ascii_case("options.txt");
-        if config { return Ok(true); }
+        if personal_pack_config(rel) { return Ok(true); }
         let (hash, size) = expected()?;
         if (size == 0 || path.metadata()?.len() == size) && sha1_file(&path)?.eq_ignore_ascii_case(&hash) {
             return Ok(true);
@@ -1373,14 +1462,23 @@ pub async fn install_modpack(
         .context("В версии модпака отсутствует .mrpack файл")?;
 
     let _ = app.emit("mc-status", format!("Скачивание {}...", mrpack_file.filename));
-    let mut response = client.get(&mrpack_file.url).send().await?.error_for_status()?;
+    let origin=crate::artifact_trust::Origin::Catalog;
+    let pack_url=crate::artifact_trust::checked_url(&mrpack_file.url,origin)?;
+    if mrpack_file.hashes.sha1.len()!=40 || !mrpack_file.hashes.sha1.bytes().all(|c|c.is_ascii_hexdigit()) {
+        bail!("Missing pack digest");
+    }
+    let mut response = crate::artifact_trust::client(origin)?.get(pack_url).send().await?.error_for_status()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > PACK_MAX { bail!("Pack exceeds 256 MiB"); }
         bytes.extend_from_slice(&chunk);
     }
 
-    if !mrpack_file.hashes.sha1.is_empty() {
+    {
+        use sha2::{Digest,Sha512};
+        anyhow::ensure!(valid_sha512(&mrpack_file.hashes.sha512)
+            && hex::encode(Sha512::digest(&bytes)).eq_ignore_ascii_case(&mrpack_file.hashes.sha512),
+            "Pack archive SHA-512 mismatch");
         let actual = sha1_bytes(&bytes);
         if !actual.eq_ignore_ascii_case(&mrpack_file.hashes.sha1) {
             bail!("Повреждённый .mrpack архив (не совпал SHA-1)");
@@ -1425,7 +1523,7 @@ pub async fn install_modpack_from_bytes(
         let mut skipped = 0usize;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().replace('\\', "/");
+            let name = entry.name()?.replace('\\', "/");
             let rel_str = if let Some(rest) = name.strip_prefix("overrides/") {
                 rest
             } else if let Some(rest) = name.strip_prefix("client-overrides/") {
@@ -1465,25 +1563,9 @@ pub async fn install_modpack_from_bytes(
     })
     .await??;
 
-    let mc_version = index
-        .dependencies
-        .get("minecraft")
-        .cloned()
-        .context("В модпаке не указана версия Minecraft")?;
+    let (mc_version, loader) = pack_profile(&index)?;
 
-    let loader = if index.dependencies.contains_key("fabric-loader") {
-        "fabric".to_string()
-    } else if index.dependencies.contains_key("quilt-loader") {
-        "quilt".to_string()
-    } else if index.dependencies.contains_key("neoforge") {
-        "neoforge".to_string()
-    } else if index.dependencies.contains_key("forge") {
-        "forge".to_string()
-    } else {
-        "vanilla".to_string()
-    };
-
-    let mut to_download: Vec<(std::path::PathBuf, Vec<String>, String, u64)> = Vec::new();
+    let mut to_download: Vec<(std::path::PathBuf, Vec<String>, String, u64, String)> = Vec::new();
     if index.files.len() > 10000 { bail!("Too many pack downloads"); }
     let mut reserved = 0u64;
     for f in &index.files {
@@ -1494,13 +1576,15 @@ pub async fn install_modpack_from_bytes(
         }
         let rel = safe_rel_path(&f.path)?;
         if !names.insert(rel.to_string_lossy().to_lowercase()) { bail!("Duplicate file: {}", f.path); }
-        if f.downloads.is_empty() || f.downloads.iter().any(|url| !url.starts_with("https://")) {
+        if f.downloads.is_empty() || f.downloads.len()>16 || f.hashes.sha1.len()!=40
+            || !f.hashes.sha1.bytes().all(|c|c.is_ascii_hexdigit()) || !valid_sha512(&f.hashes.sha512)
+            || f.downloads.iter().any(|url| crate::artifact_trust::checked_url(url,crate::artifact_trust::Origin::Catalog).is_err()) {
             bail!("Missing or invalid download for {}", f.path);
         }
         let limit = if f.file_size == 0 { 512 * 1024 * 1024 } else { f.file_size };
         reserved = reserved.checked_add(limit).context("Oversized pack")?;
         if reserved > 16 * 1024 * 1024 * 1024 { bail!("Oversized pack"); }
-        to_download.push((stage.join(rel), f.downloads.clone(), f.hashes.sha1.clone(), f.file_size));
+        to_download.push((stage.join(rel), f.downloads.clone(), f.hashes.sha1.clone(), f.file_size, f.hashes.sha512.clone()));
     }
 
     let planned = to_download.len();
@@ -1511,6 +1595,8 @@ pub async fn install_modpack_from_bytes(
             let rel = item.0.strip_prefix(&stage)?;
             if !already_present(&existing, rel, || Ok((item.2.clone(), item.3)))? {
                 missing.push(item);
+            } else if !personal_pack_config(rel) {
+                verify_pack_sha512(&existing.join(rel),&item.4)?;
             }
         }
         Ok(missing)
@@ -1530,7 +1616,7 @@ pub async fn install_modpack_from_bytes(
 
     let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 10)));
     let mut set = JoinSet::new();
-    for (dest, urls, sha1, size) in to_download {
+    for (dest, urls, sha1, size, sha512) in to_download {
         let task_id = task_id.clone();
         let control = transfer.rx.clone();
         let client = client.clone();
@@ -1548,7 +1634,7 @@ pub async fn install_modpack_from_bytes(
             for url in &urls {
                 let mut prev = 0u64;
                 let limit = if size == 0 { 512 * 1024 * 1024 } else { size };
-                let res = crate::versions::stream_file(&client, url, &dest, Some(&sha1), limit, |cur, _| {
+                let res = catalog_file(&app_h, &client, url, &dest, &sha1, limit, |cur, _| {
                     if cur > prev {
                         let delta = cur - prev;
                         prev = cur;
@@ -1573,7 +1659,10 @@ pub async fn install_modpack_from_bytes(
                 })
                 .await;
                 match res {
-                    Ok(n) if size == 0 || size == n => return Ok(()),
+                    Ok(n) if size == 0 || size == n => {
+                        let p=dest.clone(); let hash=sha512.clone();
+                        return tokio::task::spawn_blocking(move||verify_pack_sha512(&p,&hash)).await?
+                    },
                     Ok(_) => bail!("Pack file size mismatch"),
                     Err(e) => {
                         if prev > 0 {
@@ -2296,5 +2385,21 @@ mod optimization_tests {
         assert_eq!(blocked,0,"old synchronous scan starves its runtime worker");
         assert!(responsive>0,"new local scan lets other async IPC/network work run");
         println!("24MiB warm fixture SHA scanning: {:?}→{:?} elapsed, async executor scheduling ticks while hashing {blocked}→{responsive}",old,new);
+    }
+}
+
+#[cfg(test)]
+mod pack_digest_tests{
+    use super::*;
+    #[test] fn manifest_requires_and_verifies_second_digest_before_publishing(){
+        use sha2::{Digest,Sha512};
+        let d=tempfile::tempdir().unwrap();let f=d.path().join("sample.jar");
+        std::fs::write(&f,b"fixture-only").unwrap();
+        let wanted=hex::encode(Sha512::digest(b"fixture-only"));
+        assert!(verify_pack_sha512(&f,&wanted).is_ok());
+        assert!(verify_pack_sha512(&f,"").is_err());
+        assert!(verify_pack_sha512(&f,&"a".repeat(128)).is_err());
+        assert!(personal_pack_config(Path::new("config/custom.cfg")));
+        assert!(!personal_pack_config(Path::new("mods/sample.jar")));
     }
 }

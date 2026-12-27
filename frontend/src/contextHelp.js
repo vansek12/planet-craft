@@ -131,8 +131,8 @@ benchmarkDuration:[
  ['Time spent collecting frame and resource data.','Use a sufficiently long, repeatable interval.','Short runs are sensitive to stalls or chunk loading and may provide too few frames for 0.1% Low.'],'none'],
 
 liquidGlassEnabled:[
- ['Оптические блики и глубина на плавающих панелях.','Оставьте включённым для утверждённого оформления.','Зависит от темы, графических возможностей и прозрачности Windows; доступный упрощённый материал не меняет команды.'],
- ['Optical highlights and depth on floating panels.','Keep enabled for the intended design.','Depends on theme, graphics and Windows transparency; fallback material does not change actions.'],'none'],
+ ['В теме Liquid Glass управляет нативным Acrylic и оптическим преломлением элементов.','Включённый материал использует штатное скругление Windows. Отключите для ручного выбора радиуса.','Зависит от поддержки графики и прозрачности Windows; при недоступности материал упрощается.'],
+ ['Controls native Acrylic and optical refraction in the Liquid Glass theme.','When enabled, the material uses standard Windows corners. Switch it off to choose a custom radius.','Depends on graphics support and Windows transparency; an unavailable material uses a simpler fallback.'],'none'],
 gradualBlurEnabled:[
  ['Плавно смягчает содержимое у краёв при прокрутке под панелями.','Уменьшайте силу при затруднении чтения или высокой нагрузке.','Несколько оптических слоёв используют GPU. Эффект ограничен видимыми краями и поддержкой графики.'],
  ['Softens scrolling content near edges under floating controls.','Reduce strength if readability or graphics load suffers.','Multiple optical layers use the GPU; the effect is limited to visible edges and graphics support.'],'none'],

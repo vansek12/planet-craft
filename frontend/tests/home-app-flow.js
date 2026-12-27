@@ -11,6 +11,14 @@ export async function verifyHomeApp({q,all,visible,check,need,click,wait,delay,e
  const t=(ru,en)=>getSnapshot().settings.lang==='ru'?ru:en
  const key=(el,k,code,mods={})=>el.dispatchEvent(new KeyboardEvent('keydown',{key:k,code,bubbles:true,cancelable:true,...mods}))
  const settle=()=>delay(110)
+ setStage('Telegram support from the real launcher menu')
+ check(countOf('open_url')===0,'no support link opens automatically')
+ const brand=need(q('.cmd-logo-trigger'),'keyboard-accessible Planet Craft menu');brand.focus();await click(brand)
+ const support=await wait(()=>visible('#pc-main-nav [data-menu-action="support"]'),'support menu action')
+ check(support.matches('button[role="menuitem"]:not(:disabled)')&&support.textContent.trim()===t('Поддержка в Telegram','Telegram support'),'localized native support action')
+ key(support,'End','End');key(support,'Home','Home');
+ await click(support);await wait(()=>countOf('open_url')===1,'one fixed external URL requested via the native bridge')
+ await wait(()=>!visible('#pc-main-nav'),'support action dismisses menu')
  setStage('Home preview entry')
  await click(need(row('c:settings'),'Settings command on actual main screen'))
  await wait(()=>visible('.cc-frame'),'real Control Center')
@@ -28,6 +36,7 @@ export async function verifyHomeApp({q,all,visible,check,need,click,wait,delay,e
  check(!surface.querySelector('.cmd-match'),'preview query cannot change the real projection')
  const fit=()=>{const clip=q('.ch-preview'),dock=q('.cmd-preview .cmd-footer');return clip.scrollWidth<=clip.clientWidth+1&&box(dock).right<=box(clip).right+1}
  check(fit(),'preview horizontal fit and footer inside frame')
+ surface.scrollIntoView({block:'center'});await settle()
  const art=await wait(()=>surface.querySelector('[data-halftone-renderer="static"]'),'actual static reference Dither in preview')
  const canvas=[...art.querySelectorAll('canvas')].find(x=>getComputedStyle(x).display!=='none')
  check(canvas&&canvas.width>20&&canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((n,i)=>i%4===3&&n>0),'preview actual Dither pixels, no fake static dots')

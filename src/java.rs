@@ -85,18 +85,29 @@ fn distribution(vendor:&str,vm:&str,source:&str)->String{
     for (needle,name) in [("graal","graalvm"),("microsoft","microsoft"),("temurin","temurin"),("adoptium","temurin"),("adoptopenjdk","temurin"),("zulu","zulu"),("azul","zulu"),("corretto","corretto"),("amazon","corretto")]{if text.contains(needle){return name.into()}}
     "system".into()
 }
-fn console_path(path:&Path)->Result<PathBuf>{
+fn local_absolute(path:&Path)->bool{
+    if !path.is_absolute(){return false}
+    #[cfg(windows)] {
+        matches!(path.components().next(),Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(),std::path::Prefix::Disk(_)|std::path::Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))] {true}
+}
+pub(crate) fn console_path(path:&Path)->Result<PathBuf>{
     let name=path.file_name().and_then(|s|s.to_str()).unwrap_or_default().to_ascii_lowercase();
     anyhow::ensure!(matches!(name.as_str(),"java"|"java.exe"|"javaw.exe"),"JAVA_EXECUTABLE_INVALID");
     // A legacy manual value of 'java' explicitly means normal PATH lookup,
     // not an arbitrary executable in the launcher's working directory.
-    let supplied=if path.components().count()==1{let binary=if cfg!(windows){if name=="javaw.exe"{"javaw.exe"}else{"java.exe"}}else{"java"};std::env::var_os("PATH").and_then(|paths|std::env::split_paths(&paths).filter(|p|p.is_absolute()).map(|p|p.join(binary)).find(|p|p.is_file())).context("JAVA_NOT_FOUND")?}else{path.to_owned()};
+    let supplied=if path.components().count()==1{let binary=if cfg!(windows){if name=="javaw.exe"{"javaw.exe"}else{"java.exe"}}else{"java"};std::env::var_os("PATH").and_then(|paths|std::env::split_paths(&paths).filter(|p|local_absolute(p)).map(|p|p.join(binary)).find(|p|p.is_file())).context("JAVA_NOT_FOUND")?}else{path.to_owned()};
+    anyhow::ensure!(local_absolute(&supplied),"JAVA_EXECUTABLE_INVALID");
     let path=supplied.as_path();
     #[cfg(windows)] let path=if name=="javaw.exe"{path.with_file_name("java.exe")}else{path.to_owned()};
     #[cfg(not(windows))] let path=path.to_owned();
     anyhow::ensure!(path.is_file(),"JAVA_NOT_FOUND");
     let p=std::fs::canonicalize(&path)?;
-    anyhow::ensure!(p.is_file(),"JAVA_EXECUTABLE_INVALID");Ok(p)
+    anyhow::ensure!(local_absolute(&p) && p.is_file(),"JAVA_EXECUTABLE_INVALID");
+    #[cfg(windows)] anyhow::ensure!(p.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("java.exe")),"JAVA_EXECUTABLE_INVALID");
+    Ok(p)
 }
 // Do not run agents/argument files or inherited JVM option variables while
 // probing. Only explicitly trusted runtime discovery paths and stock flags.
@@ -131,12 +142,55 @@ fn collect_children(root:&Path,depth:u8,out:&mut Vec<(PathBuf,String)>,source:&s
     if out.len()>=40{return}let bin=candidate_bin(root);if bin.is_file(){out.push((bin,source.into()));return}
     if depth==0{return}if let Ok(mut dirs)=std::fs::read_dir(root){for entry in dirs.by_ref().take(40).flatten(){if entry.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink()){collect_children(&entry.path(),depth-1,out,source);}}}
 }
+// A verified refresh is installed side by side. Persist its manifest ID only
+// after probing the runtime; neither unordered read_dir nor the old unversioned
+// installation should win on the next launch. Treat the pointer as untrusted.
+const ACTIVE_MANIFEST: &str = ".active-manifest";
+fn valid_manifest_id(id:&str)->bool {id.len()==40 && id.bytes().all(|c|c.is_ascii_hexdigit())}
+fn active_manifest(base:&Path,platform:&Path)->Option<String>{
+    use std::io::Read;
+    let path=platform.join(ACTIVE_MANIFEST);
+    crate::storage::local(base,&path).ok()?;
+    let file=std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file(){return None}
+    let mut id=String::new();file.take(41).read_to_string(&mut id).ok()?;
+    valid_manifest_id(&id).then(||id.to_ascii_lowercase())
+}
+fn ready_managed_bins(base:&Path,platform:&Path)->Vec<PathBuf>{
+    if crate::storage::local(base,platform).is_err(){return Vec::new()}
+    let mut roots:Vec<PathBuf>=active_manifest(base,platform).map(|id|platform.join(id)).into_iter().collect();
+    roots.push(platform.to_owned()); // Preserve offline fallback for legacy installations.
+    if let Ok(dirs)=std::fs::read_dir(platform){
+        for dir in dirs.take(32).flatten(){
+            if dir.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink())&&!roots.contains(&dir.path()){roots.push(dir.path())}
+        }
+    }
+    roots.into_iter().filter_map(|root|{
+        let bin=java_bin(&root);let marker=root.join(".ready");
+        (crate::storage::local(base,&bin).is_ok() && crate::storage::local(base,&marker).is_ok() && bin_ready(&bin,&marker)).then_some(bin)
+    }).collect()
+}
+fn activate_manifest(base:&Path,platform:&Path,id:&str)->Result<()> {
+    anyhow::ensure!(valid_manifest_id(id),"JAVA_RUNTIME_HASH_INVALID");
+    let id=id.to_ascii_lowercase();let root=platform.join(&id);
+    let bin=java_bin(&root);let marker=root.join(".ready");let pointer=platform.join(ACTIVE_MANIFEST);
+    for path in [&bin,&marker,&pointer]{crate::storage::local(base,path).map_err(anyhow::Error::msg)?;}
+    anyhow::ensure!(bin_ready(&bin,&marker),"JAVA_RUNTIME_UNAVAILABLE");
+    if active_manifest(base,platform).as_deref()!=Some(&id){crate::storage::atomic(&pointer,id.as_bytes())?;}
+    Ok(())
+}
 fn runtime_candidates(base:&Path)->Vec<(PathBuf,String)>{
     let mut all=Vec::new();
     // Managed legacy component/platform layout and new versioned manifests.
-    if crate::storage::local(base,&base.join("runtime")).is_ok(){if let Ok(components)=std::fs::read_dir(base.join("runtime")) {for component in components.take(32).flatten(){if !component.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink()){continue}if let Some(platform)=platform_key(){let root=component.path().join(platform);let bin=java_bin(&root);if crate::storage::local(base,&bin).is_ok()&&crate::storage::local(base,&root.join(".ready")).is_ok()&&bin_ready(&bin,&root.join(".ready")){all.push((bin,"mojang".into()));}if let Ok(versions)=std::fs::read_dir(&root){for version in versions.take(16).flatten(){if !version.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink()){continue}let root=version.path();let bin=java_bin(&root);if crate::storage::local(base,&bin).is_ok()&&crate::storage::local(base,&root.join(".ready")).is_ok()&&bin_ready(&bin,&root.join(".ready")){all.push((bin,"mojang".into()));}}}}}}}
+    if let Some(platform)=platform_key(){if crate::storage::local(base,&base.join("runtime")).is_ok(){
+        if let Ok(components)=std::fs::read_dir(base.join("runtime")){for component in components.take(32).flatten(){
+            if component.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink()){
+                all.extend(ready_managed_bins(base,&component.path().join(platform)).into_iter().map(|bin|(bin,"mojang".into())));
+            }
+        }}
+    }}
     if let Some(home)=std::env::var_os("JAVA_HOME"){all.push((candidate_bin(Path::new(&home)),"JAVA_HOME".into()));}
-    if let Some(path)=std::env::var_os("PATH"){for folder in std::env::split_paths(&path).take(100){let j=folder.join(if cfg!(windows){"java.exe"}else{"java"});if j.is_file(){all.push((j,"PATH".into()));}}}
+    if let Some(path)=std::env::var_os("PATH"){for folder in std::env::split_paths(&path).take(100){if !local_absolute(&folder){continue}let j=folder.join(if cfg!(windows){"java.exe"}else{"java"});if j.is_file(){all.push((j,"PATH".into()));}}}
     #[cfg(windows)]for variable in ["ProgramFiles","ProgramW6432"]{if let Some(p)=std::env::var_os(variable){for folder in ["Java","Microsoft","Eclipse Adoptium","AdoptOpenJDK","Amazon Corretto","Zulu","Azul Systems","GraalVM"]{collect_children(&PathBuf::from(&p).join(folder),2,&mut all,"installed");}}}
     #[cfg(target_os="linux")]collect_children(Path::new("/usr/lib/jvm"),2,&mut all,"installed");
     #[cfg(target_os="macos")]collect_children(Path::new("/Library/Java/JavaVirtualMachines"),3,&mut all,"installed");
@@ -165,6 +219,24 @@ pub fn select_installed(list:&[RuntimeInfo],major:u32,distribution:&str)->Option
     if distribution=="auto"{if let Some(r)=list.iter().find(|r|eligible(r)&&r.source=="mojang"){return Some(r.clone())}}
     list.iter().find(eligible).cloned()
 }
+// The preview and automatic launch must agree when multiple patch versions
+// of one official component are installed. Compare the same canonical paths
+// inventory produced; don't re-run Java just to render a preview.
+pub fn select_preview_runtime(base:&Path,list:&[RuntimeInfo],component:&str,major:u32,distribution:&str)->Option<RuntimeInfo>{
+    if matches!(distribution,"auto"|"mojang") && crate::storage::valid_name(component) {
+        if let Some(platform)=platform_key(){
+            let root=base.join("runtime").join(component).join(platform);
+            for bin in ready_managed_bins(base,&root) {
+                if let Ok(path)=console_path(&bin) {
+                    if let Some(row)=list.iter().find(|row| row.source=="mojang" && compatible(row,major) && Path::new(&row.path)==path){
+                        return Some(row.clone())
+                    }
+                }
+            }
+        }
+    }
+    select_installed(list,major,distribution)
+}
 fn official_runtime_url(url:&str)->Result<()> {let u=reqwest::Url::parse(url)?;let host=u.host_str().unwrap_or_default();anyhow::ensure!(u.scheme()=="https"&&u.username().is_empty()&&u.password().is_none()&&(host=="mojang.com"||host.ends_with(".mojang.com")),"JAVA_RUNTIME_SOURCE_INVALID");Ok(())}
 /// Скачивает (при необходимости) официальную Java от Mojang нужной версии
 /// и возвращает путь к исполняемому файлу java.
@@ -184,8 +256,9 @@ pub async fn ensure_runtime(
     let platform_root = base_dir.join("runtime").join(component).join(platform);
     crate::storage::local(base_dir,&platform_root).map_err(anyhow::Error::msg)?;
     if !refresh{
-        let mut roots=vec![platform_root.clone()];if let Ok(dirs)=std::fs::read_dir(&platform_root){for dir in dirs.take(32).flatten(){if dir.file_type().is_ok_and(|t|t.is_dir()&&!t.is_symlink()){roots.push(dir.path())}}}
-        for root in roots{let bin=java_bin(&root);let marker=root.join(".ready");crate::storage::local(base_dir,&bin).map_err(anyhow::Error::msg)?;crate::storage::local(base_dir,&marker).map_err(anyhow::Error::msg)?;if bin_ready(&bin,&marker){if let Ok(info)=probe_runtime(&bin,"mojang").await{if compatible(&info,required_major){return Ok(bin)}}}}
+        for bin in ready_managed_bins(base_dir,&platform_root){
+            if let Ok(info)=probe_runtime(&bin,"mojang").await {if compatible(&info,required_major){return Ok(bin)}}
+        }
     }
 
     on_log(format!("Загрузка Java ({component})..."));
@@ -200,12 +273,16 @@ pub async fn ensure_runtime(
     let manifest_info=all.get(platform).and_then(|p|p.get(component)).and_then(|v|v.get(0)).and_then(|e|e.get("manifest")).context("JAVA_RUNTIME_UNAVAILABLE")?;
     let manifest_url=manifest_info.get("url").and_then(|u|u.as_str()).context("JAVA_RUNTIME_SOURCE_INVALID")?;
     let hash=manifest_info.get("sha1").and_then(|u|u.as_str()).context("JAVA_RUNTIME_HASH_MISSING")?;
-    anyhow::ensure!(hash.len()==40&&hash.bytes().all(|c|c.is_ascii_hexdigit()),"JAVA_RUNTIME_HASH_INVALID");official_runtime_url(manifest_url)?;
+    anyhow::ensure!(valid_manifest_id(hash),"JAVA_RUNTIME_HASH_INVALID");official_runtime_url(manifest_url)?;
     // Side-by-side official manifests: a failed patch download never replaces
     // any already working version/component runtime.
     let root=platform_root.join(hash.to_ascii_lowercase());let bin=java_bin(&root);let marker=root.join(".ready");
     crate::storage::local(base_dir,&bin).map_err(anyhow::Error::msg)?;crate::storage::local(base_dir,&marker).map_err(anyhow::Error::msg)?;
-    if bin_ready(&bin,&marker){let info=probe_runtime(&bin,"mojang").await?;anyhow::ensure!(compatible(&info,required_major),"JAVA_INCOMPATIBLE");return Ok(bin);}
+    if bin_ready(&bin,&marker){
+        let info=probe_runtime(&bin,"mojang").await?;anyhow::ensure!(compatible(&info,required_major),"JAVA_INCOMPATIBLE");
+        if refresh{activate_manifest(base_dir,&platform_root,hash)?;*inventory_cache().lock().await=None;}
+        return Ok(bin);
+    }
     let bytes=client.get(manifest_url).send().await?.error_for_status()?.bytes().await?;
     anyhow::ensure!(bytes.len()<=16*1024*1024&&hex::encode(Sha1::digest(&bytes)).eq_ignore_ascii_case(hash),"JAVA_RUNTIME_HASH_INVALID");
     let manifest:RuntimeManifest=serde_json::from_slice(&bytes)?;
@@ -280,6 +357,7 @@ pub async fn ensure_runtime(
     // Marker is trusted only if complete and the expected executable exists.
     crate::storage::local(base_dir, &marker).map_err(anyhow::Error::msg)?;
     crate::storage::atomic(&marker, b"ok")?;
+    if refresh{activate_manifest(base_dir,&platform_root,hash)?;}
     *inventory_cache().lock().await=None;
     on_log("Java установлена".to_string());
     Ok(bin)
@@ -310,6 +388,41 @@ fn validate_runtime_link(root: &Path, link: &Path, target: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_bin(root:&Path)->PathBuf {
+        let bin=java_bin(root);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin,b"fixture executable, never run").unwrap();
+        std::fs::write(root.join(".ready"),b"ok").unwrap();
+        bin
+    }
+    #[test]
+    fn refresh_prefers_verified_manifest_for_launch_and_preview_without_deleting_legacy() {
+        let dir=tempfile::tempdir().unwrap();let base=dir.path();let component="java-runtime-gamma";
+        let platform=base.join("runtime").join(component).join(platform_key().unwrap_or("fixture-platform"));
+        let legacy=fixture_bin(&platform);let id="b".repeat(40);let updated=fixture_bin(&platform.join(&id));
+        assert_eq!(ready_managed_bins(base,&platform).first(),Some(&legacy));
+        activate_manifest(base,&platform,&id).unwrap();
+        assert_eq!(ready_managed_bins(base,&platform).first(),Some(&updated));
+        assert!(bin_ready(&legacy,&platform.join(".ready")));
+        if platform_key().is_some(){
+            let row=|bin:&Path|RuntimeInfo{path:console_path(bin).unwrap().to_string_lossy().into_owned(),major:17,version:"17".into(),vendor:"fixture".into(),distribution:"mojang".into(),arch:canonical_arch(std::env::consts::ARCH),source:"mojang".into(),version_line:"fixture".into()};
+            let rows=[row(&legacy),row(&updated)];
+            for dist in ["auto","mojang"]{assert_eq!(select_preview_runtime(base,&rows,component,17,dist).unwrap().path,rows[1].path);}
+            assert!(select_preview_runtime(base,&rows,component,17,"system").is_none());
+        }
+    }
+    #[test]
+    fn incomplete_or_invalid_manifest_preserves_working_selection() {
+        let dir=tempfile::tempdir().unwrap();let base=dir.path();let platform=base.join("runtime");
+        let legacy=fixture_bin(&platform);let id="a".repeat(40);let current=fixture_bin(&platform.join(&id));
+        activate_manifest(base,&platform,&id).unwrap();
+        for bad in ["../outside".to_owned(),"e".repeat(40)]{
+            assert!(activate_manifest(base,&platform,&bad).is_err());
+            assert_eq!(ready_managed_bins(base,&platform).first(),Some(&current));
+        }
+        std::fs::write(platform.join(ACTIVE_MANIFEST),b"../outside").unwrap();
+        assert_eq!(ready_managed_bins(base,&platform).first(),Some(&legacy));
+    }
     #[test]
     fn incomplete_runtime_marker_is_not_a_ready_java() {
         let dir = tempfile::tempdir().unwrap();
@@ -324,5 +437,15 @@ mod tests {
         assert!(!bin_ready(&executable, &marker));
         std::fs::write(&marker, b"ok").unwrap();
         assert!(bin_ready(&executable, &marker));
+    }
+}
+
+#[cfg(test)]
+mod probe_boundary_tests {
+    use super::*;
+    #[test] fn only_a_local_java_can_be_a_probe_candidate() {
+        assert!(console_path(Path::new("not-a-java-program.exe")).is_err());
+        assert!(console_path(Path::new("relative/bin/java.exe")).is_err());
+        #[cfg(windows)] assert!(!local_absolute(Path::new(r"\\fixture.invalid\runtime\java.exe")));
     }
 }

@@ -6,15 +6,15 @@ import {createGLHalftone,createStaticHalftone} from './halftoneRenderer.js'
 import {reportDiagnostic} from './diagnostics.js'
 import {MAX_TRAIL,MAX_RIPPLES,RIPPLE_SECONDS,INTRO_SECONDS} from './ditherShaders.js'
 
-const props=defineProps({phase:{type:String,default:'idle'},visible:{type:Boolean,default:true},still:Boolean})
+const props=defineProps({phase:{type:String,default:'idle'},visible:{type:Boolean,default:true},still:Boolean,speed:{type:Number,default:1},arcOpen:Boolean})
 const layer=ref(null),gpuCanvas=ref(null),staticCanvas=ref(null),inkProbe=ref(null),accentProbe=ref(null)
 const rendererKind=ref('none'),mode=ref('hidden')
 let host,root,observer,mutation,intersection,rootMutation,loop,glRenderer,staticRenderer
 let mediaReduce,mediaContrast,mediaForced,disposed=false,intersecting=true,staticOnly=false,measureDirty=true,paletteDirty=true
-let budget=null,lastPaintState=null,lastPaintBudget=null,shields=[],observedShields=new Set(),policy={paint:false,animate:false,fps:24}
+let budget=null,lastPaintState=null,lastPaintBudget=null,shields=[],observedShields=new Set(),policy={paint:false,animate:false,fps:60}
 let pointerTarget=[0,0,0],pointer=[0,0,0],time=0,reveal=0,palette=null,targetPalette=null
 const trail=[],rings=[],trailData=new Float32Array(MAX_TRAIL*3),ringData=new Float32Array(MAX_RIPPLES*4)
-let staticFailed=false,hadGL=false,warmup=null
+let staticFailed=false,hadGL=false,warmup=null,arcHeld=false,holdFailed=false
 const disposers=[]
 function listen(target,name,handler,options){
  target.addEventListener(name,handler,options);disposers.push(()=>target.removeEventListener(name,handler,options))
@@ -35,7 +35,7 @@ function readPalette(){
  const light=root.dataset.theme==='light'
  const neutral=parseRGB(getComputedStyle(inkProbe.value).color,light?[.16,.22,.29]:[.75,.78,.81])
  const accent=parseRGB(getComputedStyle(accentProbe.value).color,[.22,.46,.86])
- targetPalette={neutral,accent,light:light?1:0,intensity:effectScalar(root.dataset.pcEffectIntensity),speed:effectScalar(root.dataset.pcEffectSpeed)}
+ targetPalette={neutral,accent,light:light?1:0,intensity:effectScalar(root.dataset.pcEffectIntensity),speed:effectScalar(root.dataset.pcEffectSpeed)*props.speed}
  paletteDirty=false
 }
 function shieldBounds(el,base){
@@ -67,7 +67,7 @@ function measure(){
  const boxes=[]
  // A real optical Play lens needs the current artwork behind it. Keep the
  // image/label shields, and restore the Play shield in solid/reduced modes.
- const d=root.dataset,playLens=d.theme==='liquid-glass'&&d.glass==='full'&&d.transparency==='on'&&d.pcLiquidGlassEnabled!=='false'&&d.paused!=='true'&&d.effectsPaused!=='true'&&d.pcInactive!=='true'&&Number(root.style.getPropertyValue('--pc-glass-refraction')||1)>0&&CSS.supports('filter','url("#pc-wxperia-capsule")')
+ const d=root.dataset,playLens=d.theme==='liquid-glass'&&d.glass==='full'&&(d.transparency==='on'||d.pcInternalGlass==='true')&&d.pcLiquidGlassEnabled!=='false'&&d.paused!=='true'&&d.effectsPaused!=='true'&&d.pcInactive!=='true'&&CSS.supports('filter','url("#pc-wxperia-capsule")')
  for(const el of marked){
   if(playLens&&el.matches('.resume-play.pc-chromatic-play:enabled:not([aria-busy=true])'))continue
   const children=el.matches('.resume-copy')?[...el.children]:[el]
@@ -75,14 +75,51 @@ function measure(){
  }
  shields=boxes.slice(0,HALFTONE_MAX_SHIELDS);measureDirty=false
 }
+// A settled Arc samples many backdrops. Repainting Dither at up to 60fps
+// beneath them invalidates the compositor even while no user is interacting.
+// Preserve the exact last rendered GPU field once, not a different static
+// wave, and release the GPU buffers. A clear WebGL default buffer must never
+// be read after presentation: re-render the last state before drawing it.
+function holdArcFrame(){
+ const target=staticCanvas.value,source=gpuCanvas.value
+ if(!target||!source||!glRenderer||!lastPaintState||!lastPaintBudget)return false
+ try{
+  staticRenderer?.dispose();staticRenderer=null
+  if(!glRenderer.draw(lastPaintBudget,lastPaintState))return false
+  target.width=source.width;target.height=source.height
+  const context=target.getContext('2d',{alpha:true})
+  if(!context)return false
+  context.drawImage(source,0,0)
+  source.style.display='none'
+  target.style.display=''
+  rendererKind.value='static'
+  glRenderer.suspend()
+  return true
+ }catch(error){reportDiagnostic('component',error,{view:'command',action:'dither-arc-hold'});return false}
+}
+function arcWantsHold(){
+ const d=root?.dataset
+ return props.arcOpen&&policy.animate&&d?.theme==='liquid-glass'&&d.glass==='full'&&(d.transparency==='on'||d.pcInternalGlass==='true')&&d.pcLiquidGlassEnabled!=='false'
+}
 function readPolicy(){
  if(disposed||!root||!host)return
  const shown=props.visible&&root.dataset.pcStartupArtPending!=='true'&&host.isConnected&&host.getClientRects().length>0
  const enabled=root.dataset.pcDither!=='off',previous=policy
  policy=halftonePolicy({enabled,visible:shown,intersecting,hidden:document.hidden,
   paused:root.dataset.paused==='true',effectsPaused:root.dataset.effectsPaused==='true'||root.dataset.pcInactive==='true',
-  motion:root.dataset.motion||'off',level:root.dataset.motionLevel,
+  motion:root.dataset.motion||'off',
   reduced:!!mediaReduce?.matches,forced:!!mediaForced?.matches||!!mediaContrast?.matches,staticOnly:staticOnly||props.still})
+ const wasHeld=arcHeld,wantsHold=arcWantsHold()
+ if(!wantsHold)holdFailed=false
+ arcHeld=wantsHold&&(wasHeld||(!holdFailed&&rendererKind.value==='gpu'&&!!lastPaintState&&holdArcFrame()))
+ if(wantsHold&&!arcHeld&&rendererKind.value==='gpu'&&lastPaintState)holdFailed=true
+ if(arcHeld){
+  // The actual paint remains visible; only the animation scheduler stops.
+  // Keep the last time and pointer trail for a continuous resume.
+  policy={...policy,animate:false}
+  mode.value='held';pointerTarget=[pointerTarget[0],pointerTarget[1],0]
+  cancelWarmup();loop?.setPolicy({...policy,paint:false});return
+ }
  mode.value=!policy.paint?'hidden':policy.animate?'animated':'static'
  if(!policy.animate){pointerTarget=[0,0,0];pointer=[0,0,0];trail.length=rings.length=0;if(policy.paint)reveal=1}
  if(previous.animate&&!policy.animate){
@@ -96,6 +133,7 @@ function readPolicy(){
   if(previous.paint){
    if(staticCanvas.value)staticCanvas.value.style.display='none'
    staticRenderer?.dispose();staticRenderer=null
+   if(wasHeld&&staticCanvas.value)staticCanvas.value.width=staticCanvas.value.height=1
    lastPaintState=lastPaintBudget=null
   }
  }
@@ -198,7 +236,16 @@ function draw(dt,animate){
  trail.forEach((v,i)=>trailData.set(v,i*3));rings.forEach((v,i)=>ringData.set(v,i*4))
  const state={...palette,time,shields,intro:reveal*reveal*(3-2*reveal),trail:trailData,trailCount:trail.length,ripples:ringData,rippleCount:rings.length}
  if(animate&&glRenderer&&!staticOnly){
-  try{if(glRenderer.draw(budget,state)){lastPaintState=state;lastPaintBudget=budget;rendererKind.value='gpu';return}}
+  try{if(glRenderer.draw(budget,state)){
+   lastPaintState=state;lastPaintBudget=budget;rendererKind.value='gpu'
+   if(!arcHeld&&!holdFailed&&arcWantsHold())readPolicy()
+   // Arc capture uses the disposable still canvas, not the CPU renderer.
+   // Return it to its tiny idle backing after the real GPU frame resumes.
+   if(!arcHeld&&!staticRenderer&&staticCanvas.value?.width>1){
+    staticCanvas.value.style.display='none';staticCanvas.value.width=staticCanvas.value.height=1
+   }
+   return
+  }}
   catch(error){reportDiagnostic('component',error,{view:'command',action:'dither-draw'})}
   gpuFailure()
  }
@@ -240,8 +287,8 @@ onMounted(()=>{
   if(records.some(r=>r.type==='characterData'||r.target!==layer.value&&r.target!==gpuCanvas.value&&r.target!==staticCanvas.value))refresh(true)
  })
  mutation.observe(host,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['data-pc-halftone-shield','hidden']})
- rootMutation=new MutationObserver(records=>refresh(records.some(r=>['data-theme','data-glass','data-pc-liquid-glass-enabled','data-transparency','data-paused','data-effects-paused','data-pc-inactive','style'].includes(r.attributeName)),true))
- rootMutation.observe(root,{attributes:true,attributeFilter:['data-theme','data-glass','data-pc-liquid-glass-enabled','style','data-motion','data-pc-dither','data-pc-effect-speed','data-pc-effect-intensity','data-motion-level','data-effects-paused','data-pc-inactive','data-pc-startup-art-pending','data-paused','data-transparency']})
+ rootMutation=new MutationObserver(records=>refresh(records.some(r=>['data-theme','data-glass','data-pc-liquid-glass-enabled','data-transparency','data-pc-internal-glass','data-paused','data-effects-paused','data-pc-inactive','style'].includes(r.attributeName)),true))
+ rootMutation.observe(root,{attributes:true,attributeFilter:['data-theme','data-glass','data-pc-liquid-glass-enabled','style','data-motion','data-pc-dither','data-pc-effect-speed','data-pc-effect-intensity','data-motion-level','data-effects-paused','data-pc-inactive','data-pc-startup-art-pending','data-paused','data-transparency','data-pc-internal-glass']})
  if(typeof IntersectionObserver==='function'){
   intersection=new IntersectionObserver(entries=>{
    intersecting=entries[entries.length-1]?.isIntersecting??false
@@ -260,6 +307,8 @@ onMounted(()=>{
 })
 watch(()=>props.phase,()=>invalidate({geometry:true}),{flush:'post'})
 watch(()=>props.visible,()=>invalidate({geometry:true}),{flush:'post'})
+watch([()=>props.still,()=>props.speed],()=>invalidate({colors:true}),{flush:'post'})
+watch(()=>props.arcOpen,()=>invalidate(),{flush:'post'})
 function retirePaint(){
  // Vue tears down child component effects before removing its outgoing
  // parent. Aperture retains the live Home DOM for paint, never a clone.

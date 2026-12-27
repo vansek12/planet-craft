@@ -39,6 +39,8 @@ img { -webkit-user-drag: none; }
 
 ::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-track { background: transparent; }
+/* A scrollport with both axes can expose Chromium's default opaque corner. */
+html[data-theme="liquid-glass"] ::-webkit-scrollbar-corner { background:transparent; }
 ::-webkit-scrollbar-thumb {
   background: var(--color-scrollbar); border-radius: 999px;
   border: 3px solid transparent; background-clip: padding-box;
@@ -821,8 +823,8 @@ html[data-theme="liquid-glass"] .shell.has-custom-bg > .contents {
   }
 }
 @supports (backdrop-filter:blur(1px)) and (filter:url("#pc-wxperia-floating")) {
-  @media (forced-colors:none) and (prefers-reduced-motion:no-preference) and (prefers-reduced-transparency:no-preference) and (prefers-contrast:no-preference) {
-    html:root[data-theme="liquid-glass"][data-glass="full"][data-transparency="on"]:not(
+  @media (forced-colors:none) and (prefers-reduced-motion:no-preference) and (prefers-contrast:no-preference) {
+    html:root[data-theme="liquid-glass"][data-glass="full"]:is([data-transparency="on"],[data-pc-internal-glass="true"]):not(
       [data-paused="true"],[data-effects-paused="true"],[data-pc-inactive="true"],[data-pc-liquid-glass-enabled="false"]
     ):has(svg.wxperia-glass-defs[data-pc-wxperia-ready="true"])
     :is(.pc-shell.shell .cmd-action-panel,.pc-shell .pc-app-menu,.pc-shell .lib-pop,
@@ -838,7 +840,7 @@ html[data-theme="liquid-glass"] .shell.has-custom-bg > .contents {
          The positioned seat stays behind the actual live menu. */
       background:transparent;
       border-color:var(--pc-glass-rim,var(--pc-stroke-edge));
-      box-shadow:var(--pc-glass-float-shadow,var(--pc-shadow-popover));
+      box-shadow:0 4px 12px #0003,0 12px 26px #0003;
       isolation:isolate;
       & > .pc-wxperia-floating-seat {
         display:block;position:absolute;inset:0 auto auto 0;z-index:-1;pointer-events:none;
@@ -851,12 +853,13 @@ html[data-theme="liquid-glass"] .shell.has-custom-bg > .contents {
       }
       & .pc-wxperia-floating-plane > .pc-wxperia-floating-warp {
         position:absolute;inset:0;pointer-events:none;border-radius:inherit;
-        backdrop-filter:blur(calc(3px + 3px * var(--pc-glass-intensity,.65))) saturate(120%);
+        backdrop-filter:blur(calc(2.5px + 1.8px * var(--pc-glass-intensity,.65))) saturate(104%);
         filter:url(#pc-wxperia-floating);
       }
       & .pc-wxperia-floating-plane::after {
         content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
-        background:var(--pc-glass-floating,var(--pc-solid-popover));
+        /* Menu text has the stricter contrast floor over a bright background. */
+        background:color-mix(in srgb,var(--pc-solid-popover) calc(74% + 11% * var(--pc-glass-matte,.12)),transparent);
       }
     }
     /* Travelling sheets keep a neutral material until the geometry settles.

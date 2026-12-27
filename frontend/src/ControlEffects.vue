@@ -1,4 +1,5 @@
 <script setup>
+import PlayGlowSample from './PlayGlowSample.vue'
 import {computed,ref} from 'vue'
 import {RotateCcw} from 'lucide-vue-next'
 import {motions} from './preferences.js'
@@ -20,14 +21,13 @@ const presets=computed(()=>[
 ].map(([value,label])=>({value,label})))
 const field=(key,ru,en,helpRu,helpEn)=>({key,label:txt(ru,en),help:txt(helpRu,helpEn)})
 const materialFields=computed(()=>[
- field('liquidGlassEnabled','Стеклянный эффект','Glass effect','Liquid Glass — оптический материал плавающих панелей. Зависит от темы и поддержки Windows.','Liquid Glass on floating controls, subject to theme and Windows support.'),
  field('gradualBlurEnabled','Прогрессивное размытие','Progressive blur','Gradual Blur — плавное размытие прокручиваемого текста и изображений по краям. Независимо от прозрачности окна.','Gradual Blur progressively softens scrolling text and images at edges, independently of window transparency.')
 ])
 const groups=computed(()=>[
  {label:txt('Графика и освещение','Graphics and lighting'),fields:[
-  field('ditherEnabled','Динамическая графика','Dynamic graphic','Dynamic Halftone — живой фон карточки последней сборки. Использует GPU, останавливается в скрытом окне.','Dynamic Halftone on the last-played card uses the GPU and stops when the window is hidden.'),
+  field('ditherEnabled','Фон «Продолжить игру»','Continue playing background','Вид, яркость и скорость меняются в разделе «Главный экран». Использует GPU, останавливается в скрытом окне.','Dynamic Halftone on the last-played card uses the GPU and stops when the window is hidden.'),
   field('lightBurstEnabled','Спектральная подсветка','Spectral highlight','Light Burst — короткий акцент при успешном завершении операции.','Light Burst briefly highlights a successfully completed operation.'),
-  field('chromaticGlowEnabled','Подсветка кнопки «Играть»','Play button glow','Chromatic Glow — цветной свет под кнопкой запуска.','Chromatic Glow adds colored light beneath Play.')
+  field('chromaticGlowEnabled','Подсветка кнопки «Играть»','Play button glow','Цвет, форму и размер можно изменить в разделе «Главный экран».','Chromatic Glow adds colored light beneath Play.')
  ]},
  {label:txt('Переходы между представлениями','View transitions'),fields:[
   field('apertureEnabled','Трансформация интерфейса','Interface transformation','Aperture Reveal — раскрытие представления из исходного элемента.','Aperture Reveal opens the next view from its originating element.'),
@@ -90,7 +90,7 @@ function toggle(key){change(key,p.settings[key]===false)}
     <summary class="cc-caption bold">{{txt('Предпросмотр эффектов','Effect preview')}}</summary>
     <ControlEffectPreview v-if="previewOpen" :settings="settings" :lang="lang"/>
   </details>
-  <SettingsGroup :label="txt('Стеклянные материалы и размытие','Glass and progressive blur')" show-label :reset-keys="[...materialFields.map(f=>f.key),...blurFields.map(f=>f.key)]">
+  <SettingsGroup :label="txt('Прогрессивное размытие','Progressive blur')" show-label :reset-keys="[...materialFields.map(f=>f.key),...blurFields.map(f=>f.key)]">
     <div v-for="f in materialFields" :key="f.key" class="cc-form-row pc-effect-switch-row" @click.self="toggle(f.key)">
       <div class="cc-caption-stack pc-effect-switch-label"><div class="pc-help-label"><label :for="'cc-effect-'+f.key" :id="'cc-effect-'+f.key+'-name'" class="cc-caption bold">{{f.label}}</label><ContextHelp :topic="f.key" :lang="lang"/></div><label class="cc-help" :for="'cc-effect-'+f.key">{{f.help}}</label></div>
       <button :id="'cc-effect-'+f.key" :data-setting-key="f.key" role="switch" type="button" class="toggle" :class="{on:settings[f.key]!==false}" :aria-labelledby="'cc-effect-'+f.key+'-name'" :aria-checked="settings[f.key]!==false" @click="toggle(f.key)"><ControlSwitchThumb :active="settings[f.key]!==false"/></button>
@@ -110,7 +110,8 @@ function toggle(key){change(key,p.settings[key]===false)}
   <SettingsGroup v-for="group in groups" :key="group.label" :label="group.label" show-label :reset-keys="group.fields.map(f=>f.key)">
     <div v-for="f in group.fields" :key="f.key" class="cc-form-row pc-effect-switch-row" @click.self="toggle(f.key)">
       <div class="cc-caption-stack pc-effect-switch-label"><div class="pc-help-label"><label :for="'cc-effect-'+f.key" :id="'cc-effect-'+f.key+'-name'" class="cc-caption bold">{{f.label}}</label><ContextHelp :topic="f.key" :lang="lang"/></div><label class="cc-help" :for="'cc-effect-'+f.key">{{f.help}}</label></div>
-      <button :id="'cc-effect-'+f.key" :data-setting-key="f.key" role="switch" type="button" class="toggle" :class="{on:settings[f.key]!==false}" :aria-labelledby="'cc-effect-'+f.key+'-name'" :aria-checked="settings[f.key]!==false" @click="toggle(f.key)"><ControlSwitchThumb :active="settings[f.key]!==false"/></button>
+      <div class="cc-field"><PlayGlowSample v-if="f.key==='chromaticGlowEnabled'"/>
+      <button :id="'cc-effect-'+f.key" :data-setting-key="f.key" role="switch" type="button" class="toggle" :class="{on:settings[f.key]!==false}" :aria-labelledby="'cc-effect-'+f.key+'-name'" :aria-checked="settings[f.key]!==false" @click="toggle(f.key)"><ControlSwitchThumb :active="settings[f.key]!==false"/></button></div>
     </div>
   </SettingsGroup>
   <p class="cc-help pc-effect-performance">{{txt('Ограничения анимаций Windows имеют приоритет. Во время игры и в скрытом окне лаунчер останавливает ненужную графику; при нехватке графических возможностей прогрессивное размытие упрощается.','Windows animation preferences take priority. While Minecraft is running or this window is hidden, decorative rendering is stopped; progressive blur uses a simpler fallback only when graphics resources are constrained.')}}</p>

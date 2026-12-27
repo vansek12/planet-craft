@@ -127,7 +127,7 @@ test('Discord prioritizes confirmed games, preserves session timers and falls ba
 })
 
 import {immersiveBlurDefaults,immersiveBlurDepth,immersiveBlurStrength} from './preferences.js'
-import {searchSettings,pickControlSettings,validPatch} from './controlSchema.js'
+import {searchSettings} from './controlSchema.js'
 test('immersive blur controls persist safely and migrate legacy visual exports',()=>{
  const base={...defaults,theme:'dark',motion:'system',uiScale:100,accentColor:DEFAULT_ACCENT,glassMatte:12,glassReduceTransparency:false}
  const legacy=visualPreferences(base);delete legacy.immersiveBlurDepth;delete legacy.immersiveBlurStrength;
@@ -140,7 +140,6 @@ test('immersive blur controls persist safely and migrate legacy visual exports',
   const loaded=parseSnapshot(JSON.stringify({settings,instances:[],servers:[]}),base).settings;
   assert.equal(loaded.immersiveBlurDepth,d);assert.equal(loaded.immersiveBlurStrength,s);
   assert.equal(loaded.customBg,'kept');
-  assert.equal(pickControlSettings(loaded,'java').immersiveBlurDepth,d);assert.ok(validPatch('immersiveBlurStrength',s));
  }
  assert.equal(immersiveBlurDepth(10),64);assert.equal(immersiveBlurDepth(900),100);assert.equal(immersiveBlurDepth('90'),80);
  assert.equal(immersiveBlurStrength(-1),24);assert.equal(immersiveBlurStrength(99),32);assert.equal(immersiveBlurStrength(null),28);

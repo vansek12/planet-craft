@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, nextTick, ref, watch } from 'vue';
 import { Search, Copy } from 'lucide-vue-next';
 import { recallView, rememberView } from './instanceViewState.js';
+import {supportText} from './sessionResult.js';
 import { splitLog, filterLog, visibleRange } from './instanceLogs.js';
 
 const props = defineProps({
@@ -26,9 +27,18 @@ function toPosition(bottom = false) {
   scroll.value = el.scrollTop;
 }
 function reset() { query.value = ''; level.value = 'all'; }
+const firstIssue=computed(()=>rows.value.find(row=>row.level==='error')||rows.value.find(row=>row.level==='warn'));
+async function jump(){
+  reset();
+  await nextTick();await nextTick();
+  if(box.value&&firstIssue.value){
+    box.value.scrollTop=(firstIssue.value.number-1)*20;
+    box.value.focus({preventScroll:true});
+  }
+}
 async function copyMatches() {
   const text = result.value.map(row => row.text).join('\n');
-  try { await navigator.clipboard.writeText(text); feedback.value = words.value.done; }
+  try { await navigator.clipboard.writeText(supportText(text)); feedback.value = words.value.done; }
   catch { feedback.value = words.value.failed; }
 }
 watch([query, level], async () => { feedback.value = ''; await nextTick(); toPosition(); });
@@ -51,6 +61,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="instance-log-viewer">
     <div class="ilv-tools">
+      <button type="button" class="btn sm" v-if="firstIssue" @click="jump">{{lang==='ru'?'К строке':'Go to line'}} {{firstIssue.number}}</button>
       <label class="ilv-search"><Search aria-hidden="true" :size="15" /><input v-model="query" type="search" :placeholder="words.search" :aria-label="words.search" /></label>
       <select v-model="level" class="input ilv-select" :aria-label="words.level">
         <option value="all">{{ words.all }}</option>

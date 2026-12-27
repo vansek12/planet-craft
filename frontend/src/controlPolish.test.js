@@ -24,7 +24,10 @@ const event=(key,extras={})=>({key,...extras,preventDefault(){this.defaultPreven
 test('both local/global metadata search real description words and omit unavailable conditional rows',()=>{
  assert.ok(searchSettings('не переносятся').some(r=>r.key==='appDirTitle'))
  assert.ok(searchSettings('скорость экрана').some(r=>r.key==='motionTitle'))
- assert.deepEqual(searchSettings('оперативная память'),[{key:'allocatedMemoryTitle',tab:'java'}])
+ // The Performance Center now has a real, searchable Memory section as
+ // well as the independently searchable RAM slider. Exact title ranks first.
+ assert.deepEqual(searchSettings('оперативная память'),[{key:'performanceMemory',tab:'java'},{key:'allocatedMemoryTitle',tab:'java'}])
+ assert.equal(searchSettings('выделенная память')[0].key,'allocatedMemoryTitle')
  assert.ok(searchSettings('понижение прозрачности').some(r=>r.key==='glassReduceTransparency'))
  assert.equal(MESSAGES.ru.glassReduceTransparency,'Уменьшение прозрачности')
  assert.equal(settingSearchTerms('glassMatte',{theme:'dark'}),null)

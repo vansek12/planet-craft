@@ -288,3 +288,18 @@ test('Minecraft-active list commits new rows without decorative geometry or WAAP
  const two=f.add('two',32);two.getBoundingClientRect=one.getBoundingClientRect
  reconcileMotionRows(f.container,{structural:true});assert.equal(rects,0);assert.equal(f.effects.length,0);assert.equal(f.container.children.length,2)
 })
+
+test('Liquid Glass carries only the empty optical seat between navigation rows',()=>{
+ const f=listFixture(),a=f.add('appearance',0),b=f.add('home',32)
+ f.doc.documentElement.dataset.theme='liquid-glass'
+ const create=f.doc.createElement
+ f.doc.createElement=(...args)=>{const el=create(...args);el.classList={add(c){el.className+=' '+c}};return el}
+ const clone=f.make();let clones=0
+ const plane={cloneNode(deep){assert.equal(deep,true);clones++;return clone}}
+ b.matches=()=>true;b.querySelector=selector=>selector===':scope > .pc-wxperia-plane'?plane:null
+ b.cloneNode=()=>assert.fail('never copy the button or its accessible label')
+ slideSelection(f.container,a,'appearance');const animation=slideSelection(f.container,b,'home')
+ const overlay=f.container.children.find(el=>el.className?.includes('pc-optic-selection'))
+ assert.equal(clones,1);assert.deepEqual(overlay.children,[clone]);assert.equal(overlay.getAttribute('aria-hidden'),'true')
+ animation.onfinish();assert.ok(!f.container.contains(overlay));assert.equal(b.hasAttribute('data-pc-selection-transient'),false)
+})

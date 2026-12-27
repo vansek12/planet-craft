@@ -21,7 +21,7 @@ test('real compiled popup hooks preserve immediate accessibility and discard sta
    let finish,reject;const finished=new Promise((yes,no)=>{finish=yes;reject=no});pending.push({finish,reject});return {finished}}
  }
  const helper='data:text/javascript;base64,'+Buffer.from("const m=globalThis.__testControlPopupMotion;export const captureMotionBox=m.capture,cancelInteraction=m.cancel,morphInteraction=m.morph;").toString('base64')
- const source=compile('ControlPopupTransition').content.replace(/from (['"])(vue|\.\/interactionMotion\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec==='vue'?import.meta.resolve('vue'):helper))
+ const source=compile('ControlPopupTransition').content.replace(/from (['"])(vue|\.\/(?:interactionMotion|actionMenuMotion)\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec==='./interactionMotion.js'?helper:import.meta.resolve(spec)))
  const {default:cmp}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
  let api,prepared=0
  const props=reactive({anchor:{},prepare:()=>prepared++})
@@ -41,11 +41,15 @@ test('real compiled popup hooks preserve immediate accessibility and discard sta
  }finally{delete globalThis.__testControlPopupMotion}
 })
 test('all switch thumbs and popups compile without altering preference event handlers',()=>{
- for(const n of ['ControlCenter','ControlFields','ControlWindow','ControlSwitchThumb','ControlSelect','ControlColorPicker'])compile(n)
- const fields=readFileSync(new URL('ControlFields.vue',import.meta.url),'utf8')
- const switches=fields.match(/<button\b[^>]*role="switch"[^>]*>[\s\S]*?<\/button>/g)||[]
- assert.equal(switches.length,13)
- assert.ok(switches.every(tag=>tag.includes('<ControlSwitchThumb :active="')&&tag.includes(':aria-checked=')))
+ for(const n of ['ControlCenter','ControlFields','ControlSwitchThumb','ControlSelect','ControlColorPicker'])compile(n)
+ // The form is now split across real subpanels. Verify each reachable
+ // switch in each panel rather than a count from the retired monolithic form.
+ for(const name of ['ControlFields','ControlAppearanceAdvanced','ControlEffects','ControlHome','ControlHomeArc','ControlPerformance','ControlWorkspace']){
+  const src=readFileSync(new URL(name+'.vue',import.meta.url),'utf8')
+  const switches=src.match(/<button\b[^>]*role="switch"[^>]*>[\s\S]*?<\/button>/g)||[]
+  assert.ok(switches.length>0,name)
+  for(const tag of switches)assert.ok(tag.includes('<ControlSwitchThumb :active="')&&tag.includes(':aria-checked=')&&tag.includes('@click'),name)
+ }
 })
 
 test('actual Vue Teleport removes an already-leaving popup when its Settings owner unmounts',async()=>{
@@ -57,7 +61,7 @@ test('actual Vue Teleport removes an already-leaving popup when its Settings own
  const helper='data:text/javascript;base64,'+Buffer.from("const m=globalThis.__testControlPopupUnmount;export const captureMotionBox=m.capture,cancelInteraction=m.cancel,morphInteraction=m.morph;").toString('base64')
  const name='ControlPopupTransition',filename=name+'.vue',raw=readFileSync(new URL(filename,import.meta.url),'utf8'),{descriptor}=parse(raw,{filename})
  const script=compile(name)
- const scriptCode=script.content.replace(/from (['"])(vue|\.\/interactionMotion\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec==='vue'?import.meta.resolve('vue'):helper))
+ const scriptCode=script.content.replace(/from (['"])(vue|\.\/(?:interactionMotion|actionMenuMotion)\.js)\1/g,(_,q,spec)=>'from '+JSON.stringify(spec==='./interactionMotion.js'?helper:import.meta.resolve(spec)))
  const {default:cmp}=await import('data:text/javascript;base64,'+Buffer.from(scriptCode).toString('base64'))
  const template=compileTemplate({source:descriptor.template.content,filename,id:name,compilerOptions:{bindingMetadata:script.bindings}})
  const renderCode=template.code.replace(/from (['"])vue\1/g,'from '+JSON.stringify(import.meta.resolve('vue')))

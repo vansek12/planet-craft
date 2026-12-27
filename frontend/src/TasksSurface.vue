@@ -3,21 +3,23 @@ import {computed,ref,onMounted,onBeforeUnmount,watch} from 'vue';
 import { ArrowLeft, ArrowDownToLine, CircleCheck, CircleAlert, Gamepad2, ListChecks, Pause, Play, X, FileText, Square, ChevronRight } from 'lucide-vue-next';
 import {ProgressBar} from './uiPrimitives.js';
 import TechnicalDetails from './TechnicalDetails.vue';
+import {resultLabel} from './sessionResult.js';
 import {taskMeasure} from './taskActivity.js';
 import AnimatedCount from './AnimatedCount.vue';
 import {byteUnitKey,formatTransferCount,exactBytes} from './animatedCount.js';
 import './tasksSurface.css'
 import {reconcileMotionRows,disposeMotionContainer,revealInteraction} from './interactionMotion.js';
 const p=defineProps({tasks:{type:Array,required:true},sessions:{type:Array,required:true},lang:{type:String,default:'en'},formatBytes:{type:Function,required:true},formatSpeed:{type:Function,required:true}});
-const emit=defineEmits(['back','transfer','cancel','dismiss','clear-done','stop','logs','copy-detail']);
+const emit=defineEmits(['back','transfer','cancel','dismiss','clear-done','stop','logs','visit','copy-detail']);
 const taskBody=ref(null);
 const titleEl=ref(null),historyLimit=ref(25);
 const ru=computed(()=>p.lang==='ru');
 const w=computed(()=>ru.value?{
-  title:'Задачи',back:'Назад',active:'Операции',games:'Игровые сеансы',history:'История',empty:'Сейчас задач нет',hint:'Здесь появятся загрузки и запущенные сборки.',pause:'Приостановить',resume:'Продолжить',cancel:'Отменить',paused:'Приостановлено',cancelling:'Отмена…',logs:'Журнал',stop:'Остановить',done:'Завершено',error:'Ошибка',dismiss:'Скрыть запись',clear:'Очистить завершённые',more:'Показать ещё',session:'Только этот запуск лаунчера',idle:'Нет активных операций',status:'В работе',busy:'Выполняется',activeCount:'Операции',gameCount:'Сеансы'
+  title:'Задачи',back:'Назад',active:'В процессе',games:'Игровые сеансы',history:'Недавние',empty:'Сейчас задач нет',hint:'Здесь появятся загрузки и запущенные сборки.',pause:'Приостановить',resume:'Продолжить',cancel:'Отменить',paused:'Приостановлено',cancelling:'Отмена…',logs:'Журнал',stop:'Остановить',done:'Завершено',error:'Ошибка',dismiss:'Скрыть запись',clear:'Очистить завершённые',more:'Показать ещё',session:'Только этот запуск лаунчера',idle:'Нет активных операций',status:'В работе',busy:'Выполняется',activeCount:'Операции',gameCount:'Сеансы'
 }:{
-  title:'Tasks',back:'Back',active:'Operations',games:'Game sessions',history:'History',empty:'No tasks right now',hint:'Downloads and running instances will appear here.',pause:'Pause',resume:'Resume',cancel:'Cancel',paused:'Paused',cancelling:'Cancelling…',logs:'Log',stop:'Stop',done:'Completed',error:'Error',dismiss:'Dismiss entry',clear:'Clear completed',more:'Show more',session:'This launcher session only',idle:'No active operations',status:'In progress',busy:'Working',activeCount:'Operations',gameCount:'Sessions'
+  title:'Tasks',back:'Back',active:'In progress',games:'Game sessions',history:'Recent',empty:'No tasks right now',hint:'Downloads and running instances will appear here.',pause:'Pause',resume:'Resume',cancel:'Cancel',paused:'Paused',cancelling:'Cancelling…',logs:'Log',stop:'Stop',done:'Completed',error:'Error',dismiss:'Dismiss entry',clear:'Clear completed',more:'Show more',session:'This launcher session only',idle:'No active operations',status:'In progress',busy:'Working',activeCount:'Operations',gameCount:'Sessions'
 });
+const stopText=s=>s.phase==='running'?(ru.value?'Остановить игру':'Stop game'):(ru.value?'Отменить запуск':'Cancel launch');
 const active=computed(()=>p.tasks.filter(t=>t.status==='active').map(t=>({t,meter:taskMeasure(t)})));
 const history=computed(()=>p.tasks.filter(t=>t.status==='done'||t.status==='error'));
 const completed=computed(()=>history.value.some(t=>t.status==='done'));
@@ -65,7 +67,7 @@ onBeforeUnmount(()=>disposeMotionContainer(taskBody.value));
           <div class="ts-name"><strong>{{s.name}}</strong><span>{{s.detail}}</span><template v-if="s.progress"><ProgressBar :done="s.progress.done" :total="s.progress.total" :label="s.name"/><span>{{s.progressLabel}} · <AnimatedCount :value="s.progress.percent" :reset-key="s.id+':'+s.progressLabel+':'+s.progress.total+':'+s.progress.bytes" :lang="lang" suffix="%" :duration="140" progress :disabled="s.stopping"/></span></template></div>
           <div v-if="s.canControl" class="ts-actions">
             <button type="button" class="ts-button" :aria-label="w.logs+': '+s.name" @click="emit('logs',s.id)"><FileText :size="14" aria-hidden="true"/><span>{{w.logs}}</span></button>
-            <button type="button" class="ts-icon" :disabled="s.stopping" :aria-label="w.stop+': '+s.name" :title="w.stop" @click="emit('stop',s.id)"><Square :size="13" aria-hidden="true"/></button>
+            <button type="button" class="ts-icon" :disabled="s.stopping" :aria-label="stopText(s)+': '+s.name" :title="stopText(s)" @click="emit('stop',s.id)"><Square :size="13" aria-hidden="true"/></button>
           </div>
         </div>
       </section>
@@ -74,8 +76,10 @@ onBeforeUnmount(()=>disposeMotionContainer(taskBody.value));
         <div class="ts-history-meta"><span>{{w.session}}</span><button v-if="completed" type="button" class="ts-link" @click="emit('clear-done')">{{w.clear}}</button></div>
         <div v-for="t in history.slice(0,historyLimit)" :key="t.id"  :data-motion-key="'task:'+t.id" class="ts-row" data-task-history>
           <div class="ts-mark" :class="{'ts-issue':t.status==='error','ts-complete':t.status==='done'}"><component :is="t.status==='error'?CircleAlert:CircleCheck" :size="16" aria-hidden="true"/></div>
-          <div class="ts-name"><strong>{{t.title}}</strong><span class="ts-history-detail">{{t.status==='error'?(t.error||w.error):w.done}}</span><TechnicalDetails v-if="t.status==='error'&&t.errorDetail" :detail="t.errorDetail" :lang="lang" @copy="detail=>emit('copy-detail',detail)"/></div>
-          <button type="button" class="ts-icon" :aria-label="w.dismiss+': '+t.title" :title="w.dismiss" @click="emit('dismiss',t.id)"><X :size="14" aria-hidden="true"/></button>
+          <div class="ts-name"><strong>{{t.title}}</strong><span class="ts-history-detail">{{t.session?resultLabel(t.session,ru):t.status==='error'?(t.error||w.error):t.fileResult?t.subtitle:w.done}}</span><span v-if="t.session">{{new Date(t.session.ended).toLocaleTimeString(lang)}} · {{ru?'Предупреждения':'Warnings'}} {{t.session.warnings}}</span><TechnicalDetails v-if="t.status==='error'&&t.errorDetail" :detail="t.errorDetail" :lang="lang" @copy="detail=>emit('copy-detail',detail)"/></div>
+          <div class="ts-actions">
+          <button v-if="t.session||t.source" class="ts-button" @click="emit('visit',t)">{{t.session?w.logs:ru?'Открыть':'Open'}}</button>
+          <button type="button" class="ts-icon" :aria-label="w.dismiss+': '+t.title" :title="w.dismiss" @click="emit('dismiss',t.id)"><X :size="14" aria-hidden="true"/></button></div>
         </div>
         <button v-if="history.length>historyLimit" type="button" class="ts-button ts-more" @click="historyLimit+=25">{{w.more}}</button>
       </details>

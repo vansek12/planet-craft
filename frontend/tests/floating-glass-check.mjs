@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 export async function checkFloatingGlass({evaluate,capture,request}){
  const c=await evaluate('popupProbe.select()')
- assert.ok(c?.defs&&c.portal&&c.hit,JSON.stringify(c));assert.match(c.style,/pc-wxperia-floating/);assert.match(c.blur,/blur\(/);assert.equal(c.filter,'none');assert.equal(c.hostFilter,'none');assert.equal(c.hostBackdrop,'none');assert.ok(c.alpha<.90&&c.alpha>=.77,JSON.stringify(c))
+ assert.ok(c?.defs&&c.portal&&c.hit,JSON.stringify(c));assert.match(c.style,/pc-wxperia-floating/);assert.match(c.blur,/blur\(/);assert.equal(c.filter,'none');assert.equal(c.hostFilter,'none');assert.equal(c.hostBackdrop,'none');assert.ok(c.alpha<.90&&c.alpha>=.74,JSON.stringify(c))
  for(const [k,v] of [['paused','true'],['pcInactive','true'],['effectsPaused','true'],['pcLiquidGlassEnabled','false'],['transparency','off'],['glass','low'],['theme','dark']]){
   const off=await evaluate('popupProbe.set('+JSON.stringify(k)+','+JSON.stringify(v)+')')
   assert.equal(off.style,'none',k);assert.deepEqual(off.rect,c.rect,k)
@@ -12,7 +12,7 @@ export async function checkFloatingGlass({evaluate,capture,request}){
  // Native material availability and in-app optics are independent. If the
  // native compositor falls back to solid, actual app content can still bend.
  const appOnly=await evaluate("popupProbe.set('material','opaque')")
- assert.match(appOnly.style,/pc-wxperia-floating/);assert.ok(appOnly.alpha<.90&&appOnly.alpha>=.77,JSON.stringify(appOnly))
+ assert.match(appOnly.style,/pc-wxperia-floating/);assert.ok(appOnly.alpha<.90&&appOnly.alpha>=.74,JSON.stringify(appOnly))
  await evaluate("popupProbe.set('material','acrylic')")
  await request('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'},{name:'prefers-reduced-transparency',value:'reduce'}]})
  assert.equal((await evaluate("popupProbe.state('.cc-select-menu')")).style,'none','system reduction')

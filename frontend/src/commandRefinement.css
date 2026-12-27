@@ -56,7 +56,7 @@
   box-shadow:none;outline:0;
 }
 :is(.pc-shell.shell.in-command .cmd-surface,.pc-shell.shell .cmd-surface.pc-quick-home-paint,.cmd-preview):not(.cmd-overlay) > .cmd-head:has(input:focus-visible)::after {
-  content:"";position:absolute;inset:.625rem var(--cmd-gutter);z-index:-1;pointer-events:none;
+  content:"";position:absolute;inset:.625rem calc(var(--cmd-gutter) + var(--cmd-caption-extent,0px)) .625rem var(--cmd-gutter);z-index:-1;pointer-events:none;
   border-radius:var(--pc-radius-row);background:color-mix(in srgb,var(--cmd-ink) 3.5%,transparent);
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pc-focus-visible) 24%,transparent);
 }
@@ -399,3 +399,85 @@
    row previously swallowed the lower portion of an otherwise visible circle. */
 .cmd-surface:has(>.pc-arc-menu)>.cmd-footer{position:relative;z-index:46;pointer-events:none}
 .cmd-surface:has(>.pc-arc-menu)>.cmd-footer button{pointer-events:auto}
+
+/* Native Home caption: a quiet, independent group outside the search field.
+   No changes to the other views, global command overlay or settings preview. */
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption,
+.pc-shell.shell .cmd-surface.pc-quick-home-paint>.cmd-head-with-caption{
+ --cmd-caption-button:clamp(34px,2.25rem,40px);
+ --cmd-caption-gap:2px;
+ --cmd-caption-width:calc(3 * var(--cmd-caption-button) + 2 * var(--cmd-caption-gap));
+ --cmd-caption-extent:calc(var(--cmd-caption-width) + .5rem);
+}
+.cmd-head-with-caption>.cmd-caption{
+ display:grid;grid-template-columns:repeat(3,var(--cmd-caption-button));
+ flex:0 0 var(--cmd-caption-width);gap:var(--cmd-caption-gap);
+ width:var(--cmd-caption-width);height:var(--cmd-caption-button);
+ align-items:stretch;min-width:0;position:relative;
+}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-button{
+ display:grid;place-items:center;min-width:0;width:100%;height:100%;
+ padding:0;margin:0;border:0;border-radius:var(--pc-radius-control,.38rem);
+ color:var(--cmd-help-ink,var(--pc-ink-muted));background:transparent;
+ cursor:pointer;box-shadow:none;
+}
+.cmd-caption-button>svg{display:block;pointer-events:none}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-button:hover:not(:disabled){
+ background:var(--cmd-hover,var(--pc-fill-hover));color:var(--cmd-ink,var(--pc-ink));
+}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-button:active:not(:disabled){
+ background:var(--cmd-active,var(--pc-fill-selected));
+}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-close:is(:hover,:active):not(:disabled){
+ background:#b72b3d;color:#fff;
+}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-button:focus-visible{
+ outline:2px solid var(--pc-focus-visible)!important;outline-offset:-2px;
+}
+.cmd-head-with-caption>.cmd-caption>.cmd-caption-button:disabled{opacity:.55;cursor:default}
+@media(prefers-reduced-motion:no-preference){
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cmd-caption-button{
+  transition:background-color 130ms var(--pc-motion-ease,ease-out),color 130ms var(--pc-motion-ease,ease-out);
+ }
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cmd-caption-button>svg{
+  transition:transform 130ms var(--pc-motion-ease,ease-out),opacity 130ms var(--pc-motion-ease,ease-out);
+ }
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cmd-caption-button:active:not(:disabled)>svg{
+  transform:scale(.88);opacity:.84;
+ }
+}
+@media(forced-colors:active){
+ .cmd-head-with-caption>.cmd-caption>.cmd-caption-button{color:ButtonText;background:ButtonFace;border:1px solid ButtonText;}
+ .cmd-head-with-caption>.cmd-caption>.cmd-caption-button:is(:hover,:active):not(:disabled){background:Highlight;color:HighlightText}
+ .cmd-head-with-caption>.cmd-caption>.cmd-caption-button:focus-visible{outline:2px solid Highlight!important}
+}
+
+/* Home search is borderless. The quiet inactive placeholder gains exactly the
+   established search color on focus. Entered text always retains its normal ink. */
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption input:not(:focus)::placeholder{
+ color:color-mix(in srgb,var(--cmd-quiet) 88%,var(--pc-solid-base));
+}
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption input:focus::placeholder{
+ color:var(--cmd-quiet);
+}
+.pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption:has(input:focus-visible)::after{
+ border:0;box-shadow:none;background:color-mix(in srgb,var(--cmd-ink) 6%,transparent);
+}
+@media(prefers-reduced-motion:no-preference){
+ html[data-motion=full]:not([data-paused=true],[data-effects-paused=true]) .cmd-head-with-caption input::placeholder{
+  transition:color 130ms var(--pc-motion-ease,ease-out);
+ }
+}
+@media(prefers-contrast:more),(forced-colors:active){
+ .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption input:not(:focus)::placeholder{
+  color:var(--cmd-quiet);
+ }
+}
+@media(forced-colors:active){
+ .pc-shell.shell.in-command .cmd-surface:not(.cmd-overlay,.cmd-preview)>.cmd-head-with-caption:has(input:focus-visible)::after{
+  border:0;box-shadow:none;background:Canvas;
+ }
+ .pc-shell.shell.in-command .cmd-head-with-caption input:focus-visible{
+  text-decoration:underline;text-underline-offset:.25em;
+ }
+}

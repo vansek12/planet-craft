@@ -7,6 +7,8 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
+#[path="world_copy.rs"]
+pub mod world_copy;
 
 pub fn valid_name(name: &str) -> bool {
     let stem = name
@@ -120,10 +122,7 @@ pub fn read(base: &Path) -> Result<String> {
     let path = base.join("launcher_data.json");
     check(base, &path)?;
     match fs::read_to_string(path) {
-        Ok(raw) => {
-            validate(&raw)?;
-            Ok(raw)
-        }
+        Ok(raw) => crate::credential_store::decode(&raw),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let backup = base.join("launcher_data.json.bak");
             check(base, &backup)?;
@@ -133,11 +132,33 @@ pub fn read(base: &Path) -> Result<String> {
         Err(e) => Err(e.into()),
     }
 }
+// Called while the caller owns the settings writer lock. Check the real primary
+// before upgrading its backup; either file remains valid across interruption.
+pub fn read_migrating(base:&Path)->Result<String> {
+    let primary=base.join("launcher_data.json");
+    let backup=base.join("launcher_data.json.bak");
+    check(base,&primary)?; check(base,&backup)?;
+    let result=read(base)?;
+    if result.is_empty(){return Ok(result)}
+    let raw=fs::read_to_string(&primary)?;
+    let next=crate::credential_store::migrated(&raw,false)?;
+    if backup.try_exists()? {
+        let old=fs::read_to_string(&backup)?;
+        if let Some(clean)=crate::credential_store::migrated(&old,true)? {
+            atomic(&backup, clean.as_bytes())?;
+        }
+    }
+    if let Some(new)=next {atomic(&primary,new.as_bytes())?; return crate::credential_store::decode(&new)}
+    Ok(result)
+}
 // Only used to detect stale local snapshots. The file lock serializes commits.
 pub fn revision(json: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
-    json.hash(&mut hash);
+    // Credential fields are reconstructed from a protected envelope: whitespace
+    // and object serialization order are not part of a logical revision.
+    if let Ok(value)=serde_json::from_str::<Value>(json) { value.hash(&mut hash); }
+    else { json.hash(&mut hash); }
     hash.finish()
 }
 
@@ -155,10 +176,12 @@ pub fn save_checked(base: &Path, json: &str, expected: Option<u64>) -> Result<()
     if previous == json {
         return Ok(());
     }
+    let output=crate::credential_store::encode(json,false)?;
     if !previous.is_empty() {
-        atomic(&base.join("launcher_data.json.bak"), previous.as_bytes())?;
+        let backup=base.join("launcher_data.json.bak"); check(base,&backup)?;
+        atomic(&backup, crate::credential_store::encode(&previous,true)?.as_bytes())?;
     }
-    atomic(&base.join("launcher_data.json"), json.as_bytes())
+    atomic(&base.join("launcher_data.json"), output.as_bytes())
 }
 
 fn check_tree(p: &Path) -> Result<()> {

@@ -1,6 +1,6 @@
 // UI-only personalization, shared between both launcher webviews and their
 // migration/transfer layer. No account, storage path or game data is projected.
-import {HOME_SECTIONS as homeSectionIds,HOME_QUICK as homeQuickIds,HOME_FOOTER as homeFooterIds,HOME_COMMANDS as pinCommandIds,HOME_STARTS,HOME_LAYOUT_DEFAULTS,HOME_ARC_ACTIONS,HOME_ARC_MODES,HOME_ARC_LABELS,HOME_ARC_LIMITS,normalizeHomeLayout} from './homeLayout.js'
+import {HOME_SECTIONS as homeSectionIds,HOME_QUICK as homeQuickIds,HOME_FOOTER as homeFooterIds,HOME_COMMANDS as pinCommandIds,HOME_STARTS,HOME_LAYOUT_DEFAULTS,HOME_ARC_ACTIONS,HOME_ARC_MODES,HOME_ARC_LABELS,HOME_ARC_LIMITS,HOME_LOOK_OPTIONS,HOME_LOOK_RANGES,normalizeHomeLayout} from './homeLayout.js'
 import {normalizeAccentCollection,validAccentCollection,ACCENT_RECENT_LIMIT,ACCENT_FAVORITE_LIMIT} from './accentPaletteControls.js'
 export {HOME_LAYOUT_DEFAULTS} from './homeLayout.js'
 export const interfaceDensities=Object.freeze(['compact','normal','comfortable'])
@@ -14,24 +14,25 @@ export const effectFields=Object.freeze({
 const orderFields={homeSectionOrder:homeSectionIds,homeQuickOrder:homeQuickIds,homeFooterOrder:homeFooterIds,homeArcOrder:HOME_ARC_ACTIONS}
 const hiddenFields={homeHiddenSections:homeSectionIds,homeHiddenQuick:homeQuickIds,homeHiddenFooter:homeFooterIds,homeArcHidden:HOME_ARC_ACTIONS}
 const enumFields={
+ ...HOME_LOOK_OPTIONS,seasonalBaseTheme:['dark','light','oled','liquid-glass','system'],garlandColor:['classic','gold','ice'],winterEffect:['snow','frost','off'],
  interfaceDensity:interfaceDensities,catalogViewMode:catalogViewModes,
  installedContentGroup:['none','type','state','updates'],libraryViewMode:['list','grid','compact'],libraryCardSize:['small','medium','large'],catalogCardSize:['small','medium','large'],
  navigationMode:['floating','fixed','auto'],navigationHideSensitivity:['low','normal','high'],startScreen:HOME_STARTS,
  homeActionMenuMode:HOME_ARC_MODES,homeArcLabels:HOME_ARC_LABELS,
  effectsPreset:['minimal','balanced','cinematic','none','custom'],textSize:[90,100,110,120]
 }
-export const glassOpticDefaults=Object.freeze({glassIntensity:55,glassRefraction:65,glassHighlights:35})
+export const glassOpticDefaults=Object.freeze({glassIntensity:55,glassRefraction:35,glassHighlights:35})
 export const glassThemeResetKeys=Object.freeze(['glassMatte',...Object.keys(glassOpticDefaults),'glassAnimationsEnabled'])
-const numericFields={...Object.fromEntries(Object.keys(glassOpticDefaults).map(key=>[key,[0,100]])),...HOME_ARC_LIMITS,homeRecentCount:[0,8],libraryPaneWidth:[240,640],catalogPaneWidth:[240,640],
+const numericFields={...Object.fromEntries(Object.keys(glassOpticDefaults).map(key=>[key,[0,100]])),...HOME_ARC_LIMITS,...HOME_LOOK_RANGES,homeRecentCount:[0,8],libraryPaneWidth:[240,640],catalogPaneWidth:[240,640],
  controlSidebarWidth:[150,320],immersiveBlurSidebarStrength:[0,32],immersiveBlurSettingsStrength:[0,32],windowCornerRadius:[8,40],effectSpeed:[.5,1.5],effectIntensity:[.5,1.5],customBgBlur:[0,24],customBgDim:[0,85]}
 const boolFields=['libraryPaneVisible','catalogPaneVisible','libraryPanePinned','catalogPanePinned','rememberWindowGeometry','controlSidebarCompact','homeShowShortcuts','customSchemeEnabled','glassGlintsEnabled','glassAnimationsEnabled',...Object.keys(effectFields)]
-const colorFields=['customSurfaceColor','customPanelColor','customInkColor','customMutedColor']
+const colorFields=['homePlayColor','customSurfaceColor','customPanelColor','customInkColor','customMutedColor']
 const idPattern=/^[a-z0-9_-]{1,64}$/i
 const accentCollections={accentRecentColors:ACCENT_RECENT_LIMIT,accentFavoriteColors:ACCENT_FAVORITE_LIMIT}
 export const personalizationDefaults=Object.freeze({
  accentRecentColors:Object.freeze([]),accentFavoriteColors:Object.freeze([]),
  interfaceDensity:'normal',catalogViewMode:'cards',
- ...HOME_LAYOUT_DEFAULTS,installedContentGroup:'none',libraryViewMode:'list',libraryCardSize:'medium',catalogCardSize:'medium',
+ ...HOME_LAYOUT_DEFAULTS,seasonalBaseTheme:'dark',garlandColor:'classic',winterEffect:'snow',installedContentGroup:'none',libraryViewMode:'list',libraryCardSize:'medium',catalogCardSize:'medium',
  libraryPaneWidth:520,catalogPaneWidth:480,libraryPaneVisible:true,catalogPaneVisible:true,libraryPanePinned:true,catalogPanePinned:true,
  navigationMode:'auto',navigationHideSensitivity:'normal',rememberWindowGeometry:true,controlSidebarWidth:232,controlSidebarCompact:false,immersiveBlurSidebarStrength:28,immersiveBlurSettingsStrength:28,effectsPreset:'balanced',effectSpeed:1,effectIntensity:1,windowCornerRadius:30,
  textSize:100,customSchemeEnabled:false,customSurfaceColor:'#101012',customPanelColor:'#252529',customInkColor:'#f5f5f5',customMutedColor:'#b0b0b5',
@@ -67,7 +68,7 @@ export function validPersonalPreference(key,v){
  return !Object.hasOwn(orderFields,key)||v.length===ids.length
 }
 export function visibleHomeItems(order,hidden){const excluded=new Set(hidden);return order.filter(id=>!excluded.has(id))}
-const paintEnums=['interfaceDensity','navigationMode','navigationHideSensitivity','textSize']
+const paintEnums=['homePlayStyle','homePlayShape','homePlaySize','homePlayContent','interfaceDensity','navigationMode','navigationHideSensitivity','textSize']
 const paintNumbers=[...Object.keys(glassOpticDefaults),'immersiveBlurSidebarStrength','immersiveBlurSettingsStrength','effectSpeed','effectIntensity']
 const paintBooleans=['customSchemeEnabled','glassGlintsEnabled','glassAnimationsEnabled',...Object.keys(effectFields)]
 // Paint only primitive values that actually map to DOM. The owner schema
@@ -82,10 +83,12 @@ function paintValues(settings={}){
  }
  for(const key of paintBooleans){const v=settings[key];values[key]=typeof v==='boolean'?v:personalizationDefaults[key]}
  for(const key of colorFields){const v=settings[key];values[key]=typeof v==='string'&&/^#[a-f0-9]{6}$/i.test(v)?v.toLowerCase():personalizationDefaults[key]}
+ if(settings.theme==='oled'||(settings.theme==='seasonal'&&settings.seasonalBaseTheme==='oled'))values.customSchemeEnabled=false
  return values
 }
 function flagsFor(values){
  const flags={pcDensity:values.interfaceDensity,pcNavigationMode:values.navigationMode,pcNavigationHideSensitivity:values.navigationHideSensitivity,pcImmersiveBlurSidebarStrength:String(values.immersiveBlurSidebarStrength),pcImmersiveBlurSettingsStrength:String(values.immersiveBlurSettingsStrength),pcCustomScheme:String(values.customSchemeEnabled),pcGlassGlints:String(values.glassGlintsEnabled),pcGlassAnimations:String(values.glassAnimationsEnabled),pcEffectSpeed:String(values.effectSpeed),pcEffectIntensity:String(values.effectIntensity)}
+ for(const option of ['Style','Shape','Size','Content'])flags['pcPlay'+option]=values['homePlay'+option]
  for(const [key,attr] of Object.entries(effectFields))flags[attr]=key==='ditherEnabled'||key==='chromaticGlowEnabled'?(values[key]?'on':'off'):String(values[key])
  return flags
 }
@@ -108,6 +111,7 @@ function styleFor(p){
  const muted=ratio(a,m)>=4.5&&ratio(panel,m)>=4.5?p.customMutedColor:ink
  return {'--pc-text-factor':String(p.textSize/100),'--pc-effect-speed':String(p.effectSpeed),'--pc-effect-intensity':String(p.effectIntensity),
  '--pc-glass-intensity':String(p.glassIntensity/100),'--pc-glass-refraction':String(p.glassRefraction/100),'--pc-glass-highlights':String(p.glassGlintsEnabled?p.glassHighlights/100:0),
+ '--pc-play-custom':p.homePlayColor,'--pc-play-custom-ink':luminance(p.homePlayColor)>.179?'#000000':'#ffffff',
  '--pc-custom-surface':p.customSurfaceColor,'--pc-custom-panel':panelColor,'--pc-custom-muted':muted,'--pc-custom-ink':ink,'--pc-custom-contrast':a>=.179?'#000000':'#ffffff'}
 }
 export function personalizationStyle(settings={}){return styleFor(paintValues(settings))}

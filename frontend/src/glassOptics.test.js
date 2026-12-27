@@ -4,13 +4,13 @@ import {readFileSync} from 'node:fs'
 import {parse,compileScript,compileTemplate} from '@vue/compiler-sfc'
 import postcss from 'postcss'
 import {glassOpticDefaults} from './personalization.js'
-import {glassFilterRoles,opticalScale,supportsGlassOptics} from './glassOptics.js'
+import {glassFilterRoles,opticalScale,supportsGlassOptics,fitWxperiaOptics} from './glassOptics.js'
 const read=f=>readFileSync(new URL('./'+f,import.meta.url),'utf8')
-test('four pinned official static role filters, no local displacement maps or shader worker',()=>{
+test('five pinned official static role filters, no local displacement maps or shader worker',()=>{
  const pkg=JSON.parse(read('../package.json')),lock=JSON.parse(read('../package-lock.json'))
  assert.equal(pkg.dependencies['@wxperia/liquid-glass-vue'],'1.0.9')
  assert.equal(lock.packages['node_modules/@wxperia/liquid-glass-vue'].integrity,'sha512-uCGz2GIxhjMY6OshbYUmu+mNKhwiaLb5tdeeM7fdCXhrSrIqxPAirvZ15BtGfTi0yYKmodU6ssBIdjLg0PUhag==')
- assert.deepEqual(glassFilterRoles.map(r=>r.id),['pc-wxperia-capsule','pc-wxperia-field','pc-wxperia-bead','pc-wxperia-floating'])
+ assert.deepEqual(glassFilterRoles.map(r=>r.id),['pc-wxperia-capsule','pc-wxperia-field','pc-wxperia-bead','pc-wxperia-floating','pc-wxperia-sector'])
  assert.ok(Object.isFrozen(glassFilterRoles)&&glassFilterRoles.every(Object.isFrozen))
  for(const role of glassFilterRoles){assert.ok(['standard','prominent'].includes(role.mode));assert.ok(role.strength>0&&role.strength<=64)}
  assert.doesNotMatch(read('glassOptics.js'),/canvas|getContext|displacementMap\(|new Worker/)
@@ -33,7 +33,7 @@ const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16))
 test('actual liquid glass palette keeps normal text and selected state readable over worst white backdrop',()=>{
  const theme=postcss.parse(read('designTokens.css')).nodes.find(n=>n.selector===':root[data-theme="liquid-glass"]')
  const get=p=>theme.nodes.find(n=>n.prop===p).value
- const bg=rgb(get('--pc-solid-popover')),worst=bg.map(x=>Math.round(x*.78+255*.22))
+ const bg=rgb(get('--pc-solid-popover')),worst=bg.map(x=>Math.round(x*.74+255*.26))
  const selected=rgb(get('--pc-solid-selected'))
  for(const role of ['--pc-ink','--pc-ink-muted','--pc-ink-subtle']){
   assert.ok(contrast(rgb(get(role)),worst)>=4.5,role+' over bright underlying content')
@@ -53,7 +53,8 @@ test('official shared floating optics target only stationary, empty viewport war
  for(const key of ['data-theme="liquid-glass"','data-glass="full"','data-transparency="on"','data-pc-wxperia-ready','data-paused','data-effects-paused','data-pc-liquid-glass-enabled','data-pc-inactive','data-pc-popup-moving','data-action-sequence','data-pc-floating-ready','fade-enter-active','pc-menu-leave-active'])assert.ok(policy.selector.includes(key),key)
  for(const key of ['.cmd-action-panel','.pc-app-menu','.lib-pop','.cc-select-menu','.cc-color-pop','.pc-context-card','.cat-gallery-pop','.ict-bulk-panel','.ver-dropdown-list','.pc-context-panel'])assert.ok(policy.selector.includes(key),key)
  assert.doesNotMatch(policy.selector,/\.cmd-row|\.input[,)]/)
- for(const mq of ['prefers-reduced-motion','prefers-reduced-transparency','prefers-contrast','forced-colors'])assert.ok(policy.parent.params.includes(mq))
+ assert.ok(policy.selector.includes(':is([data-transparency="on"],[data-pc-internal-glass="true"])'))
+ for(const mq of ['prefers-reduced-motion','prefers-contrast','forced-colors'])assert.ok(policy.parent.params.includes(mq))
  assert.doesNotMatch(css,/url\(#pc-glass-(surface|panel|card)\)/)
  assert.match(css,/\[data-glass="low"\][^\{]*\{\s*backdrop-filter: none !important/)
  const plane=read('FloatingGlassPlane.vue'),transition=read('ControlPopupTransition.vue')
@@ -66,17 +67,39 @@ test('official shared floating optics target only stationary, empty viewport war
 test('refraction uniform follows the same visual preference without remapping a texture',()=>{
  assert.equal(opticalScale(.12,0),0);assert.equal(opticalScale(.12),opticalScale(.12,glassOpticDefaults.glassRefraction));assert.equal(opticalScale(.12,100),.12)
  assert.equal(opticalScale(40,-300),0);assert.equal(opticalScale(40,1000),40);assert.equal(opticalScale(40,NaN),opticalScale(40,glassOpticDefaults.glassRefraction))
- const shared='<GlassLens shared';for(const f of ['App.vue','ControlWindow.vue']){const source=read(f);assert.ok(source.includes(shared));assert.match(source,/shared :refraction=/);assert.doesNotMatch(source,/<GlassLens v-if=/)}
+ const app=read('App.vue');assert.match(app,/<GlassLens v-if="appearance\.opticalGlass" shared :refraction=/);assert.equal(app.match(/<GlassLens /g).length,1)
  const lens=read('GlassLens.vue');assert.match(lens,/opticalScale\(role.strength,refraction\)/)
  assert.match(lens,/opticalScale\(role.aberration,refraction\)/);assert.doesNotMatch(read('ArcActionMenu.vue'),/new ResizeObserver.*glass|<GlassLens /)
 })
 test('official empty warp is the only filtered control paint plane',()=>{
  const css=read('liquidGlassControls.css');const parsed=postcss.parse(css);
- for(const c of ['.pc-chromatic-play','.cmd-action-dock','.cmd-head','.cc-tab[aria-selected=true]','.auth-seg-btn[aria-pressed=true]','.cc-switch-thumb','::-webkit-slider-thumb','data-pc-arc-optical','data-pc-wxperia-ready','data-effects-paused','prefers-reduced-transparency'])assert.ok(css.includes(c),c)
+ for(const c of ['.pc-chromatic-play','.cmd-action-dock','.cmd-head','.cc-tab[aria-selected=true]','.auth-seg-btn[aria-pressed=true]','.cc-switch-thumb','data-pc-arc-optical','data-pc-wxperia-ready','data-effects-paused',':is([data-transparency="on"],[data-pc-internal-glass="true"])'])assert.ok(css.includes(c),c)
  assert.doesNotMatch(css,/\.cmd-row|\.lib-item|url\(#pc-glass-/);let warps=0;parsed.walkRules(r=>{if(r.nodes?.some(n=>n.prop==='filter')){warps++;assert.match(r.selector,/\.pc-wxperia-warp/);assert.ok(r.nodes.some(n=>n.prop==='backdrop-filter'))}});assert.equal(warps,1)
+ const forms=read('controlForm.css');assert.match(forms,/data-pc-range-styled=true[^{}]*::-webkit-slider-thumb/);assert.doesNotMatch(forms,/::-webkit-slider-thumb[^{}]*\{[^{}]*(?:backdrop-)?filter:/)
 })
 test('native acrylic and moving arc never create nested backdrop compositor surfaces',()=>{
  const css=read('liquidGlassControls.css');
  assert.match(css,/data-pc-native-webview=true.*pc-arc-menu[^{}]*,[\s\S]*?pc-arc-menu:not\(\[data-arc-settled=true\]\)[^{}]*\{backdrop-filter:none!important\}/);
- assert.match(css,/:not\(\[data-material="acrylic"\],\[data-pc-native-webview=true\]\)[^{}]*\[data-arc-settled=true\][^{}]*\{[^{}]*url\(#pc-wxperia-bead\)/);
+ // The native pilot proved sibling warps work when settled. Require the
+ // explicit settle gate, not the former blanket native-arc prohibition.
+ assert.match(css,/\.pc-arc-menu\[data-arc-open=true\]\[data-arc-settled=true\][^{}]*\[data-pc-arc-optical=true\][^{}]*\{[^{}]*url\(#pc-wxperia-bead\)/);
+ assert.match(css,/\.pc-arc-menu\[data-arc-open=true\]\[data-arc-settled=true\][^{}]*\.pc-arc-sector-seat[^{}]*\{[^{}]*url\(#pc-wxperia-sector\)/);
+})
+
+test('mounted upstream prominent displacement reads neutral-centred R/G and covers the real control bounds',()=>{
+ const make=()=>({attrs:{},setAttribute(key,value){this.attrs[key]=value}})
+ const map=make(),passes=[make(),make(),make()],filter=Object.assign(make(),{querySelector:s=>s==='feImage'?map:null,querySelectorAll:s=>s==='feDisplacementMap'?passes:[]})
+ fitWxperiaOptics({querySelector:()=>filter},glassFilterRoles[0])
+ assert.deepEqual(filter.attrs,{x:'0%',y:'0%',width:'100%',height:'100%'})
+ assert.equal(map.attrs.preserveAspectRatio,'none')
+ assert.ok(passes.every(p=>p.attrs.yChannelSelector==='G'))
+ const full=glassFilterRoles.find(r=>r.id==='pc-wxperia-floating'),sector=glassFilterRoles.find(r=>r.quadrant)
+ assert.equal(sector.mode,full.mode);assert.equal(sector.strength,full.strength);assert.equal(sector.aberration,full.aberration)
+ fitWxperiaOptics({querySelector:()=>filter},sector)
+ assert.deepEqual(filter.attrs,{x:'0%',y:'0%',width:'100%',height:'100%'})
+ assert.deepEqual(map.attrs,{preserveAspectRatio:'none',width:'200%',height:'200%'})
+ const lens=read('GlassLens.vue')
+ assert.match(lens,/@vue:mounted="vnode=>fitWxperiaOptics\(vnode.el,role\)"/)
+ assert.doesNotMatch(lens,/capable\.value&&opticalScale/)
+ assert.doesNotMatch(read('DynamicHalftone.vue'),/getPropertyValue\('--pc-glass-refraction'\)/,'zero must keep the same Play artwork as max')
 })

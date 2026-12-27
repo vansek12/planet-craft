@@ -19,7 +19,7 @@ const mediaQueries=['(prefers-reduced-motion: reduce)','(prefers-reduced-transpa
 const view=()=>root.value?.ownerDocument?.defaultView
 const media=q=>!!view()?.matchMedia?.(q)?.matches
 function allowed(){const el=root.value,d=el?.ownerDocument.documentElement.dataset;return !!(el&&motionAllowed(el)&&d.effectsPaused!=='true'&&d.pcStaggeredMenuEnabled!=='false'&&!media(mediaQueries[2]))}
-function refreshOptics(){const d=root.value?.ownerDocument.documentElement.dataset;optical.value=!!(p.open&&d?.glass==='full'&&d?.transparency==='on'&&d?.pcLiquidGlassEnabled!=='false'&&d?.effectsPaused!=='true'&&d?.paused!=='true'&&!media(mediaQueries[0])&&!media(mediaQueries[1])&&!media(mediaQueries[2])&&!media(mediaQueries[3]))}
+function refreshOptics(){const d=root.value?.ownerDocument.documentElement.dataset;optical.value=!!(p.open&&d?.glass==='full'&&(d?.transparency==='on'||d?.pcInternalGlass==='true')&&d?.pcLiquidGlassEnabled!=='false'&&d?.effectsPaused!=='true'&&d?.paused!=='true'&&!media(mediaQueries[0])&&(d?.pcInternalGlass==='true'||!media(mediaQueries[1]))&&!media(mediaQueries[2])&&!media(mediaQueries[3]))}
 function rectangle(el){return el?.getBoundingClientRect?.()||el||null}
 function measure(){
  const el=root.value,a=rectangle(p.anchor);if(!el||!a||!el.offsetWidth||!el.offsetHeight)return null
@@ -31,6 +31,12 @@ function measure(){
 }
 function openerCenter(){const r=root.value?.getBoundingClientRect(),a=rectangle(p.anchor);if(!r?.width||!r.height||!a)return layout.value?.origin;return {x:((a.left+a.right)/2-r.left)*root.value.offsetWidth/r.width,y:((a.top+a.bottom)/2-r.top)*root.value.offsetHeight/r.height}}
 function elementRef(key,el){if(el)itemRefs.set(key,el);else{itemRefs.delete(key);cancel(key);paint.delete(key)}}
+// Use the very same analytic outline as the hit path, translated into
+// the full circular lens's local space. Only its top-left quadrant paints.
+const sectorPlane=computed(()=>{
+ const f=layout.value?.fan;if(!f)return null
+ return {left:(f.corner.x-f.radius)+'px',top:(f.corner.y-f.radius)+'px',width:f.radius+'px',height:f.radius+'px','--pc-arc-lens-clip':'path("'+f.lensPath+'")'}
+})
 const rgba=v=>Math.max(0,Math.min(1,v))
 const transform=(v,key)=>key===FAN?`translate(${v.x.toFixed(3)}px,${v.y.toFixed(3)}px) scale(${v.s.toFixed(4)}) translate(${-v.x.toFixed(3)}px,${-v.y.toFixed(3)}px)`:`translate(${v.x.toFixed(3)}px,${v.y.toFixed(3)}px) translate(-50%,-50%) scale(${v.s.toFixed(4)})`
 function setPaint(el,v,key){el.style.transform=transform(v,key);el.style.opacity=String(rgba(v.a));if(key===FAN)el.dataset.arcFanPainted='true'}
@@ -91,7 +97,7 @@ function listen(){
  const el=root.value,doc=el?.ownerDocument,w=doc?.defaultView;if(!doc||!w)return
  if(!observer){
   observer=new w.ResizeObserver(schedule);observer.observe(el)
-  flags=new w.MutationObserver(policy);flags.observe(doc.documentElement,{attributes:true,attributeFilter:['data-motion','data-paused','data-effects-paused','data-pc-staggered-menu-enabled','data-glass','data-transparency','data-pc-liquid-glass-enabled']})
+  flags=new w.MutationObserver(policy);flags.observe(doc.documentElement,{attributes:true,attributeFilter:['data-motion','data-paused','data-effects-paused','data-pc-staggered-menu-enabled','data-glass','data-transparency','data-pc-internal-glass','data-pc-liquid-glass-enabled']})
   doc.addEventListener('pointerdown',outsidePointer,true);doc.addEventListener('focusin',outsideFocus,true);doc.addEventListener('visibilitychange',policy);w.addEventListener('resize',schedule);w.addEventListener('blur',blur)
   cleanupMedia=mediaQueries.map(q=>{const m=w.matchMedia(q);m.addEventListener('change',policy);return ()=>m.removeEventListener('change',policy)})
  }
@@ -123,7 +129,7 @@ function keyboard(e){
  if(found){e.preventDefault();e.stopPropagation();if(!e.repeat)choose(found)}
 }
 const shortcut=a=>a.hotkey?chordFor(bindings.value,a.hotkey)?.replace(/Key([A-Z])/g,'$1').replace(/Digit(\d)/g,'$1'):undefined
-const caption=a=>a.shortLabel||a.label
+const caption=a=>a.key==='primary'&&a.detail?a.label+' · '+a.detail:a.shortLabel||a.label
 function labelStyle(s){const b=s.labelBox,d=s.diameter||buttonDiameter.value;return b?{left:(b.left-s.x+d/2)+'px',top:(b.top-s.y+d/2)+'px',width:s.labelWidth+'px'}:null}
 function backgroundClick(){if(p.open)emit('dismiss',true)}
 watch(()=>p.open,yes=>{if(yes){settled.value=false;reflow(true)}else close()},{flush:'post'})
@@ -133,11 +139,14 @@ onBeforeUnmount(()=>{dead=true;revision++;unlisten();for(const key of paint.keys
 </script>
 <template>
  <div v-if="shown" ref="root" class="pc-arc-menu" :data-arc-open="open?'true':'false'" :data-arc-settled="settled?'true':'false'" :data-arc-labels="labels" :aria-hidden="!open||undefined" role="menu" :aria-label="menuName()" :style="{'--arc-size':buttonDiameter+'px','--arc-opacity':Math.round(Math.max(.35,Math.min(1,opacity))*100)+'%'}" @keydown="keyboard">
+  <span v-if="open&&settled&&optical&&layout?.fan" aria-hidden="true" class="pc-arc-sector-seat" :style="sectorPlane">
+   <span class="pc-wxperia-plane pc-arc-sector-plane"><span class="glass__warp pc-wxperia-warp"/></span>
+  </span>
   <svg v-if="layout?.fan" class="pc-arc-backdrop" :viewBox="layout.viewBox" preserveAspectRatio="none" aria-hidden="true" focusable="false">
    <path :ref="el=>elementRef(FAN,el)" class="pc-arc-backdrop-path" :d="layout.fan.path" @pointerdown.stop.prevent @click.stop.prevent="backgroundClick" />
   </svg>
   <div v-for="s in slots" :key="s.item.key" :ref="el=>elementRef(s.item.key,el)" class="pc-arc-position" :style="s.diameter?{'--arc-size':s.diameter+'px'}:null">
-   <button type="button" :data-pc-arc-optical="optical||undefined" :class="s.item.close?'pc-arc-close':'pc-arc-action'" role="menuitem" :data-menu-action="s.item.key" :disabled="s.item.disabled||!open" :tabindex="open&&!s.item.disabled&&active===s.item.key?0:-1" :aria-label="s.item.label+(s.item.detail?' · '+s.item.detail:'')" :aria-keyshortcuts="shortcut(s.item)" @focus="active=s.item.key" @click="choose(s.item)">
+   <button type="button" :data-pc-arc-optical="optical||undefined" :class="s.item.close?'pc-arc-close':'pc-arc-action'" role="menuitem" :data-menu-action="s.item.key" :disabled="s.item.disabled||!open" :tabindex="open&&!s.item.disabled&&active===s.item.key?0:-1" :data-tip="labels!=='off'&&(!s.labelBox||s.item.key==='primary')?caption(s.item):undefined" :aria-label="s.item.label+(s.item.detail?' · '+s.item.detail:'')" :aria-keyshortcuts="shortcut(s.item)" @focus="active=s.item.key" @click="choose(s.item)">
     <span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span><component :is="s.item.close?X:s.item.overflow?Ellipsis:s.item.icon||Ellipsis" :size="Math.round((s.diameter||buttonDiameter)*.46)" :stroke-width="1.7" aria-hidden="true"/>
     <span v-if="s.item.badge>0" class="pc-arc-badge" aria-hidden="true">{{s.item.badge>9?'9+':s.item.badge}}</span>
    </button>
@@ -146,6 +155,7 @@ onBeforeUnmount(()=>{dead=true;revision++;unlisten();for(const key of paint.keys
  </div>
 </template>
 <style scoped>
+.pc-arc-sector-seat{display:none;position:absolute;overflow:hidden;pointer-events:none;z-index:0}
 .pc-arc-backdrop{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:0}
 .pc-arc-backdrop-path{fill:var(--pc-solid-base,var(--pc-solid-popover));stroke:var(--pc-stroke-subtle);stroke-width:1;vector-effect:non-scaling-stroke;transform-box:view-box;transform-origin:0 0;opacity:0;pointer-events:none}
 .pc-arc-backdrop-path[data-arc-fan-painted=true]{pointer-events:visiblePainted;cursor:pointer}

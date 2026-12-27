@@ -21,9 +21,9 @@ const props = defineProps({
   items: { type:Array, required:true }, total:Number, selectedId:String,
   query:{ type:String, default:'' }, loader:{ type:String, default:'' }, versionFilter:{type:String,default:''},availableVersions:{type:Array,default:()=>[]},titleForSlug:Function,lang:String, compact:Boolean,mode:String,cardSize:{type:String,default:'medium'},paneWidth:{type:Number,default:520},paneVisible:{type:Boolean,default:true},panePinned:{type:Boolean,default:true},launchLocked:Boolean,
   showPlaytime:Boolean, running:Function, stopping:Function, phase:Function,launchOperation:Function, fmtRel:Function,
-  fmtPlaytime:Function, loaderName:Function, colorFor:Function, t:Function, defaults:Object, syncView:Function
+  fmtPlaytime:Function, loaderName:Function, colorFor:Function, t:Function, defaults:Object, syncView:Function, localSummary:Function
 });
-const emit = defineEmits(['update:query','update:loader','update:versionFilter','preview-content','create','import','open','launch','stop','back','update:mode','update:cardSize','update:paneWidth','update:paneVisible','update:panePinned']);
+const emit = defineEmits(['inspect-local','update:query','update:loader','update:versionFilter','preview-content','create','import','open','launch','stop','back','update:mode','update:cardSize','update:paneWidth','update:paneVisible','update:panePinned']);
 const txt = (ru,en) => props.lang === 'ru' ? ru : en;
 const order = ref(workspaceSession.librarySort);
 watch(order, value => { workspaceSession.librarySort=value; });
@@ -31,6 +31,7 @@ const list = computed(() => sortInstances(props.items,order.value,props.lang,pro
 const choice = ref(workspaceSession.libraryId || props.selectedId);
 const picked = computed(() => list.value.find(x => x.id === choice.value) || list.value[0]);
 // This is the existing launcher catalog index; it is not a scan of all files on disk.
+watch(()=>picked.value?.id,()=>{if(picked.value?.livePack)emit('inspect-local',picked.value)},{immediate:true});
 const catalogEntries = computed(() => Object.entries(picked.value?.installedFiles || {}));
 const fileName = value => String(value || '').split(/[\\\\/]/).pop();
 const memoryMb = computed(() => {
@@ -51,7 +52,7 @@ const syncNote = computed(() => {
   const view=props.syncView?.(i)||{},local=i.livePack.revision,remote=view.remote;
   const source=local!=null?txt('Совместная сборка · ревизия ','Shared instance · revision ')+local:txt('Совместная сборка','Shared instance');
   if(i.liveReviewRequired)return source+' · '+txt('требуется сверка','review required');
-  if(view.error)return source+' · '+txt('ошибка синхронизации','sync error');
+  if(view.error)return txt('Синхронизация','Sync')+' · '+(typeof view.error==='string'?view.error:txt('ошибка синхронизации','sync error'));
   if(i.livePack.dirty&&remote!=null&&remote>local)return source+' · '+txt('локальные и удалённые изменения','local and remote changes');
   if(i.livePack.dirty)return source+' · '+txt('есть локальные изменения','local changes');
   if(remote!=null&&remote>local)return source+' · '+txt('доступна ревизия ','revision available: ')+remote;
@@ -281,7 +282,7 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
           <button v-for="inst in list" :key="inst.id" :ref="el=>el?rowRefs.set(inst.id,el):rowRefs.delete(inst.id)" :data-lib-row="inst.id" :data-motion-key="String(inst.id)" data-pc-selection-target type="button" class="lib-item"
             :aria-pressed="picked?.id===inst.id" :title="inst.name" @click="select(inst)">
             <InstanceMark :instance="inst" :color-for="colorFor"/>
-            <span class="lib-item-copy"><span class="lib-item-name"><strong :data-pc-shared="'instance:'+inst.id+':title'">{{ inst.name }}</strong><span v-if="running(inst.id)" class="lib-row-status" role="img" :aria-label="phase(inst.id)||txt('Активный запуск','Launch active')" :title="phase(inst.id)||txt('Активный запуск','Launch active')"></span></span><span class="lib-item-meta"><small :title="loaderName(inst.loader)+' · '+inst.version">{{ loaderName(inst.loader) }} · {{ inst.version }}</small>
+            <span class="lib-item-copy"><span class="lib-item-name"><strong :data-pc-shared="'instance:'+inst.id+':title'">{{ inst.name }}</strong><span v-if="running(inst.id)" class="lib-row-status" role="img" :aria-label="phase(inst.id)||txt('Активный запуск','Launch active')" :title="phase(inst.id)||txt('Активный запуск','Launch active')"></span></span><span class="lib-item-meta"><small :title="loaderName(inst.loader)+' · '+inst.version">{{ inst.version }} · {{ loaderName(inst.loader) }}</small>
               <time v-if="dateById.get(inst.id)" class="lib-date" :datetime="dateById.get(inst.id).datetime" :title="dateById.get(inst.id).full" :aria-label="dateById.get(inst.id).full">{{ dateById.get(inst.id).display }}</time></span></span>
           </button>
 </TransitionGroup>
@@ -293,13 +294,14 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
             <button v-if="mobileInspect" class="lib-icon-button" type="button" :aria-label="txt('Скрыть подробности','Close details')" :title="txt('Скрыть подробности','Close details')" @click="back"><ArrowLeft :size="17"/></button>
             <InstanceMark :instance="picked" :color-for="colorFor" large/>
             <div class="lib-identity"><h2 :data-pc-shared="'instance:'+picked.id+':title'" :title="picked.name">{{ picked.name }}</h2><p>Minecraft {{ picked.version }} <span aria-hidden="true">·</span> {{ loaderName(picked.loader) }}</p></div>
-            <button type="button" class="lib-manage" :aria-label="txt('Управление сборкой: ','Manage instance: ')+picked.name" @click="emit('open',picked)">{{ txt('Управление','Manage') }}<ArrowUpRight :size="14" aria-hidden="true"/></button>
+            <button type="button" class="lib-manage" :aria-label="txt('Управление сборкой: ','Manage instance: ')+picked.name" @click="emit('open',picked)">{{ txt('Открыть сборку','Open instance') }}<ArrowUpRight :size="14" aria-hidden="true"/></button>
           </header>
           <div class="lib-summary">
             <p class="lib-recency"><Clock3 :size="14" aria-hidden="true"/>{{ picked.lastPlayed ? txt('Последний запуск: ','Last played: ')+fmtRel(picked.lastPlayed) : t('neverPlayed') }}<span v-if="showPlaytime && picked.playtimeMs"> · <AnimatedCount :value="picked.playtimeMs" :formatter="fmtPlaytime" :lang="lang" :reset-key="picked.id" :format-key="picked.playtimeMs<3600000?'minutes':'hours'"/> {{ txt('в игре','played') }}</span></p>
             <p v-if="phase(picked.id)" role="status">{{ phase(picked.id) }}</p>
             <p v-if="picked.modpack?.title">{{ txt('Модпак','Modpack') }}: {{ picked.modpack.title }}</p>
-            <p v-if="syncNote" :class="{'lib-sync-error':!!syncView?.(picked)?.error}">{{ syncNote }}</p>
+            <p v-if="picked.livePack">{{txt('Локальная копия','Local copy')}} · r{{picked.livePack.revision??'—'}} · {{localSummary?.(picked)}}</p>
+            <p v-if="syncNote"  :class="{'lib-sync-error':!!syncView?.(picked)?.error}">{{ syncNote }}</p>
           </div>
           <section class="lib-runtime">
             <h3>{{ txt('Среда запуска','Runtime') }}</h3>
@@ -311,7 +313,8 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
             <p v-if="picked.serverAddress">{{ txt('Сервер при старте','Quick-connect') }}: {{ picked.serverAddress }}</p>
           </section>
           <section class="lib-inventory">
-            <h3>{{ txt('Контент из каталога','Installed from catalog') }} <span>{{ catalogEntries.length }}</span></h3>
+            <h3>{{ txt('Все типы контента из каталога','All catalog content types') }} <span>{{ catalogEntries.length }}</span></h3>
+            <p v-if="catalogEntries.length">{{txt('Моды','Mods')}} · {{catalogEntries.filter(([key])=>picked.installedTypes?.[key]==='mod').length}} · {{txt('Остальное и без категории','Other and unclassified')}} · {{catalogEntries.filter(([key])=>picked.installedTypes?.[key]!=='mod').length}}</p>
             <ul v-if="shownContent.length" id="lib-content-files"><li v-for="entry in shownContent" :key="entry.slug">
               <strong :title="entry.title">{{ entry.title }}</strong><small class="selectable" :title="entry.file">{{ entry.file }}</small>
             </li></ul>
@@ -327,7 +330,8 @@ onBeforeUnmount(()=>document.removeEventListener('pointerdown',outside));
         <Search v-if="query || filterLabel" :size="19"/><LibraryIcon v-else :size="19"/>
         <h2>{{ t('noInstancesFound') }}</h2>
         <button v-if="query || filterLabel" type="button" class="lib-manage" @click="emit('update:query','');clearFilters()">{{ t('reset') }}</button>
-        <button v-else type="button" class="lib-manage" @click="emit('create')">{{ t('createShort') }}<Plus :size="13"/></button>
+        <button v-else type="button" class="lib-manage" @click="emit('create')">{{ t('createInstanceBtn') }}<Plus :size="13"/></button>
+        <button v-if="!query&&!filterLabel" class="lib-manage" type="button" @click="emit('import')">{{ t('importBtn') }}</button>
       </div>
 
       <footer class="lib-foot" data-pc-immersive-bottom data-tauri-drag-region>

@@ -4,7 +4,7 @@ import ControlCenter from '../src/ControlCenter.vue';
 import ControlFields from '../src/ControlFields.vue';
 import {MESSAGES} from '../src/language.js';
 import {normalizeSettings,parseSnapshot,visualPreferences,readVisualPreferences,scales,motions,DEFAULT_ACCENT} from '../src/preferences.js';
-import {searchSettings,focusSetting,validPatch,pickControlSettings} from '../src/controlSchema.js';
+import {searchSettings,focusSetting} from '../src/controlSchema.js';
 import {installScrollEdges} from '../src/scrollEdges.js';
 import {personalizationPaint,applyPersonalizationPaint} from '../src/personalization.js';
 import '../src/personalization.css';
@@ -54,8 +54,8 @@ try{
  const exported=visualPreferences(settings),raw=JSON.stringify({settings,instances:[],servers:[]});
  check(exported.immersiveBlurDepth===96&&exported.immersiveBlurStrength===32,'appearance export contains values');
  const reloaded=parseSnapshot(raw,defaults).settings;check(reloaded.immersiveBlurDepth===96&&reloaded.immersiveBlurStrength===32,'actual persistence normalization roundtrip');
- check(pickControlSettings(settings,'behavior').immersiveBlurDepth===96&&validPatch('immersiveBlurStrength',32),'legacy window projection and bridge allow real values');
- check(!validPatch('immersiveBlurStrength',33)&&!validPatch('immersiveBlurDepth','90'),'invalid native patches denied');
+ let rejected=false;try{readVisualPreferences(JSON.stringify({...exported,immersiveBlurStrength:33}))}catch{rejected=true}
+ check(rejected,'appearance import rejects invalid progressive blur limits');
  phase='accessibility';
  check(searchSettings('высота размытия',settings).some(x=>x.key==='immersiveBlurDepth'),'Russian search indexes actual setting');
  check(focusSetting('effects','immersiveBlurDepth',t)&&document.activeElement===range('depth'),'search focuses actual keyboard slider');

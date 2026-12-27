@@ -3,13 +3,15 @@
 // surface: search, last build/play, command rows and footer. Only illustrative
 // palettes differ from the live root, so previewing another theme never mutates
 // the actual theme, material or typography.
+import HolidayLights from './HolidayLights.vue'
 import {accentPalette} from './preferences.js'
-const props=defineProps({variant:{type:String,required:true},accent:{type:String,default:'#3975dc'}})
+const props=defineProps({variant:{type:String,required:true},base:String,garlandColor:String,accent:{type:String,default:'#3975dc'}})
 function accents(tone){const {color,foreground}=accentPalette(props.accent,tone==='light');return {'--preview-accent':color,'--preview-on-accent':foreground}}
 </script>
 <template>
  <span class="cc-theme-thumb" :class="'preview-'+variant"  aria-hidden="true">
-  <span v-for="tone of (variant==='system'?['light','dark']:[variant])" :key="tone" class="cc-preview-layer" :class="'tone-'+tone" :style="accents(tone)">
+  <span v-for="tone of (variant==='system'?['light','dark']:[variant])" :key="tone" class="cc-preview-layer" :class="'tone-'+(tone==='seasonal'?base||'dark':tone)" :style="accents(tone==='seasonal'?base:tone)">
+   <HolidayLights v-if="variant==='seasonal'" mini :color="garlandColor"/>
    <span class="cc-preview-window">
     <i class="cc-preview-search"><b></b><em></em></i>
     <i class="cc-preview-build"><b></b><em class="cc-preview-name"></em><em class="cc-preview-meta"></em><strong></strong></i>

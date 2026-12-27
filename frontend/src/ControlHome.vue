@@ -5,12 +5,14 @@ import SettingsGroup from './SettingsGroup.vue'
 import ControlSelect from './ControlSelect.vue'
 import ControlSwitchThumb from './ControlSwitchThumb.vue'
 import CommandSurface from './CommandSurface.vue'
+import ControlHomeLook from './ControlHomeLook.vue'
 import ControlHomeArc from './ControlHomeArc.vue'
 import CommandRowIcon from './CommandRowIcon.vue'
 import CommandMatchText from './CommandMatchText.vue'
 import TaskIndicator from './TaskIndicator.vue'
 import SavedWallpaper from './SavedWallpaper.vue'
 import KeyboardShortcut from './KeyboardShortcut.vue'
+import {resolvedEffectPreset} from './effectPresets.js'
 import {savedWallpaper} from './savedWallpaper.js'
 import {normalizeHomeLayout,HOME_LAYOUT_DEFAULTS,HOME_COMMANDS,HOME_STARTS,moveHomeItem,insertHomeItem} from './homeLayout.js'
 import {matchCommands} from './commandSearch.js'
@@ -41,7 +43,7 @@ const buildRecords=computed(()=>availableBuilds.value.map(b=>({id:b.id,title:b.n
 const commandRecords=computed(()=>availableCommands.value.map(c=>({...c,group:'command',kind:'command',target:c.id,icon:c.id,suggested:true})))
 const matchesFor=kind=>matchCommands((kind==='build'?buildRecords:commandRecords).value,pinQueries.value[kind],1000)
 const starts=computed(()=>HOME_STARTS.map(value=>({value,label:text(value)})))
-const wallpaper=computed(()=>savedWallpaper(p.settings.customBg))
+const wallpaper=computed(()=>{const theme=p.settings.theme==='seasonal'?p.settings.seasonalBaseTheme:p.settings.theme;return theme==='oled'||(theme==='liquid-glass'&&p.settings.liquidGlassEnabled!==false&&!p.settings.glassReduceTransparency)?'':savedWallpaper(p.settings.customBg)})
 const previewActivity=computed(()=>p.activity||{operations:0,sessions:0,count:0,issues:0,percent:null})
 const isVisible=(group,id)=>!group.hidden||!layout.value[group.hidden].includes(id)
 const rowIcon=(group,id)=>group.icon==='build'?{kind:'instance',b:buildMap.value.get(id)||{id},icon:'instance'}:{kind:'command',target:id==='tasks'?'operations':id,icon:id==='tasks'?'operations':id}
@@ -119,11 +121,14 @@ function remove(group,id,event){
 }
 function reset(){
  for(const [key,value] of Object.entries(HOME_LAYOUT_DEFAULTS))p.settings[key]=Array.isArray(value)?[...value]:value
+ p.settings.ditherEnabled=true;p.settings.chromaticGlowEnabled=true
+ p.settings.effectsPreset=resolvedEffectPreset(p.settings)
  pinQueries.value={build:'',command:''};clearDrag()
  announcement.value=tr('Стандартное расположение восстановлено.','Default layout restored.')
 }
 </script>
 <template>
+ <ControlHomeLook :settings="settings" :lang="lang" :t="t" :build="builds.find(b=>b.lastPlayed&&!b.hidden)"/>
  <SettingsGroup :label="tr('Предпросмотр','Live preview')" show-label>
    <div class="ch-preview" :aria-label="tr('Уменьшенная область предпросмотра; команды не выполняются','Preview area; commands do not execute')">
      <CommandSurface preview :ru="ru" :home-settings="settings" :builds="builds" :commands="commands" :logo="logo" :account="account" :update="update" :activity="activity">

@@ -13,7 +13,7 @@ import './workspace.css';
 import './catalogGallery.css';
 const p = defineProps({
   hits: {type: Array, required:true}, total: Number, busy: Boolean, error: String, type: String, lang: String,
-  viewKey:{type:String,default:''}, mode:{type:String,default:'cards'},cardSize:{type:String,default:'medium'},paneWidth:{type:Number,default:480},paneVisible:{type:Boolean,default:true},panePinned:{type:Boolean,default:true}, target: Object, installing: Array, installed: Set, canInstall: Boolean, serverMeta: Object,
+  viewKey:{type:String,default:''}, mode:{type:String,default:'cards'},cardSize:{type:String,default:'medium'},paneWidth:{type:Number,default:480},paneVisible:{type:Boolean,default:true},panePinned:{type:Boolean,default:true}, target: Object, installing: Array, installed: Set, disabledFiles:Set, hasUpdate:Function, canInstall: Boolean, serverMeta: Object,
   ui: {type: Object, required:true}, invoke: Function
 });
 const emit = defineEmits(['retry','open','install','installPack','copy','addServer','playServer','openAuthor','manageInstalled','update:paneWidth']);
@@ -313,27 +313,34 @@ function serverMetaLabel(h){
           </div>
         </template>
         <template v-else>
-          <dl class="ws-facts">
-            <div v-if="picked.author"><dt>{{ txt('Автор','Author') }}</dt><dd><button type="button" class="ws-link" @click="emit('openAuthor',picked.author)">{{ picked.author }}<ExternalLink :size="11"/></button></dd></div>
-            <div><dt>{{ txt('Загрузки','Downloads') }}</dt><dd><AnimatedCount roll :duration="440" :exact-formatter="formatCount" :value="Number.isFinite(picked.downloads)?picked.downloads:null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :reset-key="picked.slug" appear :once-key="'catalog:downloads:'+type+':'+picked.slug"/></dd></div>
-            <div v-if="picked.follows != null"><dt>{{ txt('Подписчики','Followers') }}</dt><dd><AnimatedCount roll :duration="440" :exact-formatter="formatCount" :value="Number.isFinite(picked.follows)?picked.follows:null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :reset-key="picked.slug" appear :once-key="'catalog:follows:'+type+':'+picked.slug"/></dd></div>
-            <div v-if="picked.date_modified"><dt>{{ txt('Обновлено','Updated') }}</dt><dd>{{ ui.fmtRel(picked.date_modified) }}</dd></div>
-            <div v-if="ui.env(picked)"><dt>{{ t('environment') }}</dt><dd>{{ ui.env(picked) }}</dd></div>
-            <div v-if="target && canInstall"><dt>{{ txt('Установить в','Install into') }}</dt><dd>{{ target.name }} · {{ target.version }} / {{ ui.loaderName(target.loader) }}</dd></div>
+          <dl v-if="target&&canInstall" class="ws-facts">
+            <div><dt>{{ installed.has(picked.slug)?txt('Установлено в','Installed in'):txt('Цель установки','Install into') }}</dt><dd>{{ target.name }} · {{ target.version }} / {{ ui.loaderName(target.loader) }}</dd></div>
           </dl>
           <div class="ws-version-note">
+            <p v-if="target&&installed.has(picked.slug)">{{txt('Установленный файл','Installed file')}} · {{target.installedFiles?.[picked.slug]}}<template v-if="disabledFiles?.has(target.installedFiles?.[picked.slug])"> · {{txt('Отключено','Disabled')}}</template></p>
+            <strong v-if="hasUpdate?.(target,picked.slug)">{{txt('Доступно обновление','Update available')}}</strong>
             <p v-if="status === 'loading'" role="status"><RefreshCw :size="13" class="spin"/>{{ txt('Проверка версий…','Checking versions…') }}</p>
             <p v-else-if="status === 'error'" class="ws-version-error" role="status">{{ txt('Версии недоступны.','Versions unavailable.') }} <button type="button" class="ws-link" @click="attempt++">{{ txt('Повторить','Retry') }}</button></p>
             <template v-else-if="preferred">
-              <strong>{{ txt('Версия для просмотра','Release preview') }}: {{ preferred.version_number || preferred.name }}</strong>
+              <strong>{{target&&canInstall?txt('Совместимо','Compatible'):txt('Версия для просмотра','Release preview')}}: {{ preferred.version_number || preferred.name }}</strong>
               <p>{{ txt('Доступные версии','Matching releases') }}: {{ matches.length }}</p>
               <details v-if="deps.length"><summary>{{ txt('Требования и конфликты','Requirements and conflicts') }}: {{ deps.length }}</summary><ul><li v-for="(d,i) in deps" :key="i">{{ d.dependency_type === 'required' ? t('depRequired') : txt('Конфликт','Conflict') }} · {{ d.project_id || d.version_id || '—' }}</li></ul></details>
               <p v-else>{{ txt('Требования и конфликты не указаны.','No requirements or conflicts declared.') }}</p>
             </template>
             <p v-else-if="status === 'done'">{{ txt('Нет подходящих версий.','No matching releases.') }}</p>
           </div>
+          <dl class="ws-facts">
+            <div v-if="picked.author"><dt>{{ txt('Автор','Author') }}</dt><dd><button type="button" class="ws-link" @click="emit('openAuthor',picked.author)">{{ picked.author }}<ExternalLink :size="11"/></button></dd></div>
+            <div><dt>{{ txt('Загрузки','Downloads') }}</dt><dd><AnimatedCount roll :duration="440" :exact-formatter="formatCount" :value="Number.isFinite(picked.downloads)?picked.downloads:null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :reset-key="picked.slug" appear :once-key="'catalog:downloads:'+type+':'+picked.slug"/></dd></div>
+            <div v-if="picked.follows != null"><dt>{{ txt('Подписчики','Followers') }}</dt><dd><AnimatedCount roll :duration="440" :exact-formatter="formatCount" :value="Number.isFinite(picked.follows)?picked.follows:null" :lang="lang" :formatter="(value,target)=>formatCompactCount(value,target,lang)" :reset-key="picked.slug" appear :once-key="'catalog:follows:'+type+':'+picked.slug"/></dd></div>
+            <div v-if="picked.date_modified"><dt>{{ txt('Обновлено','Updated') }}</dt><dd>{{ ui.fmtRel(picked.date_modified) }}</dd></div>
+            <div v-if="ui.env(picked)"><dt>{{ t('environment') }}</dt><dd>{{ ui.env(picked) }}</dd></div>
+          </dl>
           <div class="ws-actions">
-            <button v-if="type === 'modpack' || canInstall" ref="installButton" class="btn brand sm ws-install-action" type="button" :aria-busy="active(picked.slug)" :disabled="!mayInstall" @click="requestInstall"><RefreshCw v-if="active(picked.slug)" class="spin" :size="14"/><Trash2 v-else-if="type!=='modpack'&&installed.has(picked.slug)" :size="14"/><Download v-else :size="14"/>{{ label(picked) }}<span v-if="active(picked.slug)&&installPct>0" class="ws-install-progress" aria-hidden="true" :style="{transform:'scaleX('+installPct/100+')'}"></span></button>
+            <details v-if="type!=='modpack'&&target&&installed.has(picked.slug)"><summary>{{txt('Ещё','More')}}</summary>
+              <button type="button" class="btn sm" :disabled="!mayInstall" @click="requestInstall">{{txt('Удалить из','Remove from')}} {{target.name}}</button>
+            </details>
+            <button v-else-if="type === 'modpack' || canInstall" ref="installButton"  class="btn brand sm ws-install-action" type="button" :aria-busy="active(picked.slug)" :disabled="!mayInstall" @click="requestInstall"><RefreshCw v-if="active(picked.slug)" class="spin" :size="14"/><Trash2 v-else-if="type!=='modpack'&&installed.has(picked.slug)" :size="14"/><Download v-else :size="14"/>{{ label(picked) }}<span v-if="active(picked.slug)&&installPct>0" class="ws-install-progress" aria-hidden="true" :style="{transform:'scaleX('+installPct/100+')'}"></span></button>
             <button v-if="type!=='modpack' && target && installed.has(picked.slug)" class="btn sm ws-manage-installed" type="button" @click="emit('manageInstalled',picked)"><ArrowUpRight :size="14"/>{{txt('Управлять','Manage')}}</button>
           </div>
         </template>

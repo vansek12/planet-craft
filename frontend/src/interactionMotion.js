@@ -568,6 +568,13 @@ export function slideSelection(container, selectedElement, key) {
     if(css?.position==='static')return
     const overlay=doc.createElement('span')
     overlay.className='pc-motion-selection'
+    // Carry only the same empty optical seat used at rest, never a copy of
+    // the row, its text, icon or handlers. If optics are opted out, normal
+    // selection still works; the stylesheet hides the seat.
+    if(doc.documentElement?.dataset.theme==='liquid-glass'&&selectedElement.matches?.('.cc-tab,.auth-seg-btn,.tab')){
+      const plane=selectedElement.querySelector(':scope > .pc-wxperia-plane')
+      if(plane){overlay.classList.add('pc-optic-selection');overlay.appendChild(plane.cloneNode(true))}
+    }
     overlay.setAttribute('aria-hidden','true')
     overlay.setAttribute('role','presentation')
     const rowCss=cssOf(selectedElement)
@@ -811,10 +818,6 @@ export function morphInteraction(el,keyOrBox,{kind='state',profile=kind,scale=tr
   return physicalRun(el,{a:fadeFrom},{a:reverse?0:1},{},durationProfile,
     v=>({opacity:Math.max(0,Math.min(1,v.a))}),'pc-morph',()=>{if(rim){cancelInteraction(rim);rim.remove()}},{minTravel:.1})
 }
-export function captureSharedElement(source){return captureMotionBox(source)}
-export function playSharedElement(snapshot,destination,options={}){
-  return morphInteraction(destination,snapshot,{kind:'shared',profile:'inspector',...options})
-}
 function anchors(root){
   if(!root)return []
   return [...(root.hasAttribute?.('data-pc-shared')?[root]:[]),...(root.querySelectorAll?.('[data-pc-shared]')||[])]
@@ -838,7 +841,7 @@ export function playSharedMotion(snapshot,destinationRoot){
   for(const {key,box} of snapshot.anchors||[]){
     const target=targets.find(el=>el.getAttribute('data-pc-shared')===key&&captureMotionBox(el))
     if(!target)continue
-    const effect=playSharedElement(box,target);if(effect)result.push(effect)
+    const effect=morphInteraction(target,box,{kind:'shared',profile:'inspector'});if(effect)result.push(effect)
   }
   return result
 }
@@ -856,7 +859,8 @@ export function installInteractiveFeedback(root){
   }
   const cursorEnabled=()=>{
     const d=doc.documentElement.dataset
-    return d.pcCursorReactionEnabled!=='false'&&(d.theme!=='liquid-glass'||(d.pcGlassAnimations!=='false'&&d.pcGlassGlints!=='false'&&Number(doc.documentElement.style?.getPropertyValue?.('--pc-glass-highlights')||.35)>0))
+    // Liquid Glass uses source-driven optics, never a cursor-following glow.
+    return d.pcCursorReactionEnabled!=='false'&&d.theme!=='liquid-glass'
   }
   const eligibleGlass=()=>{
     const d=doc.documentElement.dataset

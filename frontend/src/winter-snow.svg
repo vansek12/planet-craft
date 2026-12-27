@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="460" height="320" viewBox="0 0 460 320">
+ <defs>
+  <path id="flake" stroke="#90c9f3" stroke-linecap="round" fill="none" d="M0 -7V7M-6 -3.5 6 3.5M-6 3.5 6 -3.5M-2 -5 0 -3 2 -5M-2 5 0 3 2 5M-5 -1l2 -.7 -.3 -2M5 1l-2 .7 .3 2M5 -1l-2 -.7 .3 -2M-5 1l2 .7 -.3 2"/>
+ </defs>
+ <use xlink:href="#flake" transform="translate(62 68) rotate(13)"/>
+ <use xlink:href="#flake" transform="translate(337 197) scale(.75) rotate(-8)"/>
+ <path stroke="#bce6ff" stroke-width="2.8" stroke-linecap="round" d="M22 234h0M164 121h0M247 14h0M369 291h0M415 86h0M196 265h0"/>
+ <path stroke="#86c6f7" stroke-width="1.7" stroke-linecap="round" d="M15 12h0M99 175h0M78 306h0M261 194h0M211 50h0M127 34h0M389 136h0M278 273h0M437 222h0M325 45h0M178 207h0"/>
+</svg>

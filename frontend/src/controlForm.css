@@ -156,3 +156,65 @@
 /* Details have a one-column grid. An implicit auto-sized track otherwise
    expands to the widest heading/control min-content size at narrow DPI. */
 .cc-frame .cc-main{grid-template-columns:minmax(0,1fr)}
+
+
+/* Liquid Glass control geometry. One accessible native control for each
+   switch/range, with independent optical paint only where a real warp exists.
+   Other themes, high-contrast system controls and color ramps keep their
+   original styling. */
+@media (forced-colors:none) and (prefers-contrast:no-preference) {
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle{
+  background:color-mix(in srgb,var(--cc-fg) 12%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cc-fg) 13%,transparent)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle.on:not(:disabled){
+  background:color-mix(in srgb,var(--cc-focus) 84%,transparent);box-shadow:none
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle>.cc-switch-thumb{
+  box-sizing:border-box;inset:.135rem auto auto .12rem;width:1.16rem;height:.93rem;border-radius:999px;
+  background:rgb(255 255 255 / .83);
+  border:1px solid rgb(255 255 255 / .47);
+  box-shadow:0 1px 2px rgb(0 0 0 / .17)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle>.cc-switch-thumb.active{left:.78rem}
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle:disabled{opacity:.55;cursor:default}
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow button.toggle:disabled>.cc-switch-thumb{background:rgb(255 255 255 / .60);box-shadow:none}
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:not([data-channel])::-webkit-slider-runnable-track{
+  height:.38rem;border-radius:999px;
+  background:linear-gradient(to right,var(--cc-focus) var(--pc-range-fill,0%),color-mix(in srgb,var(--cc-fg) 14%,transparent) var(--pc-range-fill,0%));
+  box-shadow:none
+ }
+ /* The native thumb is intentionally not an optical lens: it cannot sample
+    the backdrop in Chromium. A translucent neutral capsule is enough. */
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:not([data-channel])::-webkit-slider-thumb{
+  appearance:none;width:1.33rem;height:.83rem;margin-top:-.225rem;
+  background:rgb(255 255 255 / .74);border:1px solid rgb(255 255 255 / .56);border-radius:999px;
+  box-shadow:0 1px 2px rgb(0 0 0 / .17)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:not([data-channel]):is(:hover,:active):not(:disabled)::-webkit-slider-thumb{
+  background:rgb(255 255 255 / .84);border-color:rgb(255 255 255 / .62);box-shadow:0 1px 2px rgb(0 0 0 / .2)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:not([data-channel]):disabled::-webkit-slider-runnable-track{
+  background:color-mix(in srgb,var(--cc-fg) 22%,transparent)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow input[type=range][data-pc-range-styled=true]:not([data-channel]):disabled::-webkit-slider-thumb{
+  background:rgb(255 255 255 / .60);border-color:rgb(255 255 255 / .35);box-shadow:none
+ }
+ /* RAM/downloads already have a separate, pointer-transparent visual track
+    behind the true native input. Match geometry without changing hit mapping. */
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input) .ram-track{
+  background:color-mix(in srgb,var(--cc-fg) 14%,transparent);box-shadow:none
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input) .ram-fill{background:var(--cc-focus)}
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input) .ram-thumb{
+  box-sizing:border-box;width:1.33rem;height:.83rem;border:1px solid rgb(255 255 255 / .56);border-radius:999px;
+  background:rgb(255 255 255 / .74);box-shadow:0 1px 2px rgb(0 0 0 / .17);transform:translate(-50%,-50%)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input:enabled):is(:hover,:focus-within) .ram-thumb{
+  background:rgb(255 255 255 / .84);border-color:rgb(255 255 255 / .62)
+ }
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input:disabled){opacity:.55}
+ html[data-theme="liquid-glass"] .cc-frame .cc-flow .ram-track-box:has(.ram-native-input:disabled) .ram-fill{
+  background:color-mix(in srgb,var(--cc-fg) 22%,transparent)
+ }
+}

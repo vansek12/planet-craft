@@ -230,17 +230,50 @@ struct MetaGame {
     version: String,
 }
 
-/// Все версии Minecraft из манифеста Mojang (новые первыми).
-/// Для Fabric/Quilt оставляет только те, для которых загрузчик существует.
-pub async fn list_versions(client: &reqwest::Client, loader: &str) -> Result<Vec<McVersion>> {
-    let manifest: FullManifest = client
-        .get(MANIFEST_URL)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+#[derive(serde::Serialize)]
+pub struct VersionList {
+    versions: Vec<McVersion>,
+    manifest_cached_at: Option<u64>,
+    loader_cached_at: Option<u64>,
+}
 
+fn cached_at(path: &Path) -> Result<u64> {
+    Ok(std::fs::metadata(path)?.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs())
+}
+
+// Reuse the launcher's bounded manifest cache. A loader catalogue must never
+// substitute for the Mojang manifest or another loader's compatibility data.
+pub async fn list_versions(client: &reqwest::Client, base: &Path, loader: &str) -> Result<VersionList> {
+    anyhow::ensure!(matches!(loader,"vanilla"|"fabric"|"quilt"|"forge"|"neoforge"|"optifine"|"forgeoptifine"),"UNKNOWN_LOADER");
+    let path=base.join("versions/version_manifest_v2.json");
+    let log:LogFn=Arc::new(|_|{});
+    let (manifest,cached)=read_metadata::<FullManifest>(client,MANIFEST_URL,base,&path,&log,None).await?;
+    let manifest_cached_at=if cached {Some(cached_at(&path)?)}else{None};
+    let mut loader_cached_at=None;
+    let allowed=if loader=="vanilla" {None} else {
+        let file=base.join("versions").join(format!("supported-{loader}.json"));
+        crate::storage::local(base,&file).map_err(anyhow::Error::msg)?;
+        let valid=|ids:&HashSet<String>|!ids.is_empty() && manifest.versions.iter().any(|v|ids.contains(&v.id));
+        match fetch_supported(client,loader,&manifest).await.ok().flatten().filter(valid) {
+            Some(ids)=>{
+                let _=crate::storage::atomic(&file,&serde_json::to_vec(&ids)?);
+                Some(ids)
+            }
+            None=>{
+                let ids=export_cached_json::<HashSet<String>>(base,&file).await?.filter(valid).context("LOADER_UNAVAILABLE")?;
+                loader_cached_at=Some(cached_at(&file)?);
+                Some(ids)
+            }
+        }
+    };
+    let versions:Vec<_>=manifest.versions.into_iter()
+        .filter(|v|allowed.as_ref().is_none_or(|ids|ids.contains(&v.id)) && crate::storage::valid_name(&v.id))
+        .map(|v|McVersion{id:v.id,kind:v.kind}).collect();
+    anyhow::ensure!(!versions.is_empty(),"VERSION_LIST_EMPTY");
+    Ok(VersionList{versions,manifest_cached_at,loader_cached_at})
+}
+
+async fn fetch_supported(client:&reqwest::Client,loader:&str,manifest:&FullManifest)->Result<Option<HashSet<String>>> {
     let allowed: Option<HashSet<String>> = match loader {
         "fabric" | "quilt" => {
             let url = if loader == "fabric" {
@@ -265,7 +298,7 @@ pub async fn list_versions(client: &reqwest::Client, loader: &str) -> Result<Vec
             if let Ok(resp) = client
                 .get("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")
                 .send()
-                .await
+                .await.and_then(reqwest::Response::error_for_status)
             {
                 if let Ok(fp) = resp.json::<ForgePromos>().await {
                     let set: HashSet<String> = fp
@@ -293,7 +326,7 @@ pub async fn list_versions(client: &reqwest::Client, loader: &str) -> Result<Vec
             if let Ok(resp) = client
                 .get("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge")
                 .send()
-                .await
+                .await.and_then(reqwest::Response::error_for_status)
             {
                 if let Ok(nf) = resp.json::<NfVersions>().await {
                     let prefixes: HashSet<String> = nf
@@ -361,19 +394,14 @@ pub async fn list_versions(client: &reqwest::Client, loader: &str) -> Result<Vec
             };
             match (of_set, fg_set) {
                 (Some(a), Some(b)) => Some(a.intersection(&b).cloned().collect()),
-                (Some(a), None) => Some(a),
+
                 _ => None,
             }
         }
         _ => None,
     };
 
-    Ok(manifest
-        .versions
-        .into_iter()
-        .filter(|v| allowed.as_ref().map_or(true, |a| a.contains(&v.id)))
-        .map(|v| McVersion { id: v.id, kind: v.kind })
-        .collect())
+    Ok(allowed)
 }
 
 #[derive(Deserialize)]
@@ -440,26 +468,52 @@ pub fn parse_version_spec(input: &str) -> Result<(&str, LoaderKind)> {
 async fn launch_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client, url: &str, base: &Path, path: &Path, log: &LogFn,
 ) -> Result<T> {
+    launch_json_checked(client,url,base,path,log,None).await
+}
+fn checked_document<T:serde::de::DeserializeOwned>(data:&[u8],expected:Option<&str>)->Result<T>{
+    anyhow::ensure!(data.len()<=16*1024*1024,"Metadata exceeds limit");
+    if let Some(hash)=expected {
+        anyhow::ensure!(hash.len()==40 && hash.bytes().all(|c|c.is_ascii_hexdigit()) &&
+            hex::encode(Sha1::digest(data)).eq_ignore_ascii_case(hash),"Version metadata checksum mismatch");
+    }
+    Ok(serde_json::from_slice(data)?)
+}
+async fn launch_json_checked<T:serde::de::DeserializeOwned>(
+    client:&reqwest::Client,url:&str,base:&Path,path:&Path,log:&LogFn,expected:Option<&str>,
+)->Result<T>{
+    Ok(read_metadata(client,url,base,path,log,expected).await?.0)
+}
+async fn read_metadata<T:serde::de::DeserializeOwned>(
+    client:&reqwest::Client,url:&str,base:&Path,path:&Path,log:&LogFn,expected:Option<&str>,
+)->Result<(T,bool)>{
     crate::storage::local(base, path).map_err(anyhow::Error::msg)?;
-    let result = async {
-        client.get(url).send().await?.error_for_status()?.bytes().await
+    let result:Result<Vec<u8>> = async {
+        let mut res=client.get(url).send().await?.error_for_status()?;
+        anyhow::ensure!(res.content_length().is_none_or(|n|n<=16*1024*1024),"Metadata exceeds limit");
+        let mut bytes=Vec::new();
+        while let Some(chunk)=res.chunk().await? {
+            anyhow::ensure!(chunk.len()<=16*1024*1024-bytes.len(),"Metadata exceeds limit");
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }.await;
     match result {
         Ok(bytes) => {
-            let value = serde_json::from_slice(&bytes)?;
+            let value = checked_document(&bytes,expected)?;
             if crate::storage::atomic(path, &bytes).is_err() {
                 log("Не удалось сохранить данные версии для автономного запуска.".into());
             }
-            Ok(value)
+            Ok((value,false))
         }
-        Err(e) if e.is_connect() || e.is_timeout() || e.is_body()
-            || e.status().is_some_and(|s| s.is_server_error()) => {
+        Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_timeout() || r.is_body()
+            || r.status().is_some_and(|s|s.is_server_error())) => {
+            anyhow::ensure!(tokio::fs::metadata(path).await.map(|m|m.len()<=16*1024*1024).unwrap_or(true),"Metadata exceeds limit");
             let local = tokio::fs::read(path).await.ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                .and_then(|bytes| checked_document(&bytes,expected).ok());
             if let Some(value) = local {
                 log(format!("Сеть недоступна. Использую сохранённый файл {}.",
                     path.file_name().unwrap_or_default().to_string_lossy()));
-                return Ok(value);
+                return Ok((value,true));
             }
             Err(e).context("Нет соединения и подходящего кэша. Проверьте интернет и системный прокси, затем повторите запуск")
         }
@@ -515,30 +569,16 @@ pub async fn prepare_version(
     let manifest = launch_json::<VersionManifest>(
         client, MANIFEST_URL, base_dir, &versions.join("version_manifest_v2.json"), on_log,
     ).await;
-    let (target_id, url) = match manifest {
-        Ok(manifest) => {
-            let id = if raw_mc_ver == "latest" { manifest.latest.release } else { raw_mc_ver.to_owned() };
-            let entry = manifest.versions.into_iter().find(|v| v.id == id)
-                .with_context(|| format!("Версия {id} не найдена в манифесте"))?;
-            (id, Some(entry.url))
-        }
-        // Older releases already saved the version JSON but had no manifest cache.
-        Err(err) if raw_mc_ver != "latest" && crate::storage::valid_name(raw_mc_ver)
-            && err.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() || e.is_timeout())
-            && versions.join(raw_mc_ver).join(format!("{raw_mc_ver}.json")).is_file() => {
-            (raw_mc_ver.to_owned(), None)
-        }
-        Err(err) => return Err(err),
-    };
-    let version_dir = versions.join(&target_id);
-    let version_json_path = version_dir.join(format!("{target_id}.json"));
-    crate::storage::local(base_dir, &version_json_path).map_err(anyhow::Error::msg)?;
-    let version: VersionDetails = if let Some(url) = url {
-        launch_json(client, &url, base_dir, &version_json_path, on_log).await?
-    } else {
-        on_log(format!("Манифест недоступен. Использую локальную версию {target_id}."));
-        serde_json::from_slice(&tokio::fs::read(&version_json_path).await?)?
-    };
+    let manifest=manifest?;
+    let target_id=if raw_mc_ver=="latest"{manifest.latest.release}else{raw_mc_ver.to_owned()};
+    let selected=manifest.versions.into_iter().find(|v|v.id==target_id).context("Version not in official manifest")?;
+    let digest=selected.sha1.as_deref().context("Missing version metadata checksum; connect once to refresh the manifest")?;
+    let u=reqwest::Url::parse(&selected.url)?;
+    anyhow::ensure!(u.scheme()=="https" && u.username().is_empty() && u.password().is_none()
+        && u.port_or_known_default()==Some(443) && matches!(u.host_str(),Some("piston-meta.mojang.com"|"piston-data.mojang.com"|"launchermeta.mojang.com")),"Unexpected version metadata publisher");
+    let version_dir=versions.join(&target_id);
+    let version_json_path=version_dir.join(format!("{target_id}.json"));
+    let version:VersionDetails=launch_json_checked(client,u.as_str(),base_dir,&version_json_path,on_log,Some(digest)).await?;
     anyhow::ensure!(version.id == target_id, "Несовпадение версии Minecraft");
 
     let libraries_dir = base_dir.join("libraries");
@@ -613,13 +653,7 @@ pub async fn prepare_version(
             tokio::fs::create_dir_all(&cache_dir).await?;
             let installer_jar = cache_dir.join(&of.filename);
             crate::storage::local(base_dir, &installer_jar).map_err(anyhow::Error::msg)?;
-            if !installer_jar.exists() {
-                let url1 = format!("https://bmclapi2.bangbang93.com/maven/com/optifine/{}/{}", of.mcversion, of.filename);
-                let url2 = format!("https://bmclapi2.bangbang93.com/optifine/{}/{}/{}", of.mcversion, of.of_type, of.patch);
-                if download_checked(client, &url1, &installer_jar, None).await.is_err() {
-                    download_checked(client, &url2, &installer_jar, None).await?;
-                }
-            }
+            let official_digest=crate::artifact_trust::optifine(base_dir,&installer_jar,&of.filename).await?;
 
             let ver_tag = format!("{}_{}_{}", of.mcversion, of.of_type, of.patch);
             let patched_jar = libraries_dir
@@ -628,7 +662,8 @@ pub async fn prepare_version(
                 .join(&ver_tag)
                 .join(format!("OptiFine-{ver_tag}.jar"));
             crate::storage::local(base_dir, &patched_jar).map_err(anyhow::Error::msg)?;
-            if !is_nonempty_jar(&patched_jar) {
+            let patched_source=format!("OptiFine:{official_digest}:{}",client_dl.sha1);
+            if crate::artifact_trust::checked_receipt(base_dir,&patched_jar,&patched_source,128*1024*1024).await?.is_none() {
                 let parent = patched_jar.parent().context("Missing OptiFine output directory")?;
                 tokio::fs::create_dir_all(parent).await?;
                 // Never expose partial output when patching fails, is cancelled, or
@@ -653,6 +688,7 @@ pub async fn prepare_version(
                 anyhow::ensure!(is_nonempty_jar(&candidate), "Invalid OptiFine patch output");
                 crate::storage::local(base_dir, &patched_jar).map_err(anyhow::Error::msg)?;
                 tokio::fs::rename(&candidate, &patched_jar).await?;
+                crate::artifact_trust::write_receipt(base_dir,&patched_jar,&patched_source,128*1024*1024).await?;
             }
 
             let lw_jar = extract_optifine_launchwrapper(client, &installer_jar, &libraries_dir).await?;
@@ -683,14 +719,7 @@ pub async fn prepare_version(
                 tokio::fs::create_dir_all(&mods_dir).await?;
                 let dest = mods_dir.join(&of.filename);
                 crate::storage::local(base_dir, &dest).map_err(anyhow::Error::msg)?;
-                if !dest.exists() {
-                    on_log(format!("Скачивание {} в папку mods...", of.filename));
-                    let url1 = format!("https://bmclapi2.bangbang93.com/maven/com/optifine/{}/{}", of.mcversion, of.filename);
-                    let url2 = format!("https://bmclapi2.bangbang93.com/optifine/{}/{}/{}", of.mcversion, of.of_type, of.patch);
-                    if download_checked(client, &url1, &dest, None).await.is_err() {
-                        download_checked(client, &url2, &dest, None).await?;
-                    }
-                }
+                crate::artifact_trust::optifine(base_dir,&dest,&of.filename).await?;
             }
             launch_id = profile.id.clone();
             if let Some(mc) = profile.main_class {
@@ -1374,7 +1403,7 @@ async fn install_forge_or_neoforge(
     let work_dir = base_dir.join("versions").join(&expected_id);
     tokio::fs::create_dir_all(&work_dir).await?;
     let installer_jar = work_dir.join("installer.jar");
-    download_checked(client, &installer_url, &installer_jar, None).await?;
+    crate::artifact_trust::forge(base_dir,&installer_jar,&installer_url).await?;
 
     let java_exe=compatible_installer_java(client,base_dir,java_requirement,on_log,on_progress,concurrency).await?;
 
@@ -1412,12 +1441,6 @@ pub async fn download_with_sha1(
     expected_sha1: &str,
 ) -> Result<()> {
     download_checked(client, url, path, Some(expected_sha1)).await
-}
-
-pub async fn download_with_sha1_progress<F>(
-    client: &reqwest::Client, url: &str, path: &Path, expected: &str, on_bytes: F,
-) -> Result<u64> where F: FnMut(u64,u64) {
-    stream_file(client, url, path, Some(expected), u64::MAX, on_bytes).await
 }
 
 pub async fn download_checked(
@@ -1483,6 +1506,7 @@ pub async fn stream_file(
     if total.is_some_and(|n|n>limit) { bail!("Download exceeds declared size"); }
     let etag=strong_etag(&response);
     let resumable=identity_encoding(&response) && (expected.is_some() || etag.is_some());
+    let _writer = crate::download_rate::acquire_write().await;
     let staged = tempfile::NamedTempFile::new_in(parent)?;
     let mut out = tokio::fs::File::from_std(staged.reopen()?);
     let mut hash = Sha1::new();
@@ -1796,7 +1820,7 @@ fn extract_embedded_launchwrapper(installer: &Path, libraries: &Path) -> Result<
     let filename = format!("launchwrapper-of-{version}.jar");
     let target = libraries.join("optifine").join("launchwrapper-of").join(&version).join(&filename);
     crate::storage::local(libraries, &target).map_err(anyhow::Error::msg)?;
-    if is_nonempty_jar(&target) { return Ok(Some(target)); }
+    // Only use the embedded entry from the verified publisher archive.
     let mut entry = match zip.by_name(&filename) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -1831,7 +1855,7 @@ async fn extract_optifine_launchwrapper(
         client,
         "https://libraries.minecraft.net/net/minecraft/launchwrapper/1.12/launchwrapper-1.12.jar",
         &fallback,
-        None,
+        Some("111e7bea9c968cdb3d06ef4632bf7ff0824d0f36"),
     ).await?;
     anyhow::ensure!(is_nonempty_jar(&fallback), "Invalid launchwrapper archive");
     Ok(fallback)
@@ -2297,4 +2321,43 @@ mod performance_java_requirements_tests{
    let mut req=java_requirement("1.20.4",LoaderKind::Fabric,Some(&actual)).unwrap();assert_eq!(req.major,21);assert_eq!(req.source,"mojang-metadata");
    let loader:JavaVersionInfo=serde_json::from_str(r#"{"majorVersion":25}"#).unwrap();merge_loader_java(&mut req,Some(&loader)).unwrap();assert_eq!(req.major,25);assert_eq!(req.source,"loader-metadata");
  }
+}
+
+#[cfg(test)] mod metadata_integrity_tests{
+    use super::*;
+    #[test] fn official_metadata_requires_the_expected_manifest_digest(){
+        let raw=br#"{"id":"fixture"}"#; let digest=hex::encode(Sha1::digest(raw));
+        assert!(checked_document::<serde_json::Value>(raw,Some(&digest)).is_ok());
+        assert!(checked_document::<serde_json::Value>(raw,Some(&"0".repeat(40))).is_err());
+        assert!(checked_document::<serde_json::Value>(raw,Some("")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod list_source_tests {
+    use super::*;
+    #[tokio::test]
+    async fn offline_list_requires_separate_matching_loader_data() {
+        let temp=tempfile::tempdir().unwrap();
+        let base=temp.path();
+        let socket=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=socket.local_addr().unwrap();
+        drop(socket);
+        let client=reqwest::Client::builder().proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
+            .timeout(std::time::Duration::from_secs(2)).build().unwrap();
+        assert!(list_versions(&client,base,"vanilla").await.is_err());
+        let manifest=base.join("versions/version_manifest_v2.json");
+        crate::storage::atomic(&manifest,br#"{"latest":{"release":"1.20.1"},"versions":[{"id":"1.20.1","type":"release","url":"https://example.invalid/fixture"}]}"#).unwrap();
+        let result=list_versions(&client,base,"vanilla").await.unwrap();
+        assert!(result.manifest_cached_at.is_some() && result.loader_cached_at.is_none());
+        assert!(list_versions(&client,base,"fabric").await.is_err());
+        let file=base.join("versions/supported-fabric.json");
+        crate::storage::atomic(&file,br#"["other"]"#).unwrap();
+        assert!(list_versions(&client,base,"fabric").await.is_err());
+        crate::storage::atomic(&file,br#"["1.20.1"]"#).unwrap();
+        let result=list_versions(&client,base,"fabric").await.unwrap();
+        assert!(result.loader_cached_at.is_some());
+        assert_eq!(result.versions[0].id,"1.20.1");
+        assert!(list_versions(&client,base,"quilt").await.is_err());
+    }
 }

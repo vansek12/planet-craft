@@ -6,16 +6,16 @@
  * restricted to the small area beneath the capsule. No JS or extra DOM.
  */
 :root {
-  --pc-chromatic-edge-opacity:.68;
+  --pc-chromatic-edge-opacity:.85;
   --pc-chromatic-haze-opacity:.54;
   --pc-chromatic-glow-outline:color-mix(in srgb,var(--pc-control-outline,#93939b) 60%,#151518);
 }
 :root[data-theme="light"] {
-  --pc-chromatic-edge-opacity:.64;
+  --pc-chromatic-edge-opacity:.82;
   --pc-chromatic-haze-opacity:.40;
   --pc-chromatic-glow-outline:#34343b;
 }
-html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand) {
+html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume-play,.lib-primary,.btn.brand,.pc-glow-sample) {
   --cg-edge-strength:var(--pc-chromatic-edge-opacity);
   --cg-haze-strength:var(--pc-chromatic-haze-opacity);
   --cg-edge-power:clamp(0,calc(var(--cg-edge-strength) * var(--pc-effect-intensity,1)),.94);
@@ -23,7 +23,7 @@ html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume
   --cg-haze-scale:1;
   --cg-edge-scale:1;
   --cg-outline:var(--pc-chromatic-glow-outline);
-  --cg-spectrum:linear-gradient(90deg,transparent 2%,#e4ad73 16%,#efc998 29%,#8cdae1 45%,#8faef1 60%,#b9a2e9 74%,#dfa0c5 89%,transparent 100%);
+  --cg-spectrum:linear-gradient(90deg,transparent 2%,#ff9651 16%,#ffd980 29%,#63e6de 45%,#6aaaff 60%,#b08cff 74%,#ff86be 89%,transparent 100%);
   position:relative;
   isolation:isolate;
   overflow:visible;
@@ -42,14 +42,14 @@ html body :is(.pc-shell.shell,.cmd-preview) .pc-chromatic-play:is(button,.resume
   user-select:none;
   z-index:-1;
   border-radius:100%;
-  background:var(--cg-spectrum) 50% 50% / 140% 100% no-repeat;
+  background:var(--cg-spectrum) 50% 50% / 120% 100% no-repeat;
   transform-origin:center;
 }
 .pc-chromatic-play::before {
   inset-inline:13%;
-  inset-block-end:-1.6px;
+  inset-block-end:-2px;
   block-size:2px;
-  filter:blur(.6px);
+  filter:blur(.35px);
   mask-image:radial-gradient(ellipse at center,#000 22%,#000 55%,transparent 92%);
   opacity:var(--cg-edge-power);
   transform:scaleX(var(--cg-edge-scale));

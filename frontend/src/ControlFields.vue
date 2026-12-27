@@ -18,7 +18,8 @@ import ControlEffects from './ControlEffects.vue'
 import ControlHotkeys from './ControlHotkeys.vue'
 import ControlProfiles from './ControlProfiles.vue'
 const ControlPerformance=defineAsyncComponent({loader:()=>import('./ControlPerformance.vue'),delay:0,loadingComponent:{render:()=>h('p',{class:'secondary small',role:'status'},'…')},errorComponent:{render:()=>h('p',{class:'secondary small',role:'alert'},'Performance Center / Центр производительности: unavailable / недоступен')}})
-import {appearanceCategoryPatch} from './preferences.js'
+import {resolvedEffectPreset} from './effectPresets.js'
+import {appearanceCategoryPatch,cacheLimit,writeLimit} from './preferences.js'
 import AnimatedCount from './AnimatedCount.vue'
 import {formatStorageCount,formatRamStat,exactRam,exactBytes} from './animatedCount.js'
 export default defineComponent({
@@ -26,11 +27,24 @@ export default defineComponent({
  components:{ContextHelp,ControlAccentPalette,ControlAppearanceAdvanced,ControlHome,ControlWorkspace,ControlNavigation,ControlEffects,ControlHotkeys,ControlProfiles,ControlPerformance,AnimatedCount,ControlSwitchThumb,ControlThemePreview,ControlSelect,SettingsGroup,Archive,ArrowUpCircle,Check,Copy,FileText,FolderInput,FolderOpen,ImageIcon,RefreshCw,RotateCcw,Search,Trash2,User},
  setup(props){
    const avatarInput=ref(null),authSegments=ref(null),accentResetRevision=ref(0)
-   const resetCategory=()=>{Object.assign(props.ctx.settings,appearanceCategoryPatch(props.ctx.settingsTab,props.ctx.defaults));++accentResetRevision.value}
-   const resetGroup=keys=>{Object.assign(props.ctx.settings,groupResetPatch(keys,props.ctx.defaults));++accentResetRevision.value}
+   const applyReset=patch=>{
+     const settings=props.ctx.settings
+     if(patch.effectsPreset==='custom'&&Object.entries(patch).every(([key,v])=>key==='effectsPreset'||settings[key]===v))delete patch.effectsPreset
+     Object.assign(settings,patch)
+     if(Object.hasOwn(patch,'liquidGlassEnabled')||Object.hasOwn(patch,'effectsPreset'))settings.effectsPreset=resolvedEffectPreset(settings)
+     ++accentResetRevision.value
+   }
+   const resetCategory=()=>applyReset(appearanceCategoryPatch(props.ctx.settingsTab,props.ctx.defaults))
+   const resetGroup=keys=>applyReset(groupResetPatch(keys,props.ctx.defaults))
    provide(settingsGroupContext,{reset:resetGroup,t:(...args)=>props.ctx.t(...args)})
    const avatarWorking=computed(()=>!!props.ctx.avatarBusy)
+   const featureFlags=computed(()=>props.ctx.remoteFeatures||null)
    const glassAvailable=computed(()=>props.ctx.transparencyAllowed!==false&&!props.ctx.settings.glassReduceTransparency)
+   function selectTheme(theme){
+     const s=props.ctx.settings
+     if(theme==='seasonal'&&s.theme!=='seasonal')s.seasonalBaseTheme=s.theme
+     s.theme=theme
+   }
    const effectiveTheme=computed(()=>props.ctx.resolvedTheme||props.ctx.settings.theme)
    const storageAvailable=computed(()=>!!props.ctx.storageStats?.base_dir)
    const storageUnavailable=computed(()=>props.ctx.lang==='ru'?'Сведения о диске недоступны.':'Storage information is unavailable.')
@@ -41,7 +55,7 @@ export default defineComponent({
      const target=group?.querySelector('[aria-pressed="true"]');if(target)slideSelection(group,target,mode)
    },{flush:'post'})
    onBeforeUnmount(()=>disposeMotionContainer(authSegments.value))
-   return {...toRefs(props.ctx),resetCategory,resetGroup,formatStorageCount,formatRamStat,exactRam,exactBytes,avatarInput,authSegments,accentResetRevision,storageAvailable,storageUnavailable,commitNumber,authKey,avatarWorking,glassAvailable,effectiveTheme,
+   return {...toRefs(props.ctx),selectTheme,resetCategory,resetGroup,cacheLimit,writeLimit,formatStorageCount,formatRamStat,exactRam,exactBytes,avatarInput,authSegments,accentResetRevision,storageAvailable,storageUnavailable,commitNumber,authKey,avatarWorking,featureFlags,glassAvailable,effectiveTheme,
     pickCustomAvatar:()=>avatarInput.value?.click(),resetAvatar:()=>{if(typeof props.ctx.resetCustomAvatar==='function')props.ctx.resetCustomAvatar();else props.ctx.settings.customAvatar='';}}
  }
 })
@@ -50,7 +64,7 @@ export default defineComponent({
   <input v-if="settingsTab==='profile'" ref="avatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden @change="onCustomAvatarSelected" />
 <!-- APPEARANCE -->
 <template v-if="settingsTab === 'appearance'">
-  <SettingsGroup :label="t('themeTitle')" :reset-keys="['theme']">
+  <SettingsGroup :label="lang==='ru'?'Тема и акцент · сразу':'Theme and accent · live'" show-label :reset-keys="['theme','seasonalBaseTheme','garlandColor','winterEffect']">
     <div class="settings-toggle-row cc-form-row cc-topline">
       <div class="cc-caption-stack"><span id="cc-theme-title" class="cc-caption bold">{{ t('themeTitle') }}</span><p v-if="settings.theme==='system' && ['light','dark'].includes(effectiveTheme)" class="cc-help">{{lang==='ru'?'Сейчас:':'Current:'}} {{t(effectiveTheme==='light'?'themeLight':'themeDark')}}</p></div>
       <div class="cc-field" role="radiogroup" aria-labelledby="cc-theme-title" data-setting-key="themeTitle">
@@ -58,8 +72,8 @@ export default defineComponent({
           <label v-for="th in [
             ['system','themeSystem'],['light','themeLight'],['dark','themeDark']
           ]" :key="th[0]" class="cc-choice cc-theme-choice" :data-choice="th[0]">
-            <input type="radio" name="cc-theme" :checked="settings.theme===th[0]" @change="settings.theme=th[0]" />
-            <ControlThemePreview :variant="th[0]" :accent="settings.accentColor"/>
+            <input type="radio" name="cc-theme" :checked="settings.theme===th[0]" @change="selectTheme(th[0])" />
+            <ControlThemePreview :variant="th[0]" :accent="settings.accentColor" :base="effectiveTheme" :garland-color="settings.garlandColor"/>
             <span class="cc-choice-name">{{ t(th[1]) }}</span>
           </label>
         </div>
@@ -69,40 +83,59 @@ export default defineComponent({
             <label v-for="th in [
               ['oled','themeOled'],['liquid-glass','themeLiquidGlass'],['seasonal','themeSeasonal']
             ]" :key="th[0]" class="cc-choice cc-theme-choice" :data-choice="th[0]">
-              <input type="radio" name="cc-theme" :checked="settings.theme===th[0]" @change="settings.theme=th[0]" />
-              <ControlThemePreview :variant="th[0]" :accent="settings.accentColor"/>
+              <input type="radio" name="cc-theme" :checked="settings.theme===th[0]" @change="selectTheme(th[0])" />
+              <ControlThemePreview :variant="th[0]" :accent="settings.accentColor" :base="effectiveTheme" :garland-color="settings.garlandColor"/>
               <span class="cc-choice-name">{{t(th[1])}}</span>
             </label>
           </div>
         </details>
       </div>
     </div>
+    <div v-if="settings.theme==='seasonal'" class="settings-toggle-row cc-form-row">
+      <div class="cc-caption-stack"><label for="pc-new-year" class="cc-caption bold">{{lang==='ru'?'Гирлянда':'String lights'}}</label><p class="cc-help">{{lang==='ru'?'Сохраняет текущую тему и обои. Выберите другую тему, чтобы снять гирлянду.':'Keeps your current theme and wallpaper. Select another theme to remove the lights.'}}</p></div>
+      <ControlSelect id="pc-new-year" :model-value="settings.garlandColor||'classic'" :label="lang==='ru'?'Огни гирлянды':'Light colors'" :options="[{value:'classic',label:lang==='ru'?'Разноцветная':'Multicolor'},{value:'gold',label:lang==='ru'?'Тёплое золото':'Warm gold'},{value:'ice',label:lang==='ru'?'Северное сияние':'Northern lights'}]" @update:model-value="settings.garlandColor=$event"/>
+    </div>
+    <div v-if="settings.theme==='seasonal'" class="settings-toggle-row cc-form-row">
+      <div class="cc-caption-stack"><label for="pc-winter" class="cc-caption bold">{{lang==='ru'?'Зимнее окно':'Winter window'}}</label><p class="cc-help">{{lang==='ru'?'Иней по краям окна и лёгкий снег на главном экране.':'Frost along the edges and light snow on the home screen.'}}</p></div>
+      <ControlSelect id="pc-winter" :model-value="settings.winterEffect||'snow'" :label="lang==='ru'?'Зимнее окно':'Winter window'" :options="[{value:'snow',label:lang==='ru'?'Иней и снег':'Frost and snow'},{value:'frost',label:lang==='ru'?'Только иней':'Frost only'},{value:'off',label:lang==='ru'?'Только гирлянда':'Lights only'}]" @update:model-value="settings.winterEffect=$event"/>
+    </div>
+    <p v-if="effectiveTheme==='oled'" class="cc-help pc-oled-note">{{lang==='ru'?'Чистый чёрный фон. Обои и своя палитра сохранены и вернутся при смене темы.':'True black background. Your wallpaper and custom palette are saved for other themes.'}}</p>
   </SettingsGroup>
-  <SettingsGroup class="cc-personalize" :label="lang==='ru'?'Цвет и материалы':'Color and materials'" show-label :reset-keys="['accentColor','glassReduceTransparency']">
+  <SettingsGroup class="cc-personalize" :label="lang==='ru'?'Цвет акцента и прозрачность':'Accent and transparency'" show-label :reset-keys="['accentColor','glassReduceTransparency']">
   <ControlAccentPalette :settings="settings" :defaults="defaults" :presets="ACCENT_PRESETS" :lang="lang" :t="t" :reset-revision="accentResetRevision"/>
 
     <div class="settings-toggle-row">
       <div class="grow">
         <div class="pc-help-label"><span class="bold contrast small" id="glass-transparency-label">{{ t('glassReduceTransparency') }}</span><ContextHelp topic="reduceTransparency" :lang="lang"/></div>
         <div class="secondary xs">{{ t('glassReduceDesc') }}</div>
-        <p v-if="!glassAvailable&&!settings.glassReduceTransparency" class="cc-help" role="status">{{lang==='ru'?'Прозрачность ограничена системой.':'Transparency is limited by the system.'}}</p>
+        <p v-if="!glassAvailable&&!settings.glassReduceTransparency&&!ctx.internalGlass" class="cc-help" role="status">{{lang==='ru'?'Прозрачность ограничена системой.':'Transparency is limited by the system.'}}</p>
       </div>
       <button class="toggle" role="switch" aria-labelledby="glass-transparency-label" :aria-checked="!!settings.glassReduceTransparency"
               :class="{ on: settings.glassReduceTransparency }" @click="settings.glassReduceTransparency = !settings.glassReduceTransparency"><ControlSwitchThumb :active="!!(!!settings.glassReduceTransparency)"/></button>
     </div>
 
   </SettingsGroup>
-  <SettingsGroup :label="lang==='ru'?'Интерфейс':'Interface'" show-label :reset-keys="['uiScale']">
-    <div class="settings-toggle-row cc-form-row">
+
+  <ControlAppearanceAdvanced :settings="settings" :lang="lang" :t="t" :glass-available="glassAvailable" :internal-glass="!!ctx.internalGlass" :effective-theme="effectiveTheme">
+    <template #scale><div class="settings-toggle-row cc-form-row">
       <div class="cc-caption-stack"><label class="cc-caption bold" for="cc-scale">{{ t('uiScaleTitle') }}</label><p v-if="Number(settings.uiScale)!==appliedScale" class="cc-help">{{ t('uiScaleDesc', { amount: appliedScale }) }}</p></div>
       <div class="cc-field"><ControlSelect id="cc-scale" v-model="settings.uiScale" :label="t('uiScaleTitle')" :options="scales.map(scale=>({value:scale,label:scale+'%'}))"/></div>
-    </div>
-
-  </SettingsGroup>
-  <ControlAppearanceAdvanced :settings="settings" :lang="lang" :t="t" :glass-available="glassAvailable"/>
+    </div></template>
+  </ControlAppearanceAdvanced>
 </template>
 <template v-else-if="settingsTab==='home'"><ControlHome :settings="settings" :lang="lang" :t="t" :builds="ctx.homeBuilds||[]" :commands="ctx.homeCommands||[]" :logo="ctx.homeLogo" :activity="ctx.homeActivity" :account="ctx.homeAccount" :update="ctx.homeUpdate"/></template>
-<template v-else-if="settingsTab==='workspace'"><ControlWorkspace :settings="settings" :lang="lang" :t="t"/></template>
+<template v-else-if="settingsTab==='workspace'"><ControlWorkspace :settings="settings" :lang="lang" :t="t"/>
+  <SettingsGroup :label="t('hiddenInstancesTitle')" show-label data-setting-key="hiddenInstancesTitle">
+    <p class="cc-help pc-group-intro">{{ t('hiddenInstancesDesc') }}</p>
+    <p v-if="!hiddenInstances.length" role="status" class="cc-help pc-plain-empty">{{ t('hiddenInstancesEmpty') }}</p>
+    <div v-else class="pc-flat-settings-list">
+      <div v-for="hi in hiddenInstances" :key="hi.id" class="pc-flat-settings-row">
+        <span class="cc-caption bold" :title="hi.name">{{ hi.name }}</span>
+        <button class="btn sm" @click="unhideInstance(hi.id)">{{ t('unhideInstanceBtn') }}</button>
+      </div>
+    </div>
+  </SettingsGroup>
+</template>
 <template v-else-if="settingsTab==='navigation'"><ControlNavigation :settings="settings" :lang="lang" :t="t"/></template>
 <template v-else-if="settingsTab==='effects'"><ControlEffects :settings="settings" :lang="lang" :t="t"/></template>
 <template v-else-if="settingsTab==='hotkeys'"><ControlHotkeys :settings="settings" :lang="lang" :t="t"/></template>
@@ -125,7 +158,7 @@ export default defineComponent({
 
 <!-- BEHAVIOR -->
 <template v-else-if="settingsTab === 'behavior'">
-  <SettingsGroup class="cc-switches" :label="t('settingsBehaviorLaunchTitle')" show-label :reset-keys="['minimizeOnLaunch', 'focusOnExit', 'hideSidebar']">
+  <SettingsGroup class="cc-switches" :label="t('settingsBehaviorLaunchTitle')" show-label :reset-keys="['minimizeOnLaunch', 'focusOnExit']">
   <div class="settings-toggle-row">
     <div class="grow">
       <div class="bold contrast small">{{ t('launchOnBootTitle') }}</div>
@@ -147,77 +180,18 @@ export default defineComponent({
     </div>
     <button role="switch" :aria-label="t('focusOnExitTitle')" :aria-checked="settings.focusOnExit !== false" class="toggle" :class="{ on: settings.focusOnExit !== false }" @click="settings.focusOnExit = settings.focusOnExit === false"><ControlSwitchThumb :active="!!(settings.focusOnExit !== false)"/></button>
   </div>
-  <div class="settings-toggle-row">
-    <div class="grow">
-      <div class="bold contrast small">{{ t('hideSidebarTitle') }}</div>
-      <div class="secondary xs">{{ t('hideSidebarDesc') }}</div>
-    </div>
-    <button role="switch" :aria-label="t('hideSidebarTitle')" :aria-checked="!!settings.hideSidebar" class="toggle" :class="{ on: !!settings.hideSidebar }" @click="settings.hideSidebar = !settings.hideSidebar"><ControlSwitchThumb :active="!!(!!settings.hideSidebar)"/></button>
-  </div>
 
   </SettingsGroup>
 
-  <SettingsGroup class="cc-switches" :label="t('settingsBehaviorContentTitle')" show-label :reset-keys="['showPlaytime', 'sharedData', 'discordRpc']">
-
-  <div class="settings-toggle-row">
-    <div class="grow">
-      <div class="bold contrast small">{{ t('showPlaytimeTitle') }}</div>
-      <div class="secondary xs">{{ t('showPlaytimeDesc') }}</div>
-    </div>
-    <button role="switch" :aria-label="t('showPlaytimeTitle')" :aria-checked="!!settings.showPlaytime" class="toggle" :class="{ on: !!settings.showPlaytime }" @click="settings.showPlaytime = !settings.showPlaytime"><ControlSwitchThumb :active="!!(!!settings.showPlaytime)"/></button>
-  </div>
-  <div class="settings-toggle-row">
-    <div class="grow">
-      <div class="pc-help-label"><span class="bold contrast small">{{ t('sharedDataTitle') }}</span><ContextHelp topic="sharedData" :lang="lang"/></div>
-      <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
-    </div>
-    <button role="switch" :aria-label="t('sharedDataTitle')" :aria-checked="settings.sharedData !== false" class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"><ControlSwitchThumb :active="!!(settings.sharedData !== false)"/></button>
-  </div>
-  <div class="settings-toggle-row">
-    <div class="grow">
-      <div class="pc-help-label"><span class="bold contrast small">{{ t('discordRpcTitle') }}</span><ContextHelp topic="discordRpc" :lang="lang"/></div>
-      <div class="secondary xs">{{ t('discordRpcDesc') }}</div>
-    </div>
-    <button role="switch" :aria-label="t('discordRpcTitle')" :aria-checked="settings.discordRpc !== false" class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"><ControlSwitchThumb :active="!!(settings.discordRpc !== false)"/></button>
-  </div>
-  <details v-if="settings.discordRpc" class="rpc-box small cc-rpc-tools">
-    <summary>{{lang==='ru'?'Параметры статуса Discord':'Discord presence options'}}</summary>
-    <div class="rpc-line">
-      <strong role="status" :class="{ 'rpc-online': rpcIndicator === 'connected' }">● {{ t('rpcStatus_' + rpcIndicator) }}</strong>
-      <button class="btn sm" @click="resetRpc">{{ t('rpcReset') }}</button>
-    </div>
-    <label>{{ t('discordClientIdPh') }}
-      <input v-model.trim="settings.discordClientId" data-setting-key="discordClientIdPh" class="input" inputmode="numeric" maxlength="20" placeholder="Application ID" />
-    </label>
-    <div class="secondary xs">{{ t('rpcHint') }}</div>
-    <div class="rpc-card">
-      <div class="rpc-line"><label for="cc-rpc-mode">{{ t('rpcDemo') }}</label>
-        <ControlSelect id="cc-rpc-mode" setting-key="rpcDemo" v-model="rpcMode" :label="t('rpcDemo')" :options="['live','library','game'].map(mode=>({value:mode,label:t('rpcMode_'+mode)}))" />
+  <SettingsGroup class="cc-switches" :label="t('settingsPrivacyTitle')" show-label :reset-keys="['telemetryLauncherStarts']">
+    <div class="settings-toggle-row" data-setting-key="telemetryLauncherStartsTitle">
+      <div class="grow">
+        <div class="bold contrast small">{{ t('telemetryLauncherStartsTitle') }}</div>
+        <div class="secondary xs">{{ t('telemetryLauncherStartsDesc') }}</div>
       </div>
-      <template v-if="rpcPreview">
-        <div class="rpc-info">
-          <img src="/logo.png" width="48" height="48" alt="" />
-          <div>
-            <strong>{{ rpcPreview.details }}</strong>
-            <div>{{ rpcPreview.state }}</div>
-            <span v-if="rpcPreview.start" class="secondary">{{ rpcClock }}</span>
-          </div>
-        </div>
-        <div v-if="rpcPreview.buttons" class="rpc-links">
-          <button class="btn sm" @click="openUrl(rpcPreview.english ? 'https://vansek12.github.io/planet-craft/en/' : 'https://vansek12.github.io/planet-craft/')">{{ t('rpcSite') }}</button>
-          <button class="btn sm" @click="openUrl('https://github.com/vansek12/planet-craft/releases/latest')">{{ t('rpcDownload') }}</button>
-        </div>
-      </template>
-      <div v-else class="secondary">{{ t('rpcStatus_hidden') }}</div>
+      <button role="switch" :aria-label="t('telemetryLauncherStartsTitle')" :aria-checked="settings.telemetryLauncherStarts === true" class="toggle" :class="{ on: settings.telemetryLauncherStarts === true }" @click="settings.telemetryLauncherStarts = settings.telemetryLauncherStarts !== true"><ControlSwitchThumb :active="settings.telemetryLauncherStarts===true"/></button>
     </div>
-    <div v-for="key in Object.keys(rpcDefaults)" :key="key" class="settings-toggle-row">
-      <div>{{ t(key) }}<div v-if="key === 'rpcInstance'" class="secondary xs">{{ t('rpcWarning') }}</div></div>
-      <button class="toggle" role="switch" :data-setting-key="key" :aria-checked="settings[key]" :aria-label="t(key)" :class="{ on: settings[key] }" @click="settings[key] = !settings[key]"><ControlSwitchThumb :active="!!(settings[key])"/></button>
-    </div>
-  </details>
-
   </SettingsGroup>
-
   <SettingsGroup class="cc-switches" :label="t('settingsBehaviorConfirmTitle')" show-label :reset-keys="['warnThirdParty', 'skipMinorConfirm']">
   <div class="settings-toggle-row">
     <div class="grow">
@@ -236,15 +210,18 @@ export default defineComponent({
 
   </SettingsGroup>
 
-  <SettingsGroup :label="t('hiddenInstancesTitle')" show-label data-setting-key="hiddenInstancesTitle">
-    <p class="cc-help pc-group-intro">{{ t('hiddenInstancesDesc') }}</p>
-    <p v-if="!hiddenInstances.length" role="status" class="cc-help pc-plain-empty">{{ t('hiddenInstancesEmpty') }}</p>
-    <div v-else class="pc-flat-settings-list">
-      <div v-for="hi in hiddenInstances" :key="hi.id" class="pc-flat-settings-row">
-        <span class="cc-caption bold" :title="hi.name">{{ hi.name }}</span>
-        <button class="btn sm" @click="unhideInstance(hi.id)">{{ t('unhideInstanceBtn') }}</button>
+<SettingsGroup :label="lang==='ru'?'О приложении':'Application'" show-label>
+      <div class="row gap-2 pc-group-actions-row">
+        <button class="btn" data-setting-key="appChangelogBtn" @click="openAppChangelog(appVersion)">
+          <FileText :size="16" />
+          {{ t('appChangelogBtn') }}
+        </button>
+        <button class="btn" data-setting-key="appUpdateCheckBtn" :disabled="!tauri || checkingAppUpdate" @click="checkAppUpdate(true)">
+          <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
+          <ArrowUpCircle v-else :size="16" />
+          {{ t('appUpdateCheckBtn') }}
+        </button>
       </div>
-    </div>
   </SettingsGroup>
 </template>
 
@@ -330,15 +307,16 @@ export default defineComponent({
     <div v-else class="auth-card pc-account-auth">
       <div ref="authSegments" class="auth-seg" role="group" :aria-busy="pcAuthForm.loading" :aria-label="t('pcAccountTitle')">
         <button type="button" class="auth-seg-btn" :disabled="pcAuthForm.loading" data-pc-selection-target data-pc-feedback data-pc-press :aria-pressed="pcAuthForm.mode === 'login'" :class="{ active: pcAuthForm.mode === 'login' }" @click="pcAuthForm.mode = 'login'; pcAuthForm.error = ''"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('pcAccountLoginTab') }}</button>
-        <button type="button" class="auth-seg-btn" :disabled="pcAuthForm.loading" data-pc-selection-target data-pc-feedback data-pc-press :aria-pressed="pcAuthForm.mode === 'register'" :class="{ active: pcAuthForm.mode === 'register' }" @click="pcAuthForm.mode = 'register'; pcAuthForm.error = ''"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('pcAccountRegisterTab') }}</button>
+        <button type="button" class="auth-seg-btn" :disabled="pcAuthForm.loading||featureFlags?.socialRegistrations===false" data-pc-selection-target data-pc-feedback data-pc-press :aria-pressed="pcAuthForm.mode === 'register'" :class="{ active: pcAuthForm.mode === 'register' }" @click="pcAuthForm.mode = 'register'; pcAuthForm.error = ''"><span class="pc-wxperia-plane" aria-hidden="true"><span class="glass__warp pc-wxperia-warp"/></span>{{ t('pcAccountRegisterTab') }}</button>
       </div>
       <div class="auth-form-grid">
         <input v-model="pcAuthForm.login" :disabled="pcAuthForm.loading" :aria-label="t('pcLoginPlaceholder')" autocomplete="username" class="input" :placeholder="t('pcLoginPlaceholder')" maxlength="24" @keydown="authKey" />
         <input v-model="pcAuthForm.password" :disabled="pcAuthForm.loading" :aria-label="t('pcPasswordPlaceholder')" :autocomplete="pcAuthForm.mode === 'register' ? 'new-password' : 'current-password'" type="password" class="input" :placeholder="t('pcPasswordPlaceholder')" maxlength="64" @keydown="authKey" />
-        <button class="btn brand" :disabled="pcAuthForm.loading" @click="submitPcAuth">
+        <button class="btn brand" :disabled="pcAuthForm.loading||(pcAuthForm.mode==='register'&&featureFlags?.socialRegistrations===false)" @click="submitPcAuth">
           {{ pcAuthForm.mode === 'register' ? t('pcRegisterBtn') : t('pcLoginBtn') }}
         </button>
       </div>
+      <p v-if="featureFlags?.socialRegistrations===false" class="secondary xs" role="status">{{ t('remoteFeatureUnavailable') }} <button class="btn quiet sm" type="button" @click="ctx.refreshRemoteFeatures?.(true)">{{t('remoteFeatureRefresh')}}</button></p>
       <div v-if="pcAuthForm.error" role="alert" class="xs" style="color:var(--pc-danger-ink)">{{ pcAuthForm.error }}</div>
     </div>
   </SettingsGroup>
@@ -350,10 +328,78 @@ export default defineComponent({
       <span>{{ (settings.friendBio || '').length }}/160</span>
     </div>
   </SettingsGroup>
+<SettingsGroup class="cc-switches" :label="lang==='ru'?'Активность в Discord':'Discord activity'" show-label :reset-keys="['discordRpc']">
+
+  <div class="settings-toggle-row">
+    <div class="grow">
+      <div class="pc-help-label"><span class="bold contrast small">{{ t('discordRpcTitle') }}</span><ContextHelp topic="discordRpc" :lang="lang"/></div>
+      <div class="secondary xs">{{ t('discordRpcDesc') }}</div>
+    </div>
+    <button role="switch" :aria-label="t('discordRpcTitle')" :aria-checked="settings.discordRpc !== false" class="toggle" :class="{ on: settings.discordRpc !== false }" @click="settings.discordRpc = settings.discordRpc === false"><ControlSwitchThumb :active="!!(settings.discordRpc !== false)"/></button>
+  </div>
+  <details v-if="settings.discordRpc" class="rpc-box small cc-rpc-tools">
+    <summary>{{lang==='ru'?'Параметры статуса Discord':'Discord presence options'}}</summary>
+    <div class="rpc-line">
+      <strong role="status" :class="{ 'rpc-online': rpcIndicator === 'connected' }">● {{ t('rpcStatus_' + rpcIndicator) }}</strong>
+      <button class="btn sm" @click="resetRpc">{{ t('rpcReset') }}</button>
+    </div>
+    <label>{{ t('discordClientIdPh') }}
+      <input v-model.trim="settings.discordClientId" data-setting-key="discordClientIdPh" class="input" inputmode="numeric" maxlength="20" placeholder="Application ID" />
+    </label>
+    <div class="secondary xs">{{ t('rpcHint') }}</div>
+    <div class="rpc-card">
+      <div class="rpc-line"><label for="cc-rpc-mode">{{ t('rpcDemo') }}</label>
+        <ControlSelect id="cc-rpc-mode" setting-key="rpcDemo" v-model="rpcMode" :label="t('rpcDemo')" :options="['live','library','game'].map(mode=>({value:mode,label:t('rpcMode_'+mode)}))" />
+      </div>
+      <template v-if="rpcPreview">
+        <div class="rpc-info">
+          <img src="/logo.png" width="48" height="48" alt="" />
+          <div>
+            <strong>{{ rpcPreview.details }}</strong>
+            <div>{{ rpcPreview.state }}</div>
+            <span v-if="rpcPreview.start" class="secondary">{{ rpcClock }}</span>
+          </div>
+        </div>
+        <div v-if="rpcPreview.buttons" class="rpc-links">
+          <button class="btn sm" @click="openUrl(rpcPreview.english ? 'https://vansek12.github.io/planet-craft/en/' : 'https://vansek12.github.io/planet-craft/')">{{ t('rpcSite') }}</button>
+          <button class="btn sm" @click="openUrl('https://github.com/vansek12/planet-craft/releases/latest')">{{ t('rpcDownload') }}</button>
+        </div>
+      </template>
+      <div v-else class="secondary">{{ t('rpcStatus_hidden') }}</div>
+    </div>
+    <div v-for="key in Object.keys(rpcDefaults)" :key="key" class="settings-toggle-row">
+      <div>{{ t(key) }}<div v-if="key === 'rpcInstance'" class="secondary xs">{{ t('rpcWarning') }}</div></div>
+      <button class="toggle" role="switch" :data-setting-key="key" :aria-checked="settings[key]" :aria-label="t(key)" :class="{ on: settings[key] }" @click="settings[key] = !settings[key]"><ControlSwitchThumb :active="!!(settings[key])"/></button>
+    </div>
+  </details>
+
+  </SettingsGroup>
 </template>
 
 <!-- PERFORMANCE CENTER (existing Java & memory route, canonical settings) -->
-<template v-else-if="settingsTab === 'java'"><ControlPerformance :ctx="ctx"/></template>
+<template v-else-if="settingsTab === 'java'"><ControlPerformance :ctx="ctx"><template #downloads><div class="pc-settings-subgroup" data-setting-key="maxDlTitle">
+    <div class="pc-help-label"><span class="cc-caption bold">{{t('maxDlTitle')}}</span><ContextHelp topic="parallelDownloads" :lang="lang"/><button type="button" class="btn quiet icon sm" :aria-label="t('maxDlTitle')+' · '+t('appearanceCategoryReset')" @click="resetGroup(['maxConcurrentDownloads'])"><RotateCcw :size="14"/></button></div>
+
+    <div class="row gap-3 pc-download-limit-row">
+      <span class="xs secondary">1</span>
+      <div class="ram-slider-wrap grow">
+        <div class="ram-track-box">
+          <div class="ram-track">
+            <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
+            <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
+          </div>
+          <input :aria-label="t('maxDlTitle')" v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
+        </div>
+      </div>
+      <span class="xs secondary">10</span>
+      <input :aria-label="t('maxDlTitle')" :value="settings.maxConcurrentDownloads" @change="commitNumber($event,'maxConcurrentDownloads',downloadLimit)" @keydown.enter.prevent="commitNumber($event,'maxConcurrentDownloads',downloadLimit)" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
+    </div>
+    <p class="cc-help pc-group-intro">{{ t('maxDlDesc') }}</p>
+  </div>
+  <div class="settings-toggle-row cc-form-row" data-setting-key="maxWrTitle">
+    <div class="cc-caption-stack"><label for="cc-transfer-writers" class="cc-caption bold">{{t('maxWrTitle')}}</label><p class="cc-help">{{t('maxWrDesc')}}</p></div>
+    <input id="cc-transfer-writers" class="input perf-mb" type="number" min="1" max="50" step="1" :value="settings.maxConcurrentWrites" @change="commitNumber($event,'maxConcurrentWrites',writeLimit)" @keydown.enter.prevent="commitNumber($event,'maxConcurrentWrites',writeLimit)" />
+  </div></template></ControlPerformance></template>
 
 <!-- RESOURCES -->
 <template v-else-if="settingsTab === 'resources'">
@@ -390,6 +436,13 @@ export default defineComponent({
     </div>
   </SettingsGroup>
 
+  <SettingsGroup :label="t('cacheLimitTitle')" show-label :reset-keys="['cacheLimitGb']">
+    <div class="settings-toggle-row cc-form-row">
+      <label for="cc-content-cache" class="cc-help">{{t('cacheLimitDesc')}}</label>
+      <div class="row gap-1"><input id="cc-content-cache" data-setting-key="cacheLimitTitle" :aria-label="t('cacheLimitTitle')" class="input" style="width:5rem" type="number" min="0" max="100" step="1" :value="settings.cacheLimitGb" @change="commitNumber($event,'cacheLimitGb',cacheLimit)" @keydown.enter.prevent="commitNumber($event,'cacheLimitGb',cacheLimit)" /><span class="secondary xs">{{t('gibUnit')}}</span></div>
+    </div>
+    <p v-if="ctx.bandwidthError" class="cc-help" role="status">{{t('performanceBandwidthFailed')}} <button class="btn quiet sm" @click="ctx.applyDownloadBandwidth?.()">{{t('transferRetry')}}</button></p>
+  </SettingsGroup>
   <SettingsGroup :label="t('cleanupTitle')" show-label data-setting-key="cleanupTitle">
     <template #help><ContextHelp topic="cache" :lang="lang"/></template>
     <div class="pc-settings-summary-row">
@@ -467,6 +520,15 @@ export default defineComponent({
     </div>
   </SettingsGroup>
 
+  <SettingsGroup :label="lang==='ru'?'Данные сборок':'Instance data'" show-label :reset-keys="['sharedData']">
+    <div class="settings-toggle-row" data-setting-key="sharedDataTitle">
+    <div class="grow">
+      <div class="pc-help-label"><span class="bold contrast small">{{ t('sharedDataTitle') }}</span><ContextHelp topic="sharedData" :lang="lang"/></div>
+      <div class="secondary xs">{{ t('sharedDataDesc') }}</div>
+    </div>
+    <button role="switch" :aria-label="t('sharedDataTitle')" :aria-checked="settings.sharedData !== false" class="toggle" :class="{ on: settings.sharedData !== false }" @click="settings.sharedData = settings.sharedData === false"><ControlSwitchThumb :active="!!(settings.sharedData !== false)"/></button>
+  </div>
+  </SettingsGroup>
   <SettingsGroup :label="t('appDirTitle')" show-label data-setting-key="appDirTitle">
     <template #help><ContextHelp topic="appDirectory" :lang="lang"/></template>
     <p class="cc-help pc-group-intro">{{ t('appDirDesc') }}</p>
@@ -486,39 +548,7 @@ export default defineComponent({
       <button class="btn sm" data-setting-key="recoveryFolder" :disabled="!tauri" @click="openFolder('recovery')"><Archive :size="14" /> {{ t('recoveryFolder') }}</button>
     </div>
   </SettingsGroup>
-  <SettingsGroup :label="lang==='ru'?'О приложении':'Application'" show-label>
-      <div class="row gap-2 pc-group-actions-row">
-        <button class="btn" data-setting-key="appChangelogBtn" @click="openAppChangelog(appVersion)">
-          <FileText :size="16" />
-          {{ t('appChangelogBtn') }}
-        </button>
-        <button class="btn" data-setting-key="appUpdateCheckBtn" :disabled="!tauri || checkingAppUpdate" @click="checkAppUpdate(true)">
-          <RefreshCw v-if="checkingAppUpdate" :size="16" class="spin" />
-          <ArrowUpCircle v-else :size="16" />
-          {{ t('appUpdateCheckBtn') }}
-        </button>
-      </div>
-  </SettingsGroup>
-
-  <SettingsGroup :label="t('maxDlTitle')" show-label data-setting-key="maxDlTitle" :reset-keys="['maxConcurrentDownloads']">
-    <template #help><ContextHelp topic="parallelDownloads" :lang="lang"/></template>
-    <div class="row gap-3 pc-download-limit-row">
-      <span class="xs secondary">1</span>
-      <div class="ram-slider-wrap grow">
-        <div class="ram-track-box">
-          <div class="ram-track">
-            <div class="ram-fill" :style="{ width: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
-            <div class="ram-thumb" :style="{ left: Math.max(0, Math.min(100, ((settings.maxConcurrentDownloads - 1) / 9) * 100)) + '%' }"></div>
-          </div>
-          <input :aria-label="t('maxDlTitle')" v-model.number="settings.maxConcurrentDownloads" type="range" min="1" max="10" step="1" class="ram-native-input" />
-        </div>
-      </div>
-      <span class="xs secondary">10</span>
-      <input :aria-label="t('maxDlTitle')" :value="settings.maxConcurrentDownloads" @change="commitNumber($event,'maxConcurrentDownloads',downloadLimit)" @keydown.enter.prevent="commitNumber($event,'maxConcurrentDownloads',downloadLimit)" type="number" min="1" max="10" step="1" class="input" style="width:4.5rem;text-align:center" />
-    </div>
-    <p class="cc-help pc-group-intro">{{ t('maxDlDesc') }}</p>
-  </SettingsGroup>
 
 </template>
-<div class="pc-category-reset" v-if="['appearance','home','workspace','navigation','effects','hotkeys'].includes(settingsTab)"><button type="button" class="btn quiet sm" @click="resetCategory">{{t('appearanceCategoryReset')}}</button></div>
+<div class="pc-category-reset" v-if="['appearance','workspace','navigation','effects','hotkeys'].includes(settingsTab)"><button type="button" class="btn quiet sm" @click="resetCategory">{{t('appearanceCategoryReset')}}</button></div>
 </template>

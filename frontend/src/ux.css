@@ -1,0 +1,149 @@
+/* The work plane stays readable over custom wallpaper and native Acrylic. */
+.pc-shell {
+  --ux-paper: var(--pc-solid-base,var(--pc-panel));
+  --ux-panel: var(--pc-solid-popover,var(--surface-4));
+  --ux-rule: color-mix(in srgb,var(--pc-ink) 18%,transparent);
+}
+.pc-shell :is(.ux-status,.ux-world-plan,.ux-scope) {
+  display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;
+  padding:8px 10px;margin:6px 0;min-width:0;max-width:100%;
+  color:var(--pc-ink);background:var(--ux-panel);border:1px solid var(--ux-rule);
+  border-radius:9px;font:500 12px/1.45 var(--pc-font-ui,Inter,sans-serif);
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+.pc-shell .ux-status strong {font-weight:620}
+.pc-shell .ux-server {display:grid;min-width:0;gap:4px;flex:1 1 155px;font-size:12px}
+.pc-shell .ux-server input {width:100%}
+.pc-shell .ux-world-plan p {margin:0;width:100%}
+.pc-shell .ux-scope {margin:2px 0 8px;padding:3px 8px;background:transparent;border:0;color:var(--pc-ink)}
+.pc-shell .ux-scope button {margin-left:auto;text-decoration:underline;text-underline-offset:3px}
+.pc-shell .ux-status summary,.pc-shell .ux-icon summary,.pc-shell .ws-actions summary {cursor:pointer;padding:6px 0}
+.pc-shell .ux-icon {margin:6px 0;font-size:13px}
+.pc-shell .modal-back > .pc-create-panel {scroll-padding-bottom:72px;max-height:calc(100dvh - 26px);padding-bottom:0}
+.pc-shell .modal-back > .pc-create-panel > .ux-pinned {
+  position:sticky;bottom:0;z-index:4;display:flex;flex-wrap:wrap;gap:6px;
+  min-height:54px;padding:8px 0;background:var(--ux-panel);border-top:1px solid var(--ux-rule);
+  box-shadow:0 -8px 10px -8px #0003;
+}
+.pc-shell .pc-create-panel .ver-dropdown-list {position:relative;max-height:min(28vh,168px);inset:auto}
+.pc-shell .pc-create-panel .ver-dropdown {overflow:visible}
+.pc-shell .pc-create-panel :is(input,select) {scroll-margin:10px}
+.pc-shell.shell .cmd-surface .home-resume .resume-copy {
+  padding:4px 7px;border-radius:8px;background:color-mix(in srgb,var(--ux-paper) 66%,transparent)
+}
+.pc-shell.shell .cmd-surface .home-resume .resume-copy strong {font-size:clamp(16px,2vw,18px)}
+.pc-shell :is(.ux-details,.ux-row-play,.ux-open,.ux-task-count,.ux-filter-button) {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;gap:5px;
+  position:relative;z-index:1;min-height:30px;padding:0 9px;border-radius:8px;
+  font:550 12px/1.2 var(--pc-font-ui,Inter,sans-serif);white-space:nowrap;
+  color:var(--pc-ink);background:var(--ux-panel);border:1px solid var(--ux-rule);
+}
+.pc-shell.shell .cmd-surface .ux-row-play {width:40px;height:100%;min-height:28px;padding:0;background:transparent;border:0}
+.pc-shell.shell :is(.ux-details,.ux-row-play,.ux-open,.ux-task-count,.ux-filter-button):hover {
+  background:color-mix(in srgb,var(--color-brand) 21%,var(--ux-panel))
+}
+.pc-shell.shell .cat-stage.cat-gallery-stage>.cat-surface[data-pc-gallery]:has(.ux-target) {
+  --wi-top:max(96px,var(--pc-immersive-top-size,96px));
+}
+.pc-shell .cat-surface[data-pc-gallery] .cat-floating-head:has(.ux-target) {
+  background:linear-gradient(to bottom,var(--wi-paper) 60%,var(--wi-film));
+}
+.pc-shell .ux-query,.pc-shell .ux-target {display:flex;min-width:0;align-items:center;gap:7px}
+.pc-shell .ux-query {flex:1;background:var(--ux-panel);border:1px solid var(--ux-rule);border-radius:9px;padding:0 9px;min-height:33px}
+.pc-shell .ux-query:focus-within {border-color:var(--color-brand)}
+.pc-shell .ux-query input.cat-query {min-width:0;flex:1;color:var(--pc-ink);font-size:13px;background:transparent;border:none;height:30px;width:100%}
+.pc-shell .ux-query input.cat-query::-webkit-search-cancel-button {display:none}
+.pc-shell .ux-target {padding:0 24px 8px;font-size:12px;line-height:1.3}
+.pc-shell .ux-target label {display:flex;flex:1;gap:7px;min-width:0;align-items:center;white-space:nowrap}
+.pc-shell .ux-target select.cat-select {flex:1;min-width:0;max-width:420px;color:var(--pc-ink);font-size:12px;text-overflow:ellipsis}
+.pc-shell .ux-filters {display:flex;gap:4px;min-width:0;max-width:34%;overflow:auto;scrollbar-width:thin}
+.pc-shell .ux-filters button {display:flex;align-items:center;gap:4px;white-space:nowrap;border:1px solid var(--ux-rule);border-radius:6px;padding:5px 7px}
+.pc-shell .ux-target :is(select,button) {background:var(--ux-panel)}
+.pc-shell .ws-version-note p,.pc-shell .project-row-copy small {overflow-wrap:anywhere}
+.pc-shell :is(.instance-log-viewer,.ict-table,.perf-section) {font-variant-numeric:tabular-nums}
+.pc-shell .ws-actions details[open] {display:flex;flex-wrap:wrap;max-width:100%}
+.pc-shell.shell .toasts {bottom:58px;right:10px;max-width:min(310px,calc(100vw - 20px));pointer-events:none}
+.pc-shell.shell .toasts .toast {padding:8px 10px;font-size:12px;pointer-events:none}
+.pc-shell.shell .toasts .toast :is(button,summary,details) {pointer-events:auto}
+.pc-shell.shell .toasts .pc-notification-copy {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pc-shell :is(button,a,input,select,summary,[tabindex]):focus-visible {outline:2px solid var(--color-brand);outline-offset:2px}
+@media (max-width:620px) {
+  .pc-shell .ux-filters {display:none}
+  .pc-shell .ux-target {padding:0 10px 6px}
+  .pc-shell .cat-surface[data-pc-gallery] .cat-gallery-head {padding:6px 10px;min-height:46px}
+  .pc-shell .cat-gallery-title {max-width:25%}
+  .pc-shell .ux-target label {font-size:0;gap:0}
+  .pc-shell .ux-open,.pc-shell .ux-details {font-size:11px;padding:0 5px}
+  .pc-shell.shell .toasts {max-width:210px}
+  .pc-shell .modal-back > .pc-create-panel > .ux-pinned {min-height:44px;padding:5px 0}
+  .pc-shell .ux-pinned .btn {padding:4px 7px;font-size:12px}
+}
+@media (forced-colors:active) {
+  .pc-shell :focus-visible {outline:2px solid Highlight!important}
+  .pc-shell :is(.ux-status,.ux-pinned,.ux-details,.ux-target,.ux-query) {background:Canvas;color:CanvasText;border:1px solid CanvasText}
+}
+@media (prefers-reduced-motion:reduce) {
+  .pc-shell :is(.cmd-row,.ux-status,.toast,.ux-pinned) {animation:none!important;transition:none!important}
+}
+
+.pc-shell #safety-message {white-space:pre-line;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+
+.pc-shell.shell .cmd-surface .home-resume .resume-copy {
+  background:linear-gradient(90deg,color-mix(in srgb,var(--ux-paper) 74%,transparent),color-mix(in srgb,var(--ux-paper) 50%,transparent) 45%,transparent 86%);
+}
+.pc-shell .instance-read-error.ux-checked {color:var(--pc-ink)}
+.pc-shell [data-live-section] {scroll-margin-top:92px}
+.pc-shell .pc-create-panel .ux-pinned .btn {min-height:32px}
+.pc-shell .ux-row-play .home-run-indicator {margin:0;pointer-events:none}
+/* Home controls. Keep the complete target clickable and out of the drag surface. */
+.pc-shell .titlebar .pc-nav-trigger.pc-home-link{justify-content:center;min-width:32px;min-height:28px;padding:3px 6px}
+.pc-shell .pc-home-link img{width:18px;height:18px;pointer-events:none}
+.pc-shell .pc-home-link:focus-visible,.cmd-surface .cmd-footer button.pc-friend-count:focus-visible{outline:2px solid var(--color-brand);outline-offset:2px}
+.cmd-surface .home-footer-left{container:friend-space / inline-size}
+.cmd-surface .cmd-footer .home-footer-left button.pc-friend-count{
+ position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;
+ min-height:30px;padding:0 10px;border-radius:999px;
+ color:var(--pc-ink-muted);background:color-mix(in srgb,var(--pc-ink) 4%,transparent);
+ border:1px solid color-mix(in srgb,var(--pc-ink) 11%,transparent);
+ font:var(--pc-type-meta);font-weight:550;font-variant-numeric:tabular-nums;cursor:pointer
+}
+.cmd-surface .cmd-footer .home-footer-left button.pc-friend-count:hover{color:var(--pc-ink);background:var(--pc-fill-hover);border-color:var(--pc-stroke-edge)}
+.pc-friend-numbers,.pc-people{position:relative;display:inline-flex;align-items:center;gap:3px;pointer-events:none}
+.pc-friend-numbers b{font-weight:620;color:var(--pc-ink)}
+.pc-friend-numbers span{opacity:.55}
+.pc-people i{position:absolute;width:6px;height:6px;border-radius:50%;right:-2px;bottom:-1px;background:#31c68c;box-shadow:0 0 0 1.5px var(--pc-solid-base)}
+@container friend-space (max-width:16rem){.home-footer-left .home-update-label{display:none}}
+@container friend-space (max-width:10rem){
+ .cmd-surface .cmd-footer .home-footer-left button.pc-friend-count{gap:4px;padding-inline:6px}
+ .pc-friend-numbers :is(b,span){display:none}
+}
+@container friend-space (max-width:7rem){
+ .cmd-surface .cmd-footer .home-footer-left button.pc-friend-count{padding-inline:4px;min-width:26px}
+ .pc-friend-count .pc-people{display:none}
+}
+.pc-resume-wash{position:absolute;inset:0;pointer-events:none;z-index:0;border-radius:inherit;background:radial-gradient(ellipse at 75% -40%,color-mix(in srgb,var(--color-brand) 44%,transparent),transparent 68%),linear-gradient(112deg,transparent 25%,color-mix(in srgb,var(--color-brand) 18%,transparent) 100%)}
+.pc-oled-note{padding:0 12px 12px}
+@media (forced-colors:none){
+ html[data-theme=oled] .pc-shell{--pc-chromatic-surface:#fafafa;--pc-chromatic-ink:#09090b;--pc-chromatic-glow-outline:#ebebef}
+ html[data-pc-play-style=custom] .pc-shell .pc-chromatic-play{--pc-chromatic-surface:var(--pc-play-custom);--pc-chromatic-ink:var(--pc-play-custom-ink);--pc-chromatic-glow-outline:color-mix(in srgb,var(--pc-play-custom) 58%,var(--pc-ink-muted))}
+ html[data-pc-play-style=accent] .pc-shell .pc-chromatic-play{--pc-chromatic-surface:var(--color-brand);--pc-chromatic-ink:var(--color-accent-contrast);--pc-chromatic-glow-outline:color-mix(in srgb,var(--color-brand) 80%,var(--pc-ink))}
+ html[data-pc-play-style=contrast] .pc-shell .pc-chromatic-play{--pc-chromatic-surface:var(--pc-ink);--pc-chromatic-ink:var(--pc-solid-base);--pc-chromatic-glow-outline:var(--pc-ink)}
+ html[data-pc-play-style=outline] .pc-shell .pc-chromatic-play{--pc-chromatic-surface:var(--pc-solid-base);--pc-chromatic-ink:var(--pc-ink);--pc-chromatic-glow-outline:var(--pc-ink-muted)}
+ html[data-pc-play-shape=rounded] body .pc-shell .pc-chromatic-play{border-radius:12px!important}
+ html[data-pc-play-shape=straight] body .pc-shell .pc-chromatic-play{border-radius:5px!important}
+}
+html[data-pc-play-size=compact] .pc-shell button.resume-play.pc-chromatic-play{min-height:34px!important;min-width:0!important;padding:5px 10px!important}
+html[data-pc-play-size=large] .pc-shell button.resume-play.pc-chromatic-play{min-height:46px!important;padding-inline:1.15rem!important;font-size:1rem}
+html[data-pc-play-content=text] .pc-shell .resume-play.pc-chromatic-play .launch-motion-mark{display:none}
+html[data-pc-play-content=icon] .pc-shell .resume-play.pc-chromatic-play .launch-action-copy>span:last-child{display:none}
+html[data-pc-play-content=icon] .pc-shell button.resume-play.pc-chromatic-play{display:grid;place-content:center;min-width:0!important;width:40px;height:40px;padding:0!important}
+html[data-pc-play-content=icon][data-pc-play-size=compact] .pc-shell button.resume-play.pc-chromatic-play{width:34px;height:34px}
+html[data-pc-play-content=icon][data-pc-play-size=large] .pc-shell button.resume-play.pc-chromatic-play{width:46px;height:46px}
+@media(max-width:540px){html[data-pc-play-size=large] .pc-shell button.resume-play.pc-chromatic-play{padding-inline:10px!important}}
+@media(forced-colors:active){.pc-resume-wash{display:none}.cmd-surface .cmd-footer .home-footer-left button.pc-friend-count{border-color:ButtonText;color:ButtonText}}
+
+@container pc-home-footer (max-width:29rem){
+ .cmd-surface .cmd-footer .cmd-footer-right .home-friends{font-size:0!important;gap:0!important;padding-inline:6px!important}
+ .cmd-surface .cmd-footer .cmd-footer-right .home-friends svg{display:block}
+ .cmd-surface .cmd-footer .cmd-footer-right .cmd-action .keyboard-shortcut{display:none}
+}

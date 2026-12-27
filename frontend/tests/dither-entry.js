@@ -1,6 +1,7 @@
 import {createApp,h,ref,nextTick,Transition} from 'vue'
 import {prepareQuickSource} from '../src/interactionMotion.js'
 import CommandSurface from '../src/CommandSurface.vue'
+import DynamicHalftone from '../src/DynamicHalftone.vue'
 import {createGLHalftone,createStaticHalftone} from '../src/halftoneRenderer.js'
 import {halftoneBudget} from '../src/halftoneField.js'
 import '../src/designTokens.css'
@@ -74,8 +75,37 @@ async function run(){
  ok('OS reduced motion keeps one static picture',art().dataset.halftoneRenderer==='static')
  root.dataset.paused='true';await wait(()=>art().dataset.halftoneMode==='hidden','window hidden');ok('hidden window removes all artwork and backing from paint',art().dataset.halftoneRenderer==='none'&&[...art().querySelectorAll('canvas')].every(c=>c.width===1&&c.height===1))
  app.unmount()
+ reduced.matches=false;reduced.dispatchEvent(new Event('change'))
+ await runArcHold()
  await runRetired()
  return checks
+}
+async function runArcHold(){
+ const root=document.documentElement,m=document.getElementById('app'),arc=ref(false)
+ root.dataset.paused='false';root.dataset.effectsPaused='false';root.dataset.pcDither='on'
+ root.dataset.motion='full';root.dataset.theme='dark';root.dataset.glass='full';root.dataset.transparency='on';root.dataset.pcLiquidGlassEnabled='true'
+ m.style.cssText='position:relative;width:640px;height:86px'
+ // Real Dither component (same prop that CommandSurface binds to Arc open).
+ // Avoid a compact synthetic menu auto-falling back to classic layout.
+ const fixture=createApp({render:()=>h(DynamicHalftone,{visible:true,arcOpen:arc.value})});fixture.mount(m)
+ const art=()=>m.querySelector('[data-pc-artwork]')
+ await wait(()=>art()?.dataset.halftoneRenderer==='gpu','Arc Dither host ready')
+ const canvas=art().querySelector('.pc-halftone-gpu'),context=canvas.getContext('webgl2'),nativeDraw=context.drawArrays
+ let draws=0;context.drawArrays=function(...args){draws++;return nativeDraw.apply(this,args)}
+ try{
+  arc.value=true;await delay(180)
+  ok('non-glass Arc keeps the established Dither animation',art().dataset.halftoneMode==='animated'&&art().dataset.halftoneRenderer==='gpu')
+  arc.value=false;root.dataset.theme='liquid-glass';await delay(90)
+  arc.value=true;await wait(()=>art().dataset.halftoneMode==='held','live Arc holds the final rendered frame')
+  const frame=art().querySelector('.pc-halftone-still'),w=frame.width,fh=frame.height
+  const held=frame.getContext('2d').getImageData(0,0,w,fh).data,drawCount=draws
+  ok('held Arc retains the original translucent artwork and only one visible backing',w>20&&fh>20&&held.some((n,i)=>i%4===3&&n>0)&&canvas.width===1&&canvas.height===1&&getComputedStyle(frame).display!=='none'&&getComputedStyle(canvas).display==='none')
+  await delay(400)
+  const laterHeld=frame.getContext('2d').getImageData(0,0,w,fh).data
+  ok('settled Arc schedules zero WebGL draws and keeps every held pixel identical',draws===drawCount&&held.every((n,i)=>n===laterHeld[i]))
+  arc.value=false;await wait(()=>art().dataset.halftoneMode==='animated'&&art().dataset.halftoneRenderer==='gpu','closing Arc resumes the live field');await delay(140)
+  ok('closing Arc resumes the real GPU and releases the static snapshot',draws>drawCount&&frame.width===1&&frame.height===1)
+ }finally{context.drawArrays=nativeDraw;fixture.unmount();root.dataset.theme='dark'}
 }
 async function runRetired(){
  const root=document.documentElement,m=document.getElementById('app'),origin=window.matchMedia.bind(window),reduced=new EventTarget()

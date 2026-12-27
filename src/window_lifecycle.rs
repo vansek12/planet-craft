@@ -15,7 +15,7 @@ pub enum Mode {
 }
 // Routes are contents of a single, user-sized native window. Only hidden
 // startup placement may select dimensions; material/chrome may follow a route.
-const MAIN_SIZE: (f64, f64) = (840., 530.);
+const MAIN_SIZE: (f64, f64) = (920., 580.);
 const MAIN_MIN: (f64, f64) = (460., 300.);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Geo {
@@ -39,6 +39,7 @@ impl Geo {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Book {
+    launch_size_revision: u8,
     remember: bool,
     command: Option<Geo>,
     library: Option<Geo>,
@@ -47,7 +48,21 @@ struct Book {
 }
 impl Default for Book {
     fn default() -> Self {
-        Self { remember: true, command: None, library: None, workspace: None, control: None }
+        Self { launch_size_revision: 0, remember: true, command: None, library: None, workspace: None, control: None }
+    }
+}
+impl Book {
+    fn upgrade_launch_size(&mut self) {
+        if self.launch_size_revision != 0 { return; }
+        self.launch_size_revision = 1;
+        if let Some(g) = self.command.as_mut() {
+            // Only migrate the previous preset. A later manual 840x530 is intentional.
+            if (g.width, g.height) == (840., 530.) {
+                g.left -= (MAIN_SIZE.0 - g.width) / 2.;
+                g.top -= (MAIN_SIZE.1 - g.height) / 2.;
+                (g.width, g.height) = MAIN_SIZE;
+            }
+        }
     }
 }
 // Read and write the original Home field so upgrading preserves the person's
@@ -104,6 +119,8 @@ struct Inner {
     startup: StartupGate,
     #[cfg(windows)]
     corner_radius: u32,
+    #[cfg(windows)]
+    custom_corners: Option<bool>,
     mode: Mode,
     home: bool,
     #[cfg(windows)]
@@ -127,6 +144,7 @@ pub(crate) fn main_chrome_state(
     let state = w.try_state::<Store>()?;
     let mut i = state.lock();
     if let Some(theme) = set_theme {
+        if i.window_theme != Some(theme) { i.custom_corners = None; }
         i.window_theme = Some(theme);
     }
     i.window_theme.map(|theme| ChromeProfile { theme, surface: chrome_surface(i.mode, i.home) })
@@ -185,6 +203,15 @@ pub(crate) fn main_corner_radius(w: &WebviewWindow, value: Option<u32>) -> u32 {
         i.corner_radius = radius.clamp(MIN_RADIUS_DP, MAX_RADIUS_DP);
     }
     i.corner_radius
+}
+// The requested geometry mode is independent of temporary Acrylic availability/focus.
+#[cfg(windows)]
+pub(crate) fn main_custom_corners(w: &WebviewWindow, value: Option<bool>, default: bool) -> bool {
+    if w.label() != "main" { return value.unwrap_or(default); }
+    let Some(state) = w.try_state::<Store>() else { return value.unwrap_or(default); };
+    let mut i = state.lock();
+    if let Some(custom) = value { i.custom_corners = Some(custom); }
+    i.custom_corners.unwrap_or(default)
 }
 pub(crate) fn set_remember_geometry(w: &WebviewWindow, value: Option<bool>) {
     if w.label() != "main" { return; }
@@ -544,17 +571,20 @@ pub fn setup(app: &tauri::App) {
         .app_config_dir()
         .ok()
         .map(|p| p.join("window-geometry-v1.json"));
-    let book: Book = path
+    let mut book: Book = path
         .as_ref()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    book.upgrade_launch_size();
     let maximized = book.remember && book.command.as_ref().is_some_and(|g| g.valid() && g.maximized);
     app.manage(Store {
         inner: Mutex::new(Inner {
             startup: StartupGate { maximized, ..Default::default() },
             #[cfg(windows)]
             corner_radius: crate::window_shape::COMPACT_RADIUS_DP,
+            #[cfg(windows)]
+            custom_corners: None,
             mode: Mode::Command,
             home: true,
             #[cfg(windows)]
@@ -765,10 +795,10 @@ mod tests {
         assert_eq!(
             target(a, 1.25, None, true),
             Bounds {
-                x: -1485,
-                y: 233,
-                w: 1050,
-                h: 663
+                x: -1535,
+                y: 202,
+                w: 1150,
+                h: 725
             }
         );
     }
@@ -829,6 +859,21 @@ mod tests {
         );
     }
     #[test]
+    fn upgrade_preset_preserves_center_and_manual_sizes() {
+        let initial = r#"{"command":{"monitor":"A","left":100,"top":80,"width":840,"height":530,"maximized":false}}"#;
+        let mut book: Book = serde_json::from_str(initial).unwrap();
+        book.upgrade_launch_size();
+        let g = book.command.as_mut().unwrap();
+        assert_eq!((g.left,g.top,g.width,g.height),(60.,55.,920.,580.));
+        (g.width,g.height) = (840.,530.);
+        let mut again: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        again.upgrade_launch_size();
+        assert_eq!(again.command.unwrap().width,840.);
+        let mut custom: Book = serde_json::from_str(&initial.replace("840","867")).unwrap();
+        custom.upgrade_launch_size();
+        assert_eq!(custom.command.unwrap().width,867.);
+    }
+    #[test]
     fn one_launch_size_and_legacy_home_placement_survive_upgrades() {
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let window = &config["app"]["windows"][0];
@@ -863,7 +908,7 @@ mod tests {
             "get_storage_stats",
             "launch_instance",
             "save_launcher_data",
-            "clear_cache",
+            "cleanup_storage",
             "open_folder",
             "finish_local_input",
             "delete_instance_dir",
@@ -896,8 +941,8 @@ mod tests {
         };
         let m = scaled_frame_margins(16, 9, 1., 1.);
         let b = target_with_frame(work, 1., None, true, m);
-        assert_eq!((b.w, b.h), (840, 530));
-        assert_eq!(b.x, -916);
+        assert_eq!((b.w, b.h), (920, 580));
+        assert_eq!(b.x, -956);
         assert!((b.x - work.x) as u32 + b.w + m.0 <= work.w);
         assert!((b.y - work.y) as u32 + b.h + m.1 <= work.h);
         let work = Bounds {

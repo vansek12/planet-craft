@@ -91,7 +91,7 @@ export function solveActionArc({bounds,anchor,blocked,items=[],completeCount=ite
    close.labelWidth=arcLabelWidth(closeLabel)
    close.labelBox=labelFor(close,close.labelWidth,closeGuard,labelBounds,avoid,labels==='always'?placed:[])
   }
-  return {origin,pivot,radius:r,diameter,slots,close,fan:{corner,radius:fanRadius,path:fanPath(corner,fanRadius)}}
+  return {origin,pivot,radius:r,diameter,slots,close,fan:{corner,radius:fanRadius,path:fanPath(corner,fanRadius),lensPath:fanPath({x:fanRadius,y:fanRadius},fanRadius)}}
  }
  // Angle endpoints are ordered by loss from the full 180°→270° quarter.
  // The normal compact window gets a wide, evenly spaced sweep; a constrained

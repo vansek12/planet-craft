@@ -65,8 +65,8 @@ export async function verifyCatalogPendingSearch({d,q,all,visible,check,need,cli
  await wait(()=>rows().length===3&&!q('.ws-gallery').getAttribute('aria-busy').includes('true'),'catalog ready');
  const original=rows()[0],oldKeys=rows().map(e=>e.dataset.motionKey);
  const before=countOf('search_mods'),versions=countOf('get_project_versions');
- await click(q('.cat-gallery-head button:first-of-type'));
- const field=await wait(()=>visible('.cat-gallery-search .cat-query'),'actual catalog query field');
+ check(!!visible('.ux-query .cat-query'),'catalog query is visible without opening a popover');
+ const field=await wait(()=>visible('.ux-query .cat-query'),'actual catalog query field');
  state.searchDelay=420;input(field,'b');input(field,'be');input(field,'ben');
  await wait(()=>countOf('search_mods')>before,'debounced search invoked');
  check(countOf('search_mods')===before+1,'rapid typing issues only one provider read');

@@ -11,8 +11,28 @@ export const HOME_ARC_LIMITS=Object.freeze({homeArcRadius:[100,190],homeArcButto
 export const HOME_ARC_DEFAULTS=Object.freeze({homeActionMenuMode:'arc',homeArcOrder:HOME_ARC_ACTIONS,homeArcHidden:Object.freeze([]),homeArcRadius:156,homeArcButtonSize:46,homeArcGap:8,homeArcOpacity:92,homeArcLabels:'hover'})
 export const HOME_COMMANDS=Object.freeze([...HOME_QUICK,'home','import','account','workspace','about','check-update','data-folder','maximize'])
 export const HOME_STARTS=Object.freeze(['home','library','browse','friends','tasks'])
+export const HOME_LOOK_OPTIONS=Object.freeze({
+ homeCardMode:['live','still','tint'],
+ homePlayStyle:['classic','accent','contrast','outline','custom'],
+ homePlayShape:['pill','rounded','straight'],
+ homePlaySize:['regular','compact','large'],
+ homePlayContent:['both','text','icon'],
+ homeFriendCount:['online','total','hidden']
+})
+export const HOME_LOOK_RANGES=Object.freeze({homeCardSpeed:[50,150],homeCardOpacity:[10,100]})
+export const HOME_LOOK_DEFAULTS=Object.freeze({
+ ...Object.fromEntries(Object.entries(HOME_LOOK_OPTIONS).map(([k,items])=>[k,items[0]])),
+ homeCardSpeed:100,homeCardOpacity:100,homePlayColor:'#3975dc'
+})
+export function normalizeHomeLook(s={}){
+ const out={...HOME_LOOK_DEFAULTS}
+ if(typeof s.homePlayColor==='string'&&/^#[a-f0-9]{6}$/i.test(s.homePlayColor))out.homePlayColor=s.homePlayColor.toLowerCase()
+ for(const [key,allowed] of Object.entries(HOME_LOOK_OPTIONS))if(allowed.includes(s[key]))out[key]=s[key]
+ for(const [key,[lo,hi]] of Object.entries(HOME_LOOK_RANGES))if(Number.isFinite(s[key]))out[key]=Math.min(hi,Math.max(lo,Math.round(s[key])))
+ return out
+}
 export const HOME_LAYOUT_DEFAULTS=Object.freeze({
- ...HOME_ARC_DEFAULTS,
+ ...HOME_ARC_DEFAULTS,...HOME_LOOK_DEFAULTS,
  homeSectionOrder:HOME_SECTIONS,homeHiddenSections:Object.freeze(['favorites']),
  homeQuickOrder:HOME_QUICK,homeHiddenQuick:Object.freeze(['friends','operations']),
  homeFooterOrder:HOME_FOOTER,homeHiddenFooter:Object.freeze([]),
@@ -35,7 +55,7 @@ export function normalizeHomeArc(settings={}){
 export function normalizeHomeLayout(settings={}){
  const s=settings||{},d=HOME_LAYOUT_DEFAULTS, recent=s.homeRecentCount
  return {
-  ...normalizeHomeArc(s),
+  ...normalizeHomeArc(s),...normalizeHomeLook(s),
   homeSectionOrder:ordered(s.homeSectionOrder,HOME_SECTIONS,d.homeSectionOrder,true),
   homeHiddenSections:ordered(s.homeHiddenSections,HOME_SECTIONS,d.homeHiddenSections),
   homeQuickOrder:ordered(s.homeQuickOrder,HOME_QUICK,d.homeQuickOrder,true),

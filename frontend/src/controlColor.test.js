@@ -36,7 +36,7 @@ test('the compiled picker edits locally, rejects malformed HEX, cancels cleanly 
  assert.deepEqual(tmpl.errors,[]);assert.doesNotMatch(descriptor.template.content,/type="color"/)
  for(const mark of ['role="dialog"','data-color-apply','data-color-cancel','data-color-hex','data-channel="h"'])assert.ok(descriptor.template.content.includes(mark),mark)
  // Exercise the real compiled setup function in a Vue instance, with only geometry/focus stubbed.
- const moduleSource=sfc.content.replace(/from (['"])(vue|lucide-vue-next|\.\/controlFieldUtils\.js|\.\/controlColor\.js|\.\/ControlPopupTransition\.vue)\1/g,(_,q,name)=>'from '+JSON.stringify(name.endsWith('.vue')?'data:text/javascript,export default {}':import.meta.resolve(name)))
+ const moduleSource=sfc.content.replace(/from (['"])(vue|lucide-vue-next|\.\/controlFieldUtils\.js|\.\/controlColor\.js|\.\/(?:ControlPopupTransition|FloatingGlassPlane)\.vue)\1/g,(_,q,name)=>'from '+JSON.stringify(name.endsWith('.vue')?'data:text/javascript,export default {}':import.meta.resolve(name)))
  const {default:cmp}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'))
  const props=reactive({modelValue:'#68a9ef',lang:'en'}),messages=[];let api
  const harness=defineComponent({setup(){api=cmp.setup(props,{emit:(...args)=>messages.push(args),expose(){}});return ()=>h('div')}})

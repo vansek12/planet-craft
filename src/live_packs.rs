@@ -31,6 +31,7 @@ fn transfer_code(status:Option<u16>,timeout:bool,decode:bool)->&'static str {
     match status{
         Some(401)=>"LIVE_AUTH_REQUIRED",
         Some(403)=>"LIVE_FORBIDDEN",
+        Some(423)=>"LIVE_FEATURE_DISABLED",
         Some(404)=>"LIVE_SNAPSHOT_MISSING",
         Some(409)=>"LIVE_CONFLICT",
         Some(413|429)=>"LIVE_SERVER_LIMIT",
@@ -244,7 +245,8 @@ fn unpack(mut archive: File, stage: &Path) -> Result<()> {
     let mut names = HashSet::new();
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|_| anyhow::anyhow!("{ARCHIVE_INVALID}"))?;
-        let (folder, name) = entry.name().split_once('/').context(ARCHIVE_INVALID)?;
+        let entry_name=entry.name().context(ARCHIVE_INVALID)?.into_owned();
+        let (folder, name) = entry_name.split_once('/').context(ARCHIVE_INVALID)?;
         if !entry.is_file() || !shared_file(folder, name)
             || !names.insert(format!("{folder}/{}", name.to_lowercase()))
         {
@@ -456,6 +458,7 @@ mod transfer_codes_tests {
     fn live_transfer_codes_are_distinct_and_sanitized(){
         assert_eq!(transfer_code(Some(401),false,false),"LIVE_AUTH_REQUIRED");
         assert_eq!(transfer_code(Some(403),false,false),"LIVE_FORBIDDEN");
+        assert_eq!(transfer_code(Some(423),false,false),"LIVE_FEATURE_DISABLED");
         assert_eq!(transfer_code(Some(404),false,false),"LIVE_SNAPSHOT_MISSING");
         assert_eq!(transfer_code(Some(503),false,false),"LIVE_STORAGE_UNAVAILABLE");
         assert_eq!(transfer_code(Some(422),false,false),ARCHIVE_INVALID);
@@ -561,7 +564,7 @@ mod transfer_codes_tests {
     #[tokio::test]
     async fn actual_http_transfer_refuses_status_html_truncation_and_invalid_ack() {
         let root=tempfile::tempdir().unwrap();
-        for (status,code) in [(401,"LIVE_AUTH_REQUIRED"),(403,"LIVE_FORBIDDEN"),(404,"LIVE_SNAPSHOT_MISSING"),(409,"LIVE_CONFLICT"),(503,"LIVE_STORAGE_UNAVAILABLE")] {
+        for (status,code) in [(401,"LIVE_AUTH_REQUIRED"),(403,"LIVE_FORBIDDEN"),(423,"LIVE_FEATURE_DISABLED"),(404,"LIVE_SNAPSHOT_MISSING"),(409,"LIVE_CONFLICT"),(503,"LIVE_STORAGE_UNAVAILABLE")] {
             let (endpoint,server)=loopback_server(status,"text/plain",vec![],None).await;
             let transfer=synthetic_transfer(endpoint,1);let error=download_archive(transfer.request(reqwest::Method::GET).unwrap(),root.path()).await.err().unwrap();
             assert_eq!(error,code);server.await.unwrap();assert_eq!(fs::read_dir(root.path()).unwrap().count(),0);
